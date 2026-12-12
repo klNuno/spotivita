@@ -6,13 +6,13 @@ A Spotify player for the PS Vita. Open your playlists, search, browse artists
 and albums, and play it all on the console. Your phone can also pick the Vita
 as a speaker from the Spotify app.
 
-![A playlist open next to the player](docs/player.png)
+Spotivita uses [cspot](https://github.com/feelfreelinux/cspot) and needs
+Spotify Premium. Spotify can refuse the audio key even on Premium, especially
+on newer accounts. A successful sign-in does not guarantee playback.
 
-It needs Spotify Premium. Spotivita started as a fork of
-[cspot_vita](https://github.com/michal4132/cspot_vita) and still streams
-through [cspot](https://github.com/feelfreelinux/cspot). The interface, the
-library, search, browsing, local playback control and most of the network code
-are new.
+| OLED black (default) | Aero |
+| --- | --- |
+| ![Player with the local queue](docs/player.png) | ![Aero with line-synced lyrics](docs/aero.png) |
 
 | Your library | Search |
 | --- | --- |
@@ -26,7 +26,9 @@ are new.
 
 ### Library
 
-- Liked Songs first, then your playlists and folders in the order Spotify
+- Liked Songs comes from Spotify. The heart saves a separate list on this Vita,
+  without changing your account. Unlinking the account clears this local list.
+- Your playlists and folders follow the order Spotify
   shows them. The list opens at once from a cache and refreshes in the
   background at each launch.
 - Playlists load whole. A 3800-song playlist lists every title in about 3
@@ -56,8 +58,16 @@ are new.
 
 ### Playback
 
+- Queue shows the list started on this Vita. Tap a row to jump to a song.
+  The player prepares the next track while the current one is playing.
+  Slow downloads and transitions between queue windows can still leave a gap.
+- Lyrics highlights each line when Spotify supplies timing. Some tracks have
+  plain text or no lyrics.
+- When Spotify refuses an audio key, the player retries a limited number of
+  times, then pauses and shows the reason. Press play to retry.
+
 - Play, pause, next, previous, seek, shuffle and repeat, handled on the Vita.
-  Pause cuts the sound at once. Previous restarts the song after its first 3
+  Previous restarts the song after its first 3
   seconds, like Spotify.
 - The console's volume buttons set the level. The app always plays at full.
 - A sleep timer stops the music after 15 minutes, 30 minutes, 1 hour or at the
@@ -81,22 +91,23 @@ are new.
 
 ### Display
 
-- A black background, which turns the pixels off on the OLED model.
-- Greek and Cyrillic titles draw fine. The Vita's fonts have no emoji or CJK
-  characters, so the app leaves those out.
+- OLED black is the default. Choose Aero in Settings for a blue background
+  with bubbles. The choice survives a restart. [Watch the switch from
+  the queue to Aero and lyrics](docs/theme.mp4).
+- Press square and SELECT together to request display off during playback.
+- The player uses built-in fonts for Latin, Greek and Cyrillic. Japanese,
+  Chinese and Korean characters load on demand from the Vita's system fonts.
 - It draws with vita2d and precompiled shaders, so `libshacccg.suprx` is not
   needed.
 
 ## Status
 
-Everything above runs in the Vita3K emulator. Vita3K has no sound, so there
-playback is checked by watching the position move. On a real PS Vita the app
-plays, searches and keeps playing in the background.
-
-Not tried on a console yet: a real Wi-Fi drop (Vita3K saw the lost link and
-the reconnect), the handover with a real phone (tested against a simulated
-one), and the artist, album and song menu pages. If something breaks on your
-Vita, please open an issue.
+This README describes the source branch. The latest tagged release can
+have fewer features. The Linux tests run the VPK in Vita3K with a local
+profile, sample songs and no Spotify account. They check the interface,
+pairing flow, persistence, TLS and simulated failures. Playback on a live
+account, gapless transitions, physical display power, Wi-Fi recovery and
+Spotify Connect handover still need a console test on this version.
 
 ## Install
 
@@ -104,14 +115,15 @@ Vita, please open an issue.
    [latest release](https://github.com/klNuno/spotivita/releases/latest).
 2. Install it with VitaShell. Its TITLEID is `SPOTIVITA`, so it sits next to an
    existing CSpot install instead of replacing it.
-3. Open Spotivita. It waits for Spotify Connect.
-4. On your phone, on the same Wi-Fi, open Spotify, tap the devices icon and
-   pick Spotivita. The Vita keeps that login, so later launches connect on
-   their own.
+3. Open Spotivita and choose **Get a code** or press triangle. Visit
+   [spotify.com/pair](https://spotify.com/pair) on your phone or computer
+   and enter the code shown on the Vita.
+4. You can also use Spotify Connect on the same Wi-Fi. Open the device
+   picker in Spotify and select Spotivita.
 
-Spotify turned off username and password logins in 2024. The Vita cannot log
-in by itself anymore, so your phone hands it a login over the local network
-(Zeroconf).
+After a successful login the Vita saves reusable credentials. Keep
+`ux0:data/cspot/authBlob.json` private. Unlink the account in Settings
+before sharing the console. Each installation keeps its own device ID.
 
 Each CI run on `master` also attaches a build as the `spotivita-vpk` artifact
 (Actions tab, GitHub login needed).
@@ -132,21 +144,22 @@ Each CI run on `master` also attaches a build as the `spotivita-vpk` artifact
 
 ## Building
 
-You need [vitasdk](https://vitasdk.org) with the `vita2d`, `imgui-vita2d`,
-`curl` and `openssl` packages, plus `protoc` and Python's `protobuf` and
-`setuptools` on the host for nanopb.
+On Linux x86-64, install Git, curl, tar, xz, Python 3 and uv. The script
+downloads the pinned VitaSDK and packages into `build/host`, checks their
+hashes and builds `build/release/spotivita.vpk`.
 
 ```shell
-git clone --recursive https://github.com/klNuno/spotivita.git
+git clone https://github.com/klNuno/spotivita.git
 cd spotivita
-cmake -B build && cmake --build build
+tools/linux-build.sh release
 ```
 
-The VPK lands in `build/spotivita.vpk`. `.github/workflows/ci.yml` builds it in
-the `vitasdk/vitasdk` Docker image. That image installs OpenSSL 1.1.1 while its
-libcurl expects 1.0.2, so the workflow swaps the package back first. Pushing a
-`v*` tag also publishes a release with the VPK, its notes listing the commits
-since the previous tag.
+With your own [VitaSDK](https://vitasdk.org), install vita2d, imgui-vita2d,
+FreeType, bzip2, PNG, Ogg, mbed TLS, zlib, zstd and taiHEN. The host needs
+CMake, protoc and Python with protobuf and setuptools. Run
+`tools/submodules.sh`, then `cmake -S . -B build && cmake --build build`.
+CMake downloads the pinned curl source and links it with mbed TLS. The VPK
+includes the [GPLv3 license](LICENSE) and [third-party notices](notices).
 
 ## Testing without the console in your hands
 
@@ -169,7 +182,9 @@ VITA_HOST=<vita-ip> python tools/vitactl.py "state; tap 660 492; shot s.png"
   copies the dev build over the installed app, or leaves the VPK in
   `ux0:data/spotivita/` for VitaShell when the app is not installed yet. After
   that, `vitactl deploy` works even when the app has crashed.
-- `tools/vita3k` runs the same build in Vita3K on a hidden Windows desktop,
+- The [Linux test loop](tools/vita3k/README.md) runs offline on a private
+  display. Use `bash tests/run.sh` for the host tests.
+- `tools/vita3k` also runs the build in Vita3K on a hidden Windows desktop,
   with no window on your screen. `tools/vita3k/login.py` logs the emulator in
   without a phone. Details are in [tools/vita3k/README.md](tools/vita3k/README.md).
 - `vitactl netdrop` cuts the link to Spotify's access point the way a Wi-Fi
@@ -177,8 +192,9 @@ VITA_HOST=<vita-ip> python tools/vitactl.py "state; tap 660 492; shot s.png"
 
 ## Credits
 
-- [michal4132](https://github.com/michal4132) for cspot_vita, the base of this
-  project.
+- [VitaSpotify contributors](https://github.com/ohquebacan/vitaspotify) for
+  the pairing reference (MIT).
+- Font Awesome Free 5.15.4 (SIL OFL 1.1) and FreeType.
 - [feelfreelinux](https://github.com/feelfreelinux) and contributors for cspot
   and bell.
 - The vitasdk, vita2d, Dear ImGui and vitacompanion projects.

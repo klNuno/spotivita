@@ -1,16 +1,29 @@
 #pragma once
 
-#include "Screen.h"
+#include <string>
+
 #include "GuiUtils.h"
 #include "Render.h"
+#include "Screen.h"
 
-class LoginScreen: public Screen {
+// Shown until a Spotify login works. Two ways in: pick "Spotivita" in a
+// phone's Spotify Connect list (Zeroconf, started by main.cpp), or type the
+// code shown here on spotify.com/pair (pairing::controller()).
+class LoginScreen : public Screen {
  public:
     explicit LoginScreen(GUI *gui);
-    ~LoginScreen();
-    void draw();
+    ~LoginScreen() override;
+    void draw() override;
+    // "pairing": phase, code, link, seconds left, offline, message.
+    std::string debugState() override;
+    // `ui pair start` asks for a code, `ui pair cancel` drops it.
+    bool debugCommand(const std::string &cmd, const std::string &arg) override;
+
  private:
-    int logo_width = 0;
-    int logo_height = 0;
-    vita2d_texture *logo_tex = nullptr;
+    void drawPhonePanel(float x, float y, float width);
+    void drawCodePanel(float x, float y, float width);
+
+    vita2d_texture *logo = nullptr;
+    int logoW = 0;
+    int logoH = 0;
 };

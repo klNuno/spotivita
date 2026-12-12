@@ -1,0 +1,80 @@
+#ifndef PLAYER_H
+#define PLAYER_H
+
+#include <vector>
+#include <string>
+#include <functional>
+#include <atomic>
+#include <mutex>
+
+#include "Utils.h"
+#include "MercuryManager.h"
+#include "TrackReference.h"
+#include "Session.h"
+#include "SpotifyTrack.h"
+#include "AudioSink.h"
+#include "PlayerSupport.h"
+#include "Task.h"
+
+// Spotivita: plays one track at a time on its own thread and keeps two more:
+// the load spirc asked for, and a preload of the next queue track, taken
+// without a break when the playing one ends.
+//
+// Threads. The player task decodes. Every callback below runs on the cspot
+// thread (posted through MercuryManager::runLater) and only while the track it
+// is about is still the newest, so spirc never sees a stale event. Tracks are
+// deleted outside currentTrackMutex and the slot lock: a SpotifyTrack
+// destructor waits for its callbacks on the cspot thread, which take them.
+class Player : public bell::Task {
+private:
+    std::shared_ptr<MercuryManager> manager;
+    SpotifyTrack *currentTrack = nullptr;   // guarded by currentTrackMutex
+    std::shared_ptr<AudioSink> audioSink;
+    std::mutex loadTrackMutex;
+    WrappedMutex currentTrackMutex;
+    spotivita::TrackSlots<SpotifyTrack> slots;
+    std::atomic<bool> paused{false};
+    void runTask();
+    SpotifyTrack *playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcmOutLen);
+    void wire(SpotifyTrack *track);
+    void onPcm(SpotifyTrack *track, uint8_t *data, size_t len);
+    void post(uint32_t loadId, std::function<void()> fn);
+    void reportFailure(SpotifyTrack *track, const spotivita::TrackFailure &failure);
+
+public:
+    Player(std::shared_ptr<MercuryManager> manager, std::shared_ptr<AudioSink> audioSink);
+    ~Player();
+    // A track ended by itself and no preload was ready: spirc moves the queue on.
+    std::function<void()> endOfFileCallback;
+    // The playing track is within kPreloadLeadMs of its end: spirc may preload().
+    std::function<void()> nearEndCallback;
+    // The preload took over without a break. Arguments: its gid, its metadata
+    // and whether that metadata arrived (it always has once a key did).
+    std::function<void(const std::vector<uint8_t> &, const TrackInfo &, bool)> trackAdvanced;
+    // The loading or playing track failed, or its key request is retried.
+    std::function<void(const spotivita::TrackFailure &)> trackFailed;
+    int volume = 255;
+    uint32_t logVolume;
+    std::atomic<bool> isRunning = false;
+    trackChangedCallback trackChanged;
+    std::mutex runningMutex;
+
+    void setVolume(uint32_t volume);
+    // Loads a track for spirc. A position of 0 takes a matching preload, which
+    // may already have its key and first chunks.
+    void handleLoad(std::shared_ptr<TrackReference> track, std::function<void()> &trackLoadedCallback, uint32_t position_ms, bool isPaused);
+    // Loads `track` ahead, silently: its failures show only if it gets loaded.
+    void preload(std::shared_ptr<TrackReference> track);
+    // The queue changed: forget the preload and ask nearEndCallback again.
+    void dropPreload();
+    // No track decodes (between a natural end and the next load, or stopped).
+    bool isIdle();
+    void pause();
+    void cancelCurrentTrack();
+    void seekMs(size_t positionMs);
+    void feedPCM(uint8_t *data, size_t len);
+    void play();
+    void stop();
+};
+
+#endif

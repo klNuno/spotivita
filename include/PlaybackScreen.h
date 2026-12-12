@@ -11,6 +11,7 @@
 #include <vector>
 #include "Screen.h"
 #include "PlayerModel.h"
+#include "Lyrics.h"
 #include "ConnectWatch.h"
 #include "Catalog.h"
 #include "Thumbs.h"
@@ -116,7 +117,19 @@ class PlaybackScreen: public Screen {
     void tickPlayback();
 
  private:
-    enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS };
+    enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, SAVED };
+    void drawExtras(const PlayerModel::Snapshot &snap, float width);
+    void showExtra(Tab next);
+    bool isSaved(const std::string &uri) const;
+    void toggleSaved(const TrackRow &row);
+    void loadLyrics(const std::string &uri);
+    std::vector<TrackRow> saved;
+    std::map<std::string, std::pair<std::string, std::string>> queueNames;
+    Tab returnTab = Tab::LIBRARY;
+    Lyrics lyrics;
+    std::string lyricsUri;
+    LoadState lyricsState = LoadState::NONE;
+    long lyricsStatus = 0;
 
     void drawNowPlaying(const PlayerModel::Snapshot& snap);
     void drawTransport(const PlayerModel::Snapshot& snap);
@@ -207,7 +220,7 @@ class PlaybackScreen: public Screen {
     void playUris(std::vector<std::string> uris, size_t row, bool shuffle, const std::string &context);
     // Plays queueUris[start] from a window of QUEUE_MAX tracks around it; the
     // rest follows through continueQueue().
-    void sendWindow(size_t start);
+    void sendWindow(size_t start, bool reorder = false);
     void continueQueue();
     void locateCurrent(const PlayerModel::Snapshot& snap);
     // Spotify Connect. Only one device of the account plays: the one started
@@ -223,7 +236,7 @@ class PlaybackScreen: public Screen {
     void playHere();
     void drawRemoteBar(float paneW);
     void sendSeek(int ms);
-    void sendShuffle(bool on);
+    void toggleShuffle(const std::string &uri);
     void sendRepeat(int mode);
     void reportPlayerError(long status);
 
@@ -271,7 +284,7 @@ class PlaybackScreen: public Screen {
     // The list playing, in play order. cspot holds a window of it; the rest
     // is sent as each window ends.
     std::string queueContext;
-    std::vector<std::string> queueUris;
+    std::vector<std::string> queueUris, originalOrder;
     size_t queueNext = 0;          // first index not sent to cspot yet
     unsigned int shuffleSeed = 1;  // rand_r state: cspot's thread uses rand()
 

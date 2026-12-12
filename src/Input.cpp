@@ -237,6 +237,10 @@ bool back_pressed() {
     return (g_pressed & g_cancel) != 0;
 }
 
+bool displayShortcut() {
+    return (g_prev.buttons & SCE_CTRL_SQUARE) && (g_pressed & SCE_CTRL_SELECT);
+}
+
 uint32_t pressed() {
     return g_pressed;
 }

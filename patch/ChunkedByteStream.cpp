@@ -29,6 +29,15 @@ void ChunkedByteStream::fetchFileInformation() {
         if (!beginChunk->isFailed) break;
         BELL_LOG(error, "cspot", "Header chunk failed, retrying");
     }
+    if (beginChunk->isFailed || beginChunk->headerFileSize == 0 ||
+        beginChunk->headerFileSize == static_cast<size_t>(-1)) {
+        // No file size: the end chunk position would wrap around. A zero size
+        // makes ChunkedAudioStream end the track as OpenFailed, which the
+        // player reports, instead of reading garbage.
+        BELL_LOG(error, "cspot", "Header chunk kept failing, no file size");
+        this->fileSize = 0;
+        return;
+    }
     this->fileSize = beginChunk->headerFileSize;
     chunks.push_back(beginChunk);
 

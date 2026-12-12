@@ -1,11 +1,12 @@
 #include "Widgets.h"
+#include "SystemGlyphs.h"
 #include <imgui_vita2d/imgui_internal.h>
 #include <cfloat>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-// Drops what the font cannot draw (emoji, CJK, joiners) instead of showing
+// Drops what the font cannot draw (emoji, joiners) instead of showing
 // '?' boxes, and the spaces left around them. A name made only of such
 // characters stays "?".
 std::string displayable(ImFont *font, const std::string &text) {
@@ -21,6 +22,7 @@ std::string displayable(ImFont *font, const std::string &text) {
         if (keep && !(c == ' ' && (out.empty() || out.back() == ' '))) {
             out.append(p, len);
         }
+        if (!keep) SystemGlyphs::request(c);
         dropped |= !keep;
         p += len;
     }

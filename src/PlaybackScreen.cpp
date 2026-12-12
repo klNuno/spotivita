@@ -6,11 +6,15 @@
 #include "Keyboard.h"
 #include "Utils.h"
 #include "Config.h"
+#include "CliFile.h"
 #include "Catalog.h"
 #include "Proto.h"
 #include "ScreenUtil.h"
 #include "Thumbs.h"
 #include "Widgets.h"
+#include "Theme.h"
+#include "PlayerSupport.h"
+#include <psp2/power.h>
 #include <imgui_vita2d/imgui_internal.h>
 #include <psp2/ctrl.h>
 #include <psp2/io/dirent.h>
@@ -68,6 +72,7 @@ int findPlaylist(const std::vector<Playlist> &pls, const std::string &uri) {
 
 namespace {
 
+constexpr char SAVED_FILE[] = "ux0:data/cspot/saved.tsv";
 const char *PLAYLIST_CACHE_PATH = "ux0:data/cspot/playlists.json";
 const char *COVER_CACHE_DIR = "ux0:data/cspot/cache";
 // One file per opened playlist: its rows with titles, so a reopen (even of a
@@ -480,6 +485,7 @@ ListHeader parseListHeader(const std::string &body) {
 // Track cache: a first line "spotivita-tracks 2", then one row per line,
 // tab-separated: uri, title, artist, album, duration ms, added ms, position.
 std::string trackCachePath(const std::string &uri) {
+    if (uri == SAVED_FILE) return SAVED_FILE;
     std::string id = uri == LIKED_SONGS_URI ? std::string("liked")
                                             : idFromUri(uri, SPOTIFY_PLAYLIST_HEADER);
     return std::string(TRACK_CACHE_DIR) + "/" + id + ".tsv";
@@ -493,21 +499,19 @@ std::string cacheField(const std::string &s) {
     return out;
 }
 
-void saveTrackCache(const std::string &uri, const std::vector<TrackRow> &rows) {
-    sceIoMkdir(TRACK_CACHE_DIR, 0777);
+std::string trackTable(const std::vector<TrackRow> &rows) {
     std::string out = "spotivita-tracks 2\n";
     for (const auto &r : rows) {
         out += r.uri + "\t" + cacheField(r.name) + "\t" + cacheField(r.artist) + "\t" +
                cacheField(r.album) + "\t" + std::to_string(r.durationMs) + "\t" +
                std::to_string(r.addedMs) + "\t" + std::to_string(r.position) + "\n";
     }
-    std::string path = trackCachePath(uri), tmp = path + ".part";
-    FILE *f = fopen(tmp.c_str(), "wb");
-    if (!f) return;
-    bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
-    fclose(f);
-    sceIoRemove(path.c_str());
-    if (ok) sceIoRename(tmp.c_str(), path.c_str());
+    return out;
+}
+
+void saveTrackCache(const std::string &uri, const std::vector<TrackRow> &rows) {
+    sceIoMkdir(TRACK_CACHE_DIR, 0777);
+    CliFile().writeFile(trackCachePath(uri), trackTable(rows));
 }
 
 std::vector<TrackRow> loadTrackCache(const std::string &uri) {
@@ -668,6 +672,7 @@ PlaybackScreen::PlaybackScreen(GUI *gui) : Screen(gui), thumbs(&gui->images) {
 
     // Cached library: it shows at once, and tick() refreshes it once the token
     // exists (a playlist made on the phone since the last run shows up then).
+    saved = loadTrackCache(SAVED_FILE);
     sortPrefs = loadSortPrefs();
     shuffleSeed = static_cast<unsigned>(sceKernelGetProcessTimeWide());
     LibraryBuild cached = loadPlaylistCache();
@@ -714,6 +719,13 @@ void PlaybackScreen::tick() {
 }
 
 void PlaybackScreen::tickPlayback() {
+    if (gui->externalQueue.exchange(false)) {
+        queueUris.clear();
+        queueNames.clear();
+        originalOrder.clear();
+        queueNext = 0;
+        shuffleOn = false;
+    }
     if (gui->queueEnded.exchange(false)) {
         continueQueue();
     }
@@ -1205,7 +1217,12 @@ void PlaybackScreen::playView(size_t row, bool shuffle) {
     }
     std::vector<std::string> uris;
     uris.reserve(view.size());
-    for (uint32_t i : view) uris.push_back(pl.tracks[i].uri);
+    queueNames.clear();
+    for (uint32_t i : view) {
+        const auto &row = pl.tracks[i];
+        queueNames[row.uri] = {row.name, row.artist};
+        uris.push_back(row.uri);
+    }
     playUris(std::move(uris), row, shuffle,
              pl.uri == LIKED_SONGS_URI ? "spotify:user:" + gui->api.user() + ":collection" : pl.uri);
 }
@@ -1214,6 +1231,8 @@ void PlaybackScreen::playUris(std::vector<std::string> uris, size_t row, bool sh
                               const std::string &context) {
     if (uris.empty()) return;
     size_t start = row < uris.size() ? row : 0;
+    originalOrder.clear();
+    if (shuffle) originalOrder = uris;
     if (shuffle) {
         size_t first = row < uris.size() ? row : static_cast<size_t>(rand_r(&shuffleSeed)) % uris.size();
         std::swap(uris[0], uris[first]);
@@ -1225,14 +1244,11 @@ void PlaybackScreen::playUris(std::vector<std::string> uris, size_t row, bool sh
     }
     queueContext = context;
     queueUris = std::move(uris);
+    shuffleOn = shuffle;
     sendWindow(start);
-    if (shuffleOn != shuffle) {
-        shuffleOn = shuffle;
-        sendShuffle(shuffle);
-    }
 }
 
-void PlaybackScreen::sendWindow(size_t start) {
+void PlaybackScreen::sendWindow(size_t start, bool reorder) {
     if (start >= queueUris.size()) return;
     size_t from = start > QUEUE_BEFORE ? start - QUEUE_BEFORE : 0;
     if (queueUris.size() > QUEUE_MAX && from + QUEUE_MAX > queueUris.size()) {
@@ -1241,10 +1257,9 @@ void PlaybackScreen::sendWindow(size_t start) {
     size_t to = std::min(queueUris.size(), from + QUEUE_MAX);
     std::vector<std::string> window(queueUris.begin() + from, queueUris.begin() + to);
     queueNext = to;
-    // A list longer than a window asks cspot to call back at the end of each
-    // one; a shorter one repeats through cspot itself.
-    gui->playTracksCallback(window, queueContext, static_cast<uint32_t>(start - from),
-                            queueUris.size() > QUEUE_MAX);
+    auto part = to < queueUris.size() ? spotivita::QueueWindow::More :
+                from > 0 ? spotivita::QueueWindow::Last : spotivita::QueueWindow::Whole;
+    gui->playTracksCallback(window, queueContext, static_cast<uint32_t>(start - from), part, shuffleOn, reorder);
 }
 
 // cspot reached the end of its window (or next was pressed on its last track).
@@ -1274,8 +1289,29 @@ void PlaybackScreen::sendSeek(int ms) {
     gui->seekCallback(ms);
 }
 
-void PlaybackScreen::sendShuffle(bool on) {
-    gui->shuffleCallback(on);
+void PlaybackScreen::toggleShuffle(const std::string &uri) {
+    auto current = std::find(queueUris.begin(), queueUris.end(), uri);
+    if (queueUris.empty()) {
+        shuffleOn = !shuffleOn;
+        gui->shuffleCallback(shuffleOn);
+        return;
+    }
+    if (current == queueUris.end() || (shuffleOn && originalOrder.empty())) return;
+    if (!shuffleOn) {
+        originalOrder = queueUris;
+        std::iter_swap(queueUris.begin(), current);
+        for (size_t last = queueUris.size() - 1; last > 1; --last) {
+            size_t pick = 1 + static_cast<size_t>(rand_r(&shuffleSeed)) % last;
+            std::swap(queueUris[last], queueUris[pick]);
+        }
+        shuffleOn = true;
+        sendWindow(0, true);
+    } else {
+        queueUris = std::move(originalOrder);
+        shuffleOn = false;
+        current = std::find(queueUris.begin(), queueUris.end(), uri);
+        sendWindow(current - queueUris.begin(), true);
+    }
 }
 
 void PlaybackScreen::sendRepeat(int mode) {
@@ -1461,6 +1497,11 @@ void PlaybackScreen::skipNext() {
 }
 
 bool PlaybackScreen::goBack() {
+    if (tab == Tab::QUEUE || tab == Tab::LYRICS || tab == Tab::SAVED) {
+        tab = returnTab;
+        syncOpen();
+        return true;
+    }
     if (tab == Tab::LOG) {
         tab = Tab::SETTINGS;
         return true;
@@ -1505,7 +1546,12 @@ void PlaybackScreen::drawNowPlaying(const PlayerModel::Snapshot& snap) {
     bool coverTap = ImGui::InvisibleButton("##cover", ImVec2(coverSz, coverSz));
     bool coverFocus = ImGui::IsItemFocused();
     ImDrawList *cdl = ImGui::GetWindowDrawList();
-    cdl->AddImage(Render::tex_id(cover_art_tex), cp, ImVec2(cp.x + coverSz, cp.y + coverSz));
+    if (Theme::aero() && cover_art_tex == placeholder_tex) {
+        Theme::record({cp.x + coverSz / 2, cp.y + coverSz / 2}, coverSz / 2 - 5);
+    } else if (cover_art_tex) {
+        cdl->AddImageRounded(Render::tex_id(cover_art_tex), cp, {cp.x + coverSz, cp.y + coverSz},
+                             {0, 0}, {1, 1}, COL_WHITE, Theme::aero() ? 18 : 0);
+    }
     if (coverFocus) {
         cdl->AddRect(ImVec2(cp.x - 2.0f, cp.y - 2.0f), ImVec2(cp.x + coverSz + 2.0f, cp.y + coverSz + 2.0f),
                      COL_GREENV, 4.0f, ImDrawCornerFlags_All, 3.0f);
@@ -1554,9 +1600,15 @@ void PlaybackScreen::drawNowPlaying(const PlayerModel::Snapshot& snap) {
     TextCentered(fitText(gui->font_bold, title, textW));
     ImGui::PopFont();
     ImGui::SetCursorPosY(y + 36.0f);
-    ImGui::PushStyleColor(ImGuiCol_Text, COL_GREY);
-    TextCentered(fitText(ImGui::GetFont(), sub, textW));
-    ImGui::PopStyleColor();
+    if (snap.issue.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, COL_GREY);
+        TextCentered(fitText(ImGui::GetFont(), sub, textW));
+        ImGui::PopStyleColor();
+    } else {
+        ImGui::SetCursorPosX(12);
+        cdl->AddText(gui->font, 20, ImGui::GetCursorScreenPos(), IM_COL32(255, 202, 99, 255),
+                     snap.issue.c_str(), nullptr, textW);
+    }
     // Title and artist lines are links too (touch only: the gamepad has the
     // buttons by the cover).
     if (links) {
@@ -1564,7 +1616,7 @@ void PlaybackScreen::drawNowPlaying(const PlayerModel::Snapshot& snap) {
         ImGui::SetCursorPos(ImVec2(12.0f, y));
         if (ImGui::InvisibleButton("##titlelink", ImVec2(textW, 34.0f))) goNowAlbum();
         ImGui::SetCursorPos(ImVec2(12.0f, y + 36.0f));
-        if (ImGui::InvisibleButton("##artistlink", ImVec2(textW, 34.0f))) goNowArtist();
+        if (snap.issue.empty() && ImGui::InvisibleButton("##artistlink", ImVec2(textW, 34.0f))) goNowArtist();
         ImGui::PopItemFlag();
     }
     y += 76.0f;
@@ -1608,43 +1660,46 @@ void PlaybackScreen::drawNowPlaying(const PlayerModel::Snapshot& snap) {
     ImGui::SetCursorPosY(y);
     drawTransport(snap);
 
-    if (remoteMode) drawRemoteBar(paneW);
+    if (remoteMode) {
+        drawRemoteBar(paneW);
+    } else {
+        ImGui::SetCursorPos({(paneW - 328) / 2, 450});
+        if (pillButton("Queue", {120, 46}, tab == Tab::QUEUE ? COL_GREENV : COL_CARD,
+                       tab == Tab::QUEUE ? COL_DARK : COL_WHITE)) showExtra(Tab::QUEUE);
+        ImGui::SameLine();
+        if (pillButton("Lyrics", {120, 46}, tab == Tab::LYRICS ? COL_GREENV : COL_CARD,
+                       tab == Tab::LYRICS ? COL_DARK : COL_WHITE)) showExtra(Tab::LYRICS);
+        ImGui::SameLine();
+        ImGui::PushFont(gui->small_icon_font);
+        if (pillButton(ICON_FA_HEART "##save", {64, 46}, COL_CARD, isSaved(snap.uri) ? COL_GREENV : COL_WHITE)) {
+            if (idle) showExtra(Tab::SAVED);
+            else toggleSaved({snap.name, snap.artist, snap.album, snap.uri, 0, snap.durationMs});
+        }
+        ImGui::PopFont();
+    }
 }
 
 // Spotify order: shuffle / prev / play / next / repeat. While a track loads the
 // play button spins, so a tap never looks ignored.
 void PlaybackScreen::drawTransport(const PlayerModel::Snapshot& snap) {
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 50.0f);
-    AlignForWidth(52.0f + 64.0f + 72.0f + 64.0f + 52.0f + 8.0f * 4.0f);
-
-    bool ready = gui->cspot_started;
-    ImGui::PushFont(gui->icon_font);
-    if (iconButton(ICON_FA_RANDOM "##shuffle", ImVec2(52.0f, 64.0f),
-                   remoteMode ? COL_DIM : (shuffleOn ? COL_GREENV : COL_GREY), COL_CLEAR) &&
-        ready && !remoteMode) {
-        shuffleOn = !shuffleOn;
-        sendShuffle(shuffleOn);
-        // cspot shuffles the window it holds; the rest of a long list here.
-        if (shuffleOn && queueNext + 1 < queueUris.size()) {
-            for (size_t k = queueUris.size() - 1; k > queueNext; k--) {
-                size_t j = queueNext + static_cast<size_t>(rand_r(&shuffleSeed)) % (k - queueNext + 1);
-                std::swap(queueUris[k], queueUris[j]);
-            }
-        }
-    }
+    const bool ready = gui->cspot_started;
+    const bool local = ready && !remoteMode && !snap.loading;
+    auto control = [&](const char *id, float width, ImU32 color, bool play = false) {
+        ImGui::PushFont(play ? gui->playback_icon_font : gui->icon_font);
+        bool hit = iconButton(id, {width, 64}, color, COL_CLEAR);
+        ImGui::PopFont();
+        return hit;
+    };
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 32);
+    AlignForWidth(336);
+    ImU32 shuffleColor = remoteMode ? COL_DIM : (shuffleOn ? COL_GREENV : COL_GREY);
+    if (control(ICON_FA_RANDOM "##shuffle", 52, shuffleColor) && local) toggleShuffle(snap.uri);
     ImGui::SameLine();
-    if (iconButton(ICON_FA_STEP_BACKWARD "##prev", ImVec2(64.0f, 64.0f), COL_WHITE, COL_CLEAR) &&
-        (ready || remoteMode)) {
-        previous(snap);
-    }
-    ImGui::PopFont();
+    if (control(ICON_FA_STEP_BACKWARD "##prev", 64, COL_WHITE) && (ready || remoteMode)) previous(snap);
     ImGui::SameLine();
-
-    ImGui::PushFont(gui->playback_icon_font);
-    const char* playIcon = snap.paused ? ICON_FA_PLAY_CIRCLE "###pp" : ICON_FA_PAUSE_CIRCLE "###pp";  // NOLINT
-    if (iconButton(playIcon, ImVec2(72.0f, 64.0f), snap.loading ? COL_GREY : COL_WHITE, COL_CLEAR) &&
-        (ready || remoteMode)) {
+    const char *playIcon = snap.paused ? ICON_FA_PLAY_CIRCLE "###pp" : ICON_FA_PAUSE_CIRCLE "###pp";
+    if (control(playIcon, 72, snap.loading ? COL_GREY : COL_WHITE, true) && (ready || remoteMode)) {
         togglePlay(snap);
     }
     if (snap.loading) {
@@ -1656,22 +1711,14 @@ void PlaybackScreen::drawTransport(const PlayerModel::Snapshot& snap) {
         dl->PathArcTo(c, 33.0f, t, t + 4.2f, 32);
         dl->PathStroke(COL_GREENV, false, 3.0f);
     }
-    ImGui::PopFont();
     ImGui::SameLine();
-
-    ImGui::PushFont(gui->icon_font);
-    if (iconButton(ICON_FA_STEP_FORWARD "##next", ImVec2(64.0f, 64.0f), COL_WHITE, COL_CLEAR) &&
-        (ready || remoteMode)) {
-        skipNext();
-    }
+    if (control(ICON_FA_STEP_FORWARD "##next", 64, COL_WHITE) && (ready || remoteMode)) skipNext();
     ImGui::SameLine();
-    if (iconButton(ICON_FA_REDO "##repeat", ImVec2(52.0f, 64.0f),
-                   remoteMode ? COL_DIM : (repeatMode != 0 ? COL_GREENV : COL_GREY), COL_CLEAR) &&
-        ready && !remoteMode) {
+    ImU32 repeatColor = remoteMode ? COL_DIM : (repeatMode ? COL_GREENV : COL_GREY);
+    if (control(ICON_FA_REDO "##repeat", 52, repeatColor) && ready && !remoteMode) {
         repeatMode = (repeatMode + 1) % 3;
         sendRepeat(repeatMode);
     }
-    ImGui::PopFont();
     ImGui::PopStyleVar(2);
 
     // Repeat-one has no separate glyph in the bundled icon range: mark it.
@@ -1711,9 +1758,9 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
     if (namesLeft > 0) {
         Spinner("Updating playlists...");
     }
-    static const RowArt kFolderArt = {ICON_FA_FOLDER, COL_CARD, COL_GREY};
-    static const RowArt kLikedArt = {ICON_FA_HEART, COL_LIKED, COL_WHITE};
-    static const RowArt kListArt = {ICON_FA_MUSIC, COL_CARD, COL_GREY};
+    const RowArt kFolderArt = {ICON_FA_FOLDER, COL_CARD, COL_GREY};
+    const RowArt kLikedArt = {ICON_FA_HEART, COL_LIKED, COL_WHITE};
+    const RowArt kListArt = {ICON_FA_MUSIC, COL_CARD, COL_GREY};
     int shown = 0;
     for (size_t k = 0; k < order.size(); k++) {
         const LibraryEntry &e = order[k];
@@ -1748,6 +1795,9 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
         greyText("This folder is empty.");
     }
     if (inFolder) return;
+    const RowArt savedArt = {ICON_FA_HEART, COL_CARD, COL_GREENV};
+    if (listRow("##saved", "Saved on this Vita", std::to_string(saved.size()) + " saved", avail,
+                COL_WHITE, gui->log_font, &savedArt, gui->small_icon_font)) showExtra(Tab::SAVED);
     if (libraryState == LoadState::LOADING) {
         Spinner("Loading your playlists...");
     } else if (!gui->api.has_token()) {
@@ -2021,6 +2071,14 @@ void PlaybackScreen::drawSettings(float avail) {
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
+    ImGui::TextUnformatted("Theme");
+    const float themeW = (avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    for (int i = 0; i != 2; ++i) {
+        if (i) ImGui::SameLine();
+        bool selected = Theme::aero() == (i == 1);
+        if (pillButton(i ? "Aero" : "OLED black", {themeW, 44}, selected ? COL_GREENV : COL_CARD,
+                       selected ? COL_DARK : COL_WHITE)) Theme::select(i == 1);
+    }
     // Audio quality, Spotify's names for the three Ogg Vorbis bitrates.
     ImGui::TextUnformatted("Audio quality");
     static const struct { const char *label; int kbps; } kQuality[] = {
@@ -2055,7 +2113,12 @@ void PlaybackScreen::drawSettings(float avail) {
         tab = Tab::LOG;
     }
     if (ImGui::Button("Unlink this Spotify account", ImVec2(avail, 48.0f))) {
-        remove(CREDENTIALS_FILE_NAME);
+        // CliFile can leave a sibling behind if a write was interrupted.
+        for (const char *path : {CREDENTIALS_FILE_NAME, SAVED_FILE}) {
+            remove(path);
+            remove((std::string(path) + ".old").c_str());
+            remove((std::string(path) + ".tmp").c_str());
+        }
         remove(PLAYLIST_CACHE_PATH);
         remove(SORT_PREFS_PATH);
         clearTrackCache();
@@ -2067,7 +2130,7 @@ void PlaybackScreen::drawSettings(float avail) {
     ImGui::Dummy(ImVec2(0.0f, 8.0f));
     ImGui::PushFont(gui->log_font);
     greyText("START play/pause, L previous, R next, SELECT next tab, circle back. "
-             "The right stick scrolls, faster the longer it is held.");
+             "Square + SELECT turns off the display. The right stick scrolls.");
     ImGui::PopFont();
 }
 
@@ -2114,8 +2177,130 @@ void PlaybackScreen::drawSleepTimer(float avail) {
     ImGui::PopFont();
 }
 
+void PlaybackScreen::showExtra(Tab next) {
+    if (tab == Tab::LIBRARY || tab == Tab::SEARCH || tab == Tab::SETTINGS) returnTab = tab;
+    tab = next;
+    syncOpen();
+}
+
+bool PlaybackScreen::isSaved(const std::string &uri) const {
+    return std::any_of(saved.begin(), saved.end(), [&](const TrackRow &r) { return r.uri == uri; });
+}
+
+void PlaybackScreen::toggleSaved(const TrackRow &row) {
+    if (!startsWith(row.uri, SPOTIFY_TRACK_HEADER)) return;
+    auto next = saved;
+    auto it = std::find_if(next.begin(), next.end(), [&](const TrackRow &r) { return r.uri == row.uri; });
+    bool add = it == next.end();
+    if (add) next.insert(next.begin(), row);
+    else next.erase(it);
+    if (!CliFile().writeFile(SAVED_FILE, trackTable(next))) {
+        gui->toast("Could not save this list. Check the memory card.");
+        return;
+    }
+    saved.swap(next);
+    gui->toast(add ? "Saved on this Vita." : "Removed from this Vita.");
+}
+
+void PlaybackScreen::loadLyrics(const std::string &uri) {
+    lyricsUri = uri;
+    lyrics = {};
+    lyricsState = LoadState::LOADING;
+    gui->net.post([this, uri] {
+        ApiResult result = gui->api.lyrics(uri);
+        Lyrics parsed = Lyrics::parse(result.body);
+        gui->net.deliver([this, uri, status = result.status, parsed = std::move(parsed)]() mutable {
+            if (uri != lyricsUri) return;
+            lyricsStatus = status;
+            lyrics = std::move(parsed);
+            lyricsState = lyrics.lines.empty() ? LoadState::FAILED : LoadState::LOADED;
+        });
+    });
+}
+
+void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) {
+    const char *title = tab == Tab::LYRICS ? "Lyrics" : tab == Tab::QUEUE ? "Queue" : "Saved on this Vita";
+    if (drawBackHeader(title, width)) {
+        goBack();
+        return;
+    }
+    if (tab == Tab::LYRICS) {
+        if (!startsWith(snap.uri, SPOTIFY_TRACK_HEADER)) {
+            greyText("Play a song to see its lyrics.");
+            return;
+        }
+        if (lyricsUri != snap.uri) loadLyrics(snap.uri);
+        if (lyricsState == LoadState::LOADING) {
+            Spinner("Looking for lyrics...");
+        } else if (lyricsState == LoadState::FAILED) {
+            greyText(lyricsStatus == 404 || lyricsStatus == 200 ? "No lyrics for this song." :
+                     lyricsStatus == 403 ? "Spotify did not make these lyrics available." :
+                     describeStatus(lyricsStatus));
+            if (ImGui::Button("Try again", {150, 44})) loadLyrics(snap.uri);
+        } else {
+            const int active = lyrics.active(snap.positionMs);
+            const int first = std::max(0, active - 2);
+            const int last = lyrics.timed ? std::min<int>(lyrics.lines.size(), first + 7) : lyrics.lines.size();
+            for (int i = first; i < last; ++i) {
+                const auto &line = lyrics.lines[i];
+                ImGui::PushStyleColor(ImGuiCol_Text, i == active ? COL_GREENV : lyrics.timed ? COL_GREY : COL_WHITE);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - 8);
+                ImGui::TextUnformatted(displayable(gui->font, line.text).c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+            }
+        }
+        return;
+    }
+    bool local = tab == Tab::SAVED;
+    int count = static_cast<int>(local ? saved.size() : queueUris.size());
+    if (!count) {
+        greyText(local ? "Use the heart on a song to save it here. Your Spotify library stays unchanged."
+                       : "Start a playlist on this Vita to see the queue.");
+        return;
+    }
+    int pick = -1, removeAt = -1;
+    ImGuiListClipper clipper;
+    clipper.Begin(count, LIST_ROW_H + ImGui::GetStyle().ItemSpacing.y);
+    while (clipper.Step()) {
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const std::string &uri = local ? saved[i].uri : queueUris[i];
+            auto it = queueNames.find(uri);
+            std::string label = local ? saved[i].name : it != queueNames.end() ? it->second.first : "";
+            std::string artist = local ? saved[i].artist : it != queueNames.end() ? it->second.second : "";
+            if (label.empty()) label = "Track " + std::to_string(i + 1);
+            if (artist.empty()) artist = " ";
+            ImGui::PushID(i);
+            if (listRow("##item", label, artist, width - (local ? 60 : 0),
+                        uri == snap.uri ? COL_GREENV : COL_WHITE, gui->log_font)) pick = i;
+            if (local) {
+                ImGui::SameLine();
+                ImGui::PushFont(gui->small_icon_font);
+                if (iconButton(ICON_FA_HEART "##remove", {48, 60}, COL_GREENV, COL_CLEAR)) removeAt = i;
+                ImGui::PopFont();
+            }
+            ImGui::PopID();
+        }
+    }
+    if (removeAt >= 0) {
+        toggleSaved(saved[removeAt]);
+    } else if (pick >= 0 && gui->cspot_started) {
+        if (!local) {
+            sendWindow(pick);
+        } else {
+            std::vector<std::string> uris;
+            queueNames.clear();
+            for (auto &row : saved) {
+                uris.push_back(row.uri);
+                queueNames[row.uri] = {row.name, row.artist};
+            }
+            playUris(std::move(uris), pick, false, "");
+        }
+    }
+}
+
 void PlaybackScreen::drawBrowse(const PlayerModel::Snapshot& snap) {
-    float avail = ImGui::GetContentRegionAvail().x;
+    float avail = ImGui::GetContentRegionAvail().x - (Theme::aero() ? 8.0f : 0.0f);
     const Page *top = topPage();
     if (top != nullptr) {
         Page page = *top;   // drawing may push or pop pages
@@ -2133,6 +2318,11 @@ void PlaybackScreen::drawBrowse(const PlayerModel::Snapshot& snap) {
         return;
     }
     switch (tab) {
+        case Tab::SAVED:
+        case Tab::QUEUE:
+        case Tab::LYRICS:
+            drawExtras(snap, avail);
+            break;
         case Tab::LIBRARY:
             drawLibrary(snap, avail);
             break;
@@ -2153,7 +2343,7 @@ void PlaybackScreen::drawNav() {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
     ImGui::PushFont(gui->icon_font);
 
-    ImVec2 nb(80.0f, 60.0f);
+    ImVec2 nb(Theme::aero() ? 62.0f : 80.0f, 60.0f);
     AlignForWidth(nb.x * 3.0f + ImGui::GetStyle().ItemSpacing.x * 2.0f);
 
     // The log hangs off Settings.
@@ -2164,7 +2354,10 @@ void PlaybackScreen::drawNav() {
     Tab shown = tab == Tab::LOG ? Tab::SETTINGS : tab;
     for (int i = 0; i < 3; i++) {
         if (i > 0) ImGui::SameLine();
-        if (StyleButton(kTabs[i].icon, nb, shown == kTabs[i].tab)) {
+        bool selected = shown == kTabs[i].tab;
+        if (Theme::aero() ? Theme::bubble(kTabs[i].icon, selected)
+                          : iconButton(kTabs[i].icon, nb, selected ? COL_DARK : COL_WHITE,
+                                       selected ? COL_WHITE : COL_DARK)) {
             // Tapping the tab shown again goes back to its top.
             if (tab == kTabs[i].tab && tab == Tab::LIBRARY) {
                 openFolder = -1;
@@ -2191,6 +2384,10 @@ void PlaybackScreen::draw() {
 
     // Global shortcuts, independent of where the gamepad focus is.
     uint32_t pressed = Input::pressed();
+    if (Input::displayShortcut()) {
+        scePowerRequestDisplayOff();
+        pressed = 0;
+    }
     if (gui->cspot_started || remoteMode) {
         if (pressed & SCE_CTRL_START) togglePlay(shown);
         if (pressed & SCE_CTRL_LTRIGGER) previous(shown);
@@ -2226,6 +2423,7 @@ void PlaybackScreen::draw() {
 
     ImGui::SameLine();
 
+    if (Theme::aero()) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.0f);
     ImGui::BeginChild("right", ImVec2(0.0f, 0.0f), false, kNoScroll);
     {
         float navH = 76.0f;
@@ -2260,9 +2458,14 @@ void PlaybackScreen::draw() {
 }
 
 std::string PlaybackScreen::debugState() {
-    static const char *kTabs[] = {"library", "search", "log", "settings"};
+    static const char *kTabs[] = {"library", "search", "log", "settings", "queue", "lyrics", "saved"};
     PlayerModel::Snapshot snap = gui->player.snapshot();
     std::string out = "{\"tab\":" + json_quote(kTabs[static_cast<int>(tab)]) +
+        ",\"saved\":" + std::to_string(saved.size()) +
+        ",\"artist_text\":" + json_quote(displayable(gui->font, snap.artist)) +
+        ",\"issue\":" + json_quote(snap.issue) +
+        ",\"lyric_line\":" + std::to_string(lyrics.active(snap.positionMs)) +
+        ",\"theme\":" + json_quote(Theme::aero() ? "aero" : "oled") +
         ",\"quality\":" + std::to_string(gui->quality_kbps.load()) +
         ",\"loading\":" + (snap.loading ? "true" : "false") +
         ",\"shuffle\":" + (shuffleOn ? "true" : "false") +
@@ -2331,9 +2534,45 @@ std::string PlaybackScreen::debugState() {
 }
 
 bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg) {
+#ifdef SPOTIVITA_DEVKIT
+    if (cmd == "fixture" && loopback_mode() && !gui->api.has_token()) {
+        const std::string uri = "spotify:track:0000000000000000000001";
+        gui->player.setTrack("Clear Water", "Tidal Pool", "夜空 • 蓝海 • 서울", "", 185000, uri);
+        if (arg == "refused") {
+            gui->player.setLoading(true);
+            gui->player.setPaused(false);
+            auto issue = spotivita::makeIssue(spotivita::PlaybackIssue::Kind::KeyRefused,
+                                              {spotivita::TrackFailureKind::KeyRefused, 2, 6, 0});
+            gui->player.setIssue(issue.message, issue.stopped);
+            return true;
+        }
+        gui->player.setIssue("", false);
+        gui->player.setPosition(48000);
+        gui->player.setPaused(true);
+        queueUris = {uri, "spotify:track:0000000000000000000002", "spotify:track:0000000000000000000003"};
+        queueNames = {{uri, {"Clear Water", "夜空 • 蓝海 • 서울"}}, {queueUris[1], {"Daybreak", "朝の光"}},
+                      {queueUris[2], {"Orbit", "달빛"}}};
+        lyricsUri = uri;
+        lyrics = Lyrics::parse(R"({"lyrics":{"syncType":"LINE_SYNCED","lines":[
+            {"startTimeMs":"0","words":"Blue on the windowsill"},
+            {"startTimeMs":"24000","words":"A ferry leaving in the rain"},
+            {"startTimeMs":"46000","words":"Clear water, carry me home"},
+            {"startTimeMs":"53000","words":"Under a paper moon"}]}})");
+        lyricsState = LoadState::LOADED;
+        return true;
+    }
+    if (cmd == "shuffle" && loopback_mode() && !gui->api.has_token()) {
+        toggleShuffle(gui->player.snapshot().uri);
+        return true;
+    }
+#endif
+    if (cmd == "theme" && (arg == "aero" || arg == "oled")) {
+        Theme::select(arg == "aero");
+        return true;
+    }
     if (cmd == "tab") {
-        static const char *kTabs[] = {"library", "search", "log", "settings"};
-        for (int i = 0; i < 4; i++) {
+        static const char *kTabs[] = {"library", "search", "log", "settings", "queue", "lyrics", "saved"};
+        for (int i = 0; i < 7; i++) {
             if (arg == kTabs[i]) {
                 tab = static_cast<Tab>(i);
                 return true;

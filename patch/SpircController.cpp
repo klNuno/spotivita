@@ -13,22 +13,168 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
     this->state = std::make_unique<PlayerState>(manager->timeProvider);
     this->username = username;
 
-    player->endOfFileCallback = [=]() {
-        // nextTrack() wraps to index 0 and pauses at the end of the queue.
-        if (state->nextTrack()) {
-            loadTrack();
-        } else if (queueContinues) {
-            queueEnded();   // the app sends the next part of a long list
-        } else if (repeatQueue) {
-            loadTrack();
-        }
+    // The player posts these to the cspot thread, like frames and app commands.
+    player->endOfFileCallback = [this]() {
+        consecutiveFailures = 0;   // that track played to its end
+        advanceQueue();
     };
+    player->nearEndCallback = [this]() { preloadUpcoming(); };
+    player->trackAdvanced = [this](const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo) {
+        onGaplessAdvance(gid, info, hasInfo);
+    };
+    player->trackFailed = [this](const spotivita::TrackFailure &failure) { onTrackFailed(failure); };
 
     player->setVolume(configMan->volume);
     subscribe();
 }
 
 SpircController::~SpircController() {
+    cancelTransition();
+    manager->cancelRunLater(this);
+}
+
+// Moves to the track after the current one, as at the end of a track. False
+// when the queue is over and nothing loads.
+bool SpircController::advanceQueue() {
+    if (state->nextTrack()) {
+        loadTrack();
+    } else if (spotivita::continueInApp(window, repeatQueue)) {
+        queueEnded();   // the app sends the next part of a long list
+    } else if (repeatQueue) {
+        loadTrack();
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// The playing track nears its end: load the one that follows it, so it starts
+// without a break. Nothing when the app sends the next part of its list (its
+// first track loads the usual way) or while a load or a failure stop is on.
+void SpircController::preloadUpcoming() {
+    if (loading || stoppedOnFailure) return;
+    State &s = state->innerFrame.state;
+    int next = spotivita::upcomingIndex(s.playing_track_index, s.track_count, s.repeat, repeatQueue,
+                                        spotivita::continueInApp(window, repeatQueue));
+    if (next < 0 || s.track == NULL) return;
+    player->preload(std::make_shared<TrackReference>(&s.track[next]));
+}
+
+// The preload took over at the end of the last track: the queue moves on as
+// in advanceQueue, without a load. The sink still plays the end of the last
+// track, so the screen and the position follow once that drained.
+void SpircController::onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo) {
+    consecutiveFailures = 0;
+    bool wasPaused = state->innerFrame.state.status == PlayStatus_kPlayStatusPause;
+    bool wrapped = !state->nextTrack();
+    if ((wrapped && !repeatQueue) || state->getCurrentTrack()->gid != gid) {
+        // The queue changed without dropping the preload: play what it says.
+        CSPOT_LOG(error, "Gapless track does not match the queue, loading it again");
+        skipTo();
+        if (!wrapped || repeatQueue) loadTrack();
+        notify();
+        return;
+    }
+    state->setPlaybackState(wasPaused ? PlaybackState::Paused : PlaybackState::Playing);
+    state->updatePositionMs(0);
+    clearIssue();
+
+    cancelTransition();
+    pendingStart = PendingStart{info, hasInfo, outputLatencyMs ? outputLatencyMs() : 0};
+    pauseTransition(wasPaused);
+}
+
+void SpircController::cancelTransition() {
+    if (!pendingStart) return;
+    manager->cancelRunLater(&pendingStart);
+    pendingStart.reset();
+}
+
+// Only time spent draining the previous track counts towards the change.
+void SpircController::pauseTransition(bool paused) {
+    if (!pendingStart) return;
+    auto &start = *pendingStart;
+    uint64_t now = MercuryManager::monotonicMs();
+    if (paused) {
+        if (start.dueMs) {
+            manager->cancelRunLater(&pendingStart);
+            start.remainingMs = start.dueMs > now ? start.dueMs - now : 0;
+            start.dueMs = 0;
+        }
+        return;
+    }
+    if (start.dueMs) return;
+    auto publish = [this]() {
+        state->updatePositionMs(0);
+        if (pendingStart->hasInfo) sendEvent(CSpotEventType::TRACK_INFO, pendingStart->info);
+        pendingStart.reset();
+        sendEvent(CSpotEventType::PLAYBACK_START);
+        notify();
+    };
+    if (start.remainingMs == 0) {
+        publish();
+    } else {
+        start.dueMs = now + start.remainingMs;
+        manager->runLater(start.remainingMs, publish, &pendingStart);
+    }
+}
+
+void SpircController::showIssue(const spotivita::PlaybackIssue &issue) {
+    issueShown = issue.kind != spotivita::PlaybackIssue::Kind::None;
+    if (playbackIssue != nullptr) playbackIssue(issue);
+}
+
+void SpircController::clearIssue() {
+    if (!issueShown) return;
+    showIssue(spotivita::PlaybackIssue());
+}
+
+// Playback stops paused on the current track; play loads it again.
+void SpircController::stopOnFailure(const spotivita::PlaybackIssue &issue) {
+    loading = false;
+    stoppedOnFailure = true;
+    player->pause();
+    state->setPlaybackState(PlaybackState::Paused);
+    sendEvent(CSpotEventType::PLAY_PAUSE, true);
+    notify();
+    showIssue(issue);
+}
+
+void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
+    using Kind = spotivita::PlaybackIssue::Kind;
+    switch (failure.kind) {
+    case spotivita::TrackFailureKind::KeyRetrying:
+        if (loading) showIssue(spotivita::makeIssue(Kind::KeyRetrying, failure));
+        return;
+    case spotivita::TrackFailureKind::KeyRefused:
+        // Every request failed for this track: more skips would only ask
+        // more keys while the access point throttles them.
+        stopOnFailure(spotivita::makeIssue(Kind::KeyRefused, failure));
+        return;
+    case spotivita::TrackFailureKind::Unavailable:
+    case spotivita::TrackFailureKind::StreamFailed:
+        break;
+    }
+
+    Kind kind = failure.kind == spotivita::TrackFailureKind::Unavailable ? Kind::Unavailable
+                                                                          : Kind::StreamFailed;
+    consecutiveFailures++;
+    if (spotivita::stopAfterFailures(consecutiveFailures, state->innerFrame.state.track_count)) {
+        stopOnFailure(spotivita::makeIssue(Kind::TooManyFailures, failure));
+        return;
+    }
+    spotivita::PlaybackIssue issue = spotivita::makeIssue(kind, failure);
+    showIssue(issue);
+    // nextTrack() wraps to zero even without repeat. Keep the failed
+    // track selected when there is no successor, so play retries it.
+    const auto &s = state->innerFrame.state;
+    bool last = !s.repeat && !repeatQueue && window != spotivita::QueueWindow::More &&
+                s.playing_track_index + 1 >= s.track_count;
+    if (last || !advanceQueue()) {
+        stopOnFailure(spotivita::stoppedIssue(issue));
+        return;
+    }
+    notify();
 }
 
 void SpircController::subscribe() {
@@ -47,11 +193,21 @@ void SpircController::subscribe() {
 }
 
 void SpircController::setPause(bool isPaused, bool notifyPlayer) {
+    if (!isPaused && stoppedOnFailure) {
+        // Play after a failure stop: try the same track again.
+        CSPOT_LOG(info, "Play after a failure, loading the track again");
+        consecutiveFailures = 0;
+        if (!state->isActive()) state->setActive(true);
+        loadTrack(loadPositionMs, false);
+        notify();
+        return;
+    }
     if (loading) pausedWhileLoading = isPaused;
     // Playing again after yieldPlayback: claim the active slot back, so Spotify
     // stops the device that took it.
     if (!isPaused && !state->isActive()) state->setActive(true);
     sendEvent(CSpotEventType::PLAY_PAUSE, isPaused);
+    pauseTransition(isPaused);
     if (isPaused) {
         CSPOT_LOG(debug, "External pause command");
         if (notifyPlayer) player->pause();
@@ -66,6 +222,7 @@ void SpircController::setPause(bool isPaused, bool notifyPlayer) {
 
 void SpircController::disconnect(void) {
     skipTo();
+    player->dropPreload();
     state->setActive(false);
     notify();
     // Send the event at the end at it might be a last gasp
@@ -107,15 +264,21 @@ void SpircController::setRemoteVolume(int volume) {
 // its buffered audio now instead of letting them play while the next one loads.
 // The end of a track takes endOfFileCallback instead and stays gapless.
 void SpircController::skipTo() {
+    cancelTransition();
+    // Nothing decodes between a natural end and the next load: the sink then
+    // holds the end of the last track, which plays out (the app's next part
+    // of a long list starts this way).
+    bool playing = !player->isIdle();
     player->cancelCurrentTrack();
-    flushAudio();
+    if (playing) flushAudio();
 }
 
 void SpircController::nextSong() {
+    consecutiveFailures = 0;
     skipTo();
     if (state->nextTrack()) {
         loadTrack();
-    } else if (queueContinues) {
+    } else if (spotivita::continueInApp(window, repeatQueue)) {
         queueEnded();
     } else if (repeatQueue) {
         loadTrack();
@@ -124,6 +287,7 @@ void SpircController::nextSong() {
 }
 
 void SpircController::prevSong() {
+    consecutiveFailures = 0;
     skipTo();
     state->prevTrack();
     loadTrack();
@@ -168,11 +332,7 @@ void SpircController::handleFrame(std::vector<uint8_t> &data) {
     }
     case MessageType_kMessageTypeSeek: {
         CSPOT_LOG(debug, "Seek command");
-        sendEvent(CSpotEventType::SEEK, (int) state->remoteFrame.position);
-        state->updatePositionMs(state->remoteFrame.position);
-        this->player->seekMs(state->remoteFrame.position);
-        flushAudio();
-        notify();
+        seek(state->remoteFrame.position);
         break;
     }
     case MessageType_kMessageTypeVolume:
@@ -197,8 +357,10 @@ void SpircController::handleFrame(std::vector<uint8_t> &data) {
         CSPOT_LOG(debug, "Load frame!");
 
         state->setActive(true);
+        consecutiveFailures = 0;
         skipTo();
-        queueContinues = false;   // a phone's queue, not the app's long list
+        externalQueue();
+        window = spotivita::QueueWindow::Whole;   // a phone's queue, not the app's long list
 
         // Every sane person on the planet would expect std::move to work here.
         // And it does... on every single platform EXCEPT for ESP32 for some
@@ -215,19 +377,24 @@ void SpircController::handleFrame(std::vector<uint8_t> &data) {
         break;
     }
     case MessageType_kMessageTypeReplace: {
-        CSPOT_LOG(debug, "Got replace frame!");
+        externalQueue();
+        window = spotivita::QueueWindow::Whole;
+        player->dropPreload();
         state->updateTracks();
         this->notify();
         break;
     }
     case MessageType_kMessageTypeShuffle: {
-        CSPOT_LOG(debug, "Got shuffle frame");
+        externalQueue();
+        window = spotivita::QueueWindow::Whole;
+        player->dropPreload();
         state->setShuffle(state->remoteFrame.state.shuffle);
         this->notify();
         break;
     }
     case MessageType_kMessageTypeRepeat: {
         CSPOT_LOG(debug, "Got repeat frame");
+        player->dropPreload();
         state->setRepeat(state->remoteFrame.state.repeat);
         this->notify();
         break;
@@ -263,8 +430,7 @@ static std::vector<uint8_t> trackGid(const std::string &uri) {
 
 void SpircController::playTracks(const std::vector<std::string> &uris,
                                  const std::string &contextUri, uint32_t index,
-                                 bool continues) {
-    queueContinues = continues;
+                                 spotivita::QueueWindow part, bool shuffled, bool reorder) {
     std::vector<std::pair<std::string, std::vector<uint8_t>>> tracks;
     uint32_t start = 0;
     for (size_t i = 0; i < uris.size(); i++) {
@@ -277,6 +443,23 @@ void SpircController::playTracks(const std::vector<std::string> &uris,
         CSPOT_LOG(error, "playTracks: no playable track");
         return;
     }
+    if (reorder) {
+        // The decoder may already have advanced while the old title is
+        // still audible. Keep the decoder's track in the new order.
+        if (!state->innerFrame.state.track_count) return;
+        auto current = state->getCurrentTrack();
+        if (tracks[start].second != current->gid) {
+            size_t i = 0;
+            while (i < tracks.size() && tracks[i].second != current->gid) ++i;
+            if (i == tracks.size()) {
+                if (externalQueue) externalQueue();
+                return;
+            }
+            start = i;
+        }
+    }
+    window = part;
+    consecutiveFailures = 0;
 
     // Build the queue in remoteFrame and let updateTracks copy it, the same
     // path a Load frame from a phone takes.
@@ -297,15 +480,29 @@ void SpircController::playTracks(const std::vector<std::string> &uris,
     rs.has_playing_track_index = true;
     rs.playing_track_index = start;
 
-    state->setActive(true);
-    skipTo();
+    // The local list is already in play order. Reordering it must not
+    // restart the decoder or shuffle its window a second time.
+    if (reorder) player->dropPreload();
+    else {
+        state->setActive(true);
+        skipTo();
+    }
     state->updateTracks();
+    state->innerFrame.state.shuffle = shuffled;
+    if (reorder) {
+        notify();
+        return;
+    }
     state->updatePositionMs(0);
     loadTrack(0, false);
     notify();
 }
 
 void SpircController::seek(uint32_t positionMs) {
+    // A seek discards the tail of the old track immediately. Publish the
+    // new title first, since TRACK_INFO also resets the GUI clock.
+    if (pendingStart && pendingStart->hasInfo) sendEvent(CSpotEventType::TRACK_INFO, pendingStart->info);
+    cancelTransition();
     sendEvent(CSpotEventType::SEEK, (int) positionMs);
     state->updatePositionMs(positionMs);
     player->seekMs(positionMs);
@@ -315,6 +512,7 @@ void SpircController::seek(uint32_t positionMs) {
 
 void SpircController::setShuffle(bool shuffle) {
     if (state->innerFrame.state.track_count == 0) return;
+    player->dropPreload();
     state->setShuffle(shuffle);
     notify();
 }
@@ -322,12 +520,16 @@ void SpircController::setShuffle(bool shuffle) {
 void SpircController::setRepeat(int mode) {
     // PlayerState's repeat flag replays the current track; the queue repeat
     // lives here.
+    player->dropPreload();
     repeatQueue = (mode == 1);
     state->setRepeat(mode == 2);
     notify();
 }
 
 void SpircController::reloadAfterReconnect() {
+    // A preload may still be waiting for metadata on the lost session.
+    // Do not adopt that request when the current track ends.
+    player->dropPreload();
     if (!loading) return;
     CSPOT_LOG(info, "Reconnected during a load, loading the track again");
     loadTrack(loadPositionMs, loadPaused || pausedWhileLoading);
@@ -335,18 +537,22 @@ void SpircController::reloadAfterReconnect() {
 
 void SpircController::loadTrack(uint32_t position_ms, bool isPaused) {
     sendEvent(CSpotEventType::LOAD, (int) position_ms);
+    cancelTransition();
+    stoppedOnFailure = false;
     state->setPlaybackState(PlaybackState::Loading);
     pausedWhileLoading = false;
     loading = true;
     loadPositionMs = position_ms;
     loadPaused = isPaused;
-    std::function<void()> loadedLambda = [=]() {
+    std::function<void()> loadedLambda = [this, isPaused, position_ms]() {
         // Loading finished, notify that playback started. A pause asked while
         // it loaded (a tap, the sleep timer) holds.
         bool paused = isPaused || pausedWhileLoading;
         loading = false;
-        setPause(paused, false);
-        sendEvent(CSpotEventType::PLAYBACK_START);
+        // The player keeps the pause for the track it starts next.
+        setPause(paused, true);
+        clearIssue();
+        sendEvent(CSpotEventType::PLAYBACK_START, static_cast<int>(position_ms));
     };
 
     player->handleLoad(state->getCurrentTrack(), loadedLambda, position_ms,

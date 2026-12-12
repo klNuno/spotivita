@@ -1,3 +1,10 @@
+// Spotify Connect (Zeroconf) login, from cspot's src/ZeroconfAuthenticator.cpp
+// (GPL-3.0-or-later, feelfreelinux, alufers and contributors) at the pinned
+// submodule commit. Spotivita adds, under VITA: the mDNS responder below (no
+// dns_sd on the Vita), the per-install deviceId from src/DeviceId.cpp and
+// checks on the addUser request. The /spotify_info and addUser replies are
+// cspot's, so phones see the same device as before.
+
 #include "ZeroconfAuthenticator.h"
 #include "JSONObject.h"
 #include <sstream>
@@ -21,8 +28,14 @@
 void dbg_mark(const char *s);
 #endif
 
+#ifdef VITA
+// Spotivita defines deviceId (see ConstantParameters.h) in src/DeviceId.cpp:
+// one id per install, loaded at boot. The phone derives the blob key from the
+// deviceID served below, so both must be this same array.
+#else
 // provide weak deviceId (see ConstantParameters.h)
 char deviceId[] __attribute__((weak)) = "142137fd329622137a14901634264e6f332e2411";
+#endif
 
 #ifdef VITA
 // ----------------------------------------------------------------------------
@@ -252,7 +265,8 @@ void ZeroconfAuthenticator::registerHandlers() {
         };
         server->respond(response);
 
-        auto correctBlob = this->getParameterFromUrlEncoded(request.body, "blob");
+        // Spotivita: upstream also parsed request.body here into an unused
+        // variable; on a short body that substr throws on the HTTP thread.
         this->handleAddUser(request.queryParams);
     };
 
@@ -264,7 +278,6 @@ void ZeroconfAuthenticator::registerHandlers() {
 void ZeroconfAuthenticator::registerZeroconf()
 {
     const char* service = "_spotify-connect._tcp";
-    (void)service;
 
 #ifdef ESP_PLATFORM
     mdns_txt_item_t serviceTxtData[3] = {
@@ -276,6 +289,7 @@ void ZeroconfAuthenticator::registerZeroconf()
 #elif defined(VITA)
     // Vita: hand-rolled mDNS responder on a native thread (vitasdk has no
     // Bonjour/dns_sd, and std::thread throws std::system_error here).
+    (void)service;
     g_mdns_port = static_cast<uint16_t>(this->server->serverPort);
     strncpy(g_mdns_instance, configMan->deviceName.c_str(), sizeof(g_mdns_instance) - 1);
     int mdns_tid = sceKernelCreateThread("mdns", (SceKernelThreadEntry)mdns_thread_entry,
@@ -284,14 +298,14 @@ void ZeroconfAuthenticator::registerZeroconf()
         sceKernelStartThread(mdns_tid, 0, NULL);
     }
 #else
-    // DNSServiceRef ref = NULL;
-    // TXTRecordRef txtRecord;
-    // TXTRecordCreate(&txtRecord, 0, NULL);
-    // TXTRecordSetValue(&txtRecord, "VERSION", 3, "1.0");
-    // TXTRecordSetValue(&txtRecord, "CPath", 13, "/spotify_info");
-    // TXTRecordSetValue(&txtRecord, "Stack", 2, "SP");
-    // DNSServiceRegister(&ref, 0, 0, (char*)informationString, service, NULL, NULL, htons(this->server->serverPort), TXTRecordGetLength(&txtRecord), TXTRecordGetBytesPtr(&txtRecord), NULL, NULL);
-    // TXTRecordDeallocate(&txtRecord);
+    DNSServiceRef ref = NULL;
+    TXTRecordRef txtRecord;
+    TXTRecordCreate(&txtRecord, 0, NULL);
+    TXTRecordSetValue(&txtRecord, "VERSION", 3, "1.0");
+    TXTRecordSetValue(&txtRecord, "CPath", 13, "/spotify_info");
+    TXTRecordSetValue(&txtRecord, "Stack", 2, "SP");
+    DNSServiceRegister(&ref, 0, 0, (char*)informationString, service, NULL, NULL, htons(this->server->serverPort), TXTRecordGetLength(&txtRecord), TXTRecordGetBytesPtr(&txtRecord), NULL, NULL);
+    TXTRecordDeallocate(&txtRecord);
 #endif
 }
 
@@ -312,6 +326,15 @@ void ZeroconfAuthenticator::handleAddUser(std::map<std::string, std::string>& qu
     // client key and bytes are urlencoded
     auto clientKeyBytes = crypto->base64Decode(clientKeyString);
     auto blobBytes = crypto->base64Decode(blobString);
+
+    // Spotivita: LoginBlob slices these without bounds checks. A DH public key
+    // takes at most 96 bytes (fewer with leading zeros dropped); a blob holds
+    // a 16-byte IV, data and a 20-byte MAC.
+    if (username.empty() || clientKeyBytes.empty() || clientKeyBytes.size() > 96 ||
+        blobBytes.size() <= 36) {
+        CSPOT_LOG(error, "Zeroconf: malformed addUser request ignored");
+        return;
+    }
 
     // Generated secret based on earlier generated DH
     auto secretKey = crypto->dhCalculateShared(clientKeyBytes);

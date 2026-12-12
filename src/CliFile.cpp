@@ -1,29 +1,37 @@
 #include "CliFile.h"
-
 #include <cstdio>
+#include <fstream>
 #include <string>
 
-CliFile::CliFile() {}
-CliFile::~CliFile() {}
-
-bool CliFile::readFile(std::string filename, std::string &fileContent) {
-    std::ifstream configFile(filename);
-    std::string jsonConfig((std::istreambuf_iterator<char>(configFile)),
-                                std::istreambuf_iterator<char>());
-
-    fileContent = jsonConfig;
-    return true;
+bool CliFile::readFile(std::string path, std::string &bytes) {
+    bytes.clear();
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    auto length = input.tellg();
+    if (length < 0 || length > 8 * 1024 * 1024) return false;
+    bytes.resize(static_cast<size_t>(length));
+    if (input.seekg(0).read(bytes.data(), length)) return true;
+    bytes.clear();
+    return false;
 }
 
-bool CliFile::writeFile(std::string filename, std::string fileContent) {
-  FILE* fd = fopen(filename.c_str(), "w");
-
-  if (fd == NULL) {
+bool CliFile::writeFile(std::string path, std::string bytes) {
+    // Vita's rename does not replace existing files. Keep the previous
+    // version until the full replacement has landed.
+    const std::string tmp = path + ".tmp";
+    const std::string old = path + ".old";
+    std::ofstream output(tmp, std::ios::binary | std::ios::trunc);
+    output.write(bytes.data(), bytes.size());
+    output.close();
+    if (!output) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+    if (std::rename(tmp.c_str(), path.c_str()) == 0) return true;
+    if (std::rename(path.c_str(), old.c_str()) != 0) return false;
+    if (std::rename(tmp.c_str(), path.c_str()) == 0) {
+        std::remove(old.c_str());
+        return true;
+    }
+    std::rename(old.c_str(), path.c_str());
     return false;
-  }
-
-  fwrite(fileContent.c_str(), fileContent.length(), 1, fd);
-  fclose(fd);
-
-  return true;
 }

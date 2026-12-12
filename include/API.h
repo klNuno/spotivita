@@ -30,7 +30,7 @@
 
 // Web player GraphQL. The persisted-query hashes come from the web player
 // bundle (taken on 2026-09-27); Spotify can rotate them, and then the request
-// answers errors until they are refreshed (.agents/TRAPS.md says how).
+// answers errors until they are refreshed.
 #define PATHFINDER_URL                     "https://api-partner.spotify.com/pathfinder/v2/query"
 #define PF_SEARCH_TRACKS                   "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"
 #define PF_SEARCH_ARTISTS                  "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d"
@@ -65,6 +65,7 @@ class API {
 
     // spclient, protobuf (playlist4 SelectedListContent / metadata Track).
     ApiResult get_rootlist();
+    ApiResult lyrics(const std::string &trackUri);
     ApiResult get_playlist(const std::string &playlistId);
     ApiResult get_track_metadata(const std::string &trackId);
     ApiResult get_tracks_metadata(const std::vector<std::string> &uris) { return get_extended(uris, 10); }
@@ -100,7 +101,6 @@ class API {
 
  private:
     std::string bearer(bool forceRefresh);
-    ApiResult web(const char *method, const std::string &url, const std::string &body = "");
     ApiResult spclient(const std::string &url, const char *accept = nullptr,
                        const std::string *body = nullptr, const char *contentType = nullptr);
 

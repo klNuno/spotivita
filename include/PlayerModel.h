@@ -53,10 +53,19 @@ class PlayerModel {
         loading_ = loading;
     }
 
+    void setIssue(const std::string &message, bool stopped) {
+        std::lock_guard<std::mutex> g(mutex_);
+        issue_ = message;
+        if (stopped) {
+            loading_ = false;
+            paused_ = true;
+        }
+    }
+
     void setVolume(int volume0_65535) { volume_.store(volume0_65535); }
 
     struct Snapshot {
-        std::string name, album, artist, imageUrl;
+        std::string name, album, artist, imageUrl, issue;
         std::string uri;          // spotify:track:<id>, "" for an episode
         int durationMs = 0;
         int positionMs = 0;
@@ -69,6 +78,7 @@ class PlayerModel {
         std::lock_guard<std::mutex> g(mutex_);
         Snapshot s;
         s.name = name_;
+        s.issue = issue_;
         s.uri = uri_;
         s.album = album_;
         s.artist = artist_;
@@ -96,6 +106,7 @@ class PlayerModel {
 
     std::mutex mutex_;
     std::string name_ = "Not playing";
+    std::string issue_;
     std::string uri_;
     std::string album_;
     std::string artist_;

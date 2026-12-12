@@ -6,10 +6,32 @@
 #include "Logger.h"
 #include "ConfigJSON.h"
 
+// Metadata fields are optional: nanopb leaves a missing one NULL.
+static std::vector<uint8_t> bytesOf(const pb_bytes_array_t *array)
+{
+    if (array == nullptr) return {};
+    return std::vector<uint8_t>(array->bytes, array->bytes + array->size);
+}
+
+static std::string textOf(const char *text)
+{
+    return text != nullptr ? std::string(text) : std::string();
+}
+
+static std::string coverUrl(const ImageGroup *group)
+{
+    if (group == nullptr || group->image_count == 0 || group->image == nullptr) return "";
+    auto imageId = bytesOf(group->image[0].file_id);
+    if (imageId.empty()) return "";
+    return "https://i.scdn.co/image/" + bytesToHexString(imageId);
+}
+
 SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackReference, uint32_t position_ms, bool isPaused)
 {
     this->manager = manager;
     this->fileId = std::vector<uint8_t>();
+    this->gid = trackReference->gid;
+    this->positionBaseMs = position_ms;
     episodeInfo = {};
     trackInfo = {};
 
@@ -33,8 +55,10 @@ SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_
 
 SpotifyTrack::~SpotifyTrack()
 {
-    // Both wait for a callback of this track running on the cspot thread,
-    // and only drop what this track registered.
+    // Each waits for a callback of this track running on the cspot thread,
+    // and only drops what this track registered: a pending key retry, the
+    // metadata answer and the key answers.
+    this->manager->cancelRunLater(this);
     this->manager->unregisterMercuryCallback(this->reqSeqNum);
     this->manager->freeAudioKeyCallback(this);
     pb_release(Track_fields, &this->trackInfo);
@@ -46,13 +70,14 @@ SpotifyTrack::~SpotifyTrack()
 // empty fileId used to stall playback with no error.
 static int pickAudioFile(const AudioFile *files, pb_size_t count, AudioFormat want)
 {
+    if (files == nullptr) return -1;
     const AudioFormat order[] = {want, AudioFormat_OGG_VORBIS_320,
                                  AudioFormat_OGG_VORBIS_160, AudioFormat_OGG_VORBIS_96};
     for (AudioFormat f : order)
     {
         for (int x = 0; x < count; x++)
         {
-            if (files[x].format == f) return x;
+            if (files[x].format == f && files[x].file_id != nullptr) return x;
         }
     }
     return -1;
@@ -61,7 +86,7 @@ static int pickAudioFile(const AudioFile *files, pb_size_t count, AudioFormat wa
 bool SpotifyTrack::countryListContains(char *countryList, char *country)
 {
     uint16_t countryList_length = strlen(countryList);
-    for (int x = 0; x < countryList_length; x += 2)
+    for (int x = 0; x + 1 < countryList_length; x += 2)
     {
         if (countryList[x] == country[0] && countryList[x + 1] == country[1])
         {
@@ -106,73 +131,113 @@ bool SpotifyTrack::canPlayTrack(int altIndex)
     return true;
 }
 
+void SpotifyTrack::fail(const spotivita::TrackFailure &failure)
+{
+    if (failure.kind != spotivita::TrackFailureKind::KeyRetrying)
+    {
+        this->lastFailure = failure;
+        this->failed = true;
+    }
+    if (this->failureCallback != nullptr)
+    {
+        this->failureCallback(failure);
+    }
+}
+
+void SpotifyTrack::publishInfo(const TrackInfo &simpleTrackInfo)
+{
+    this->info = simpleTrackInfo;
+    this->hasInfo = true;
+    if (trackInfoReceived != nullptr)
+    {
+        TrackInfo copy = simpleTrackInfo;
+        trackInfoReceived(copy);
+    }
+}
+
 void SpotifyTrack::trackInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused)
 {
-    if (this->fileId.size() != 0)
+    if (this->keyAttempts > 0 || this->failed)
         return;
-    CSPOT_ASSERT(response->parts.size() > 0, "response->parts.size() must be greater than 0");
+    if (response == nullptr || response->parts.empty())
+    {
+        // An error status (unknown track, region lock on the metadata itself)
+        // has no payload. Upstream asserted here and the app died.
+        CSPOT_LOG(error, "Track metadata came back empty");
+        spotivita::TrackFailure failure;
+        failure.kind = spotivita::TrackFailureKind::Unavailable;
+        fail(failure);
+        return;
+    }
 
     pb_release(Track_fields, &trackInfo);
     pbDecode(trackInfo, Track_fields, response->parts[0]);
 
-    CSPOT_LOG(info, "Track name: %s", trackInfo.name);
+    CSPOT_LOG(info, "Track name: %s", trackInfo.name != nullptr ? trackInfo.name : "?");
     CSPOT_LOG(info, "Track duration: %d", trackInfo.duration);
     CSPOT_LOG(debug, "trackInfo.restriction.size() = %d", trackInfo.restriction_count);
 
+    auto gidBytes = bytesOf(trackInfo.gid);
+    TrackInfo simpleTrackInfo = {
+        .name = textOf(trackInfo.name),
+        .album = textOf(trackInfo.album.name),
+        .artist = trackInfo.artist_count > 0 && trackInfo.artist != nullptr ? textOf(trackInfo.artist[0].name) : "",
+        .imageUrl = coverUrl(&trackInfo.album.cover_group),
+        .duration = trackInfo.duration,
+        .gid = bytesToHexString(gidBytes),
+    };
+    this->durationMs = trackInfo.duration > 0 ? static_cast<uint32_t>(trackInfo.duration) : 0;
+    publishInfo(simpleTrackInfo);
+
     int altIndex = -1;
+    bool playable = true;
     while (!canPlayTrack(altIndex))
     {
         altIndex++;
         CSPOT_LOG(info, "Trying alternative %d", altIndex);
-    
-        if(altIndex >= trackInfo.alternative_count) {
+
+        if (altIndex >= trackInfo.alternative_count) {
             // no alternatives for song
             CSPOT_LOG(error, "Track not playable in this country");
-            return;
+            playable = false;
+            break;
         }
     }
 
     std::vector<uint8_t> trackId;
     this->fileId = std::vector<uint8_t>();
 
-    if(altIndex < 0)
+    if (!playable)
     {
-        trackId = pbArrayToVector(trackInfo.gid);
+    }
+    else if (altIndex < 0)
+    {
+        trackId = bytesOf(trackInfo.gid);
         int x = pickAudioFile(trackInfo.file, trackInfo.file_count, configMan->format);
         if (x >= 0)
         {
-            this->fileId = pbArrayToVector(trackInfo.file[x].file_id);
+            this->fileId = bytesOf(trackInfo.file[x].file_id);
         }
     }
     else
     {
-        trackId = pbArrayToVector(trackInfo.alternative[altIndex].gid);
         const Track &alt = trackInfo.alternative[altIndex];
+        trackId = bytesOf(alt.gid);
         int x = pickAudioFile(alt.file, alt.file_count, configMan->format);
         if (x >= 0)
         {
-            this->fileId = pbArrayToVector(alt.file[x].file_id);
+            this->fileId = bytesOf(alt.file[x].file_id);
         }
     }
-    if (this->fileId.empty())
-    {
-        CSPOT_LOG(error, "No Vorbis file for this track");
-    }
 
-    if (trackInfoReceived != nullptr)
+    if (this->fileId.empty() || trackId.empty())
     {
-        auto imageId = pbArrayToVector(trackInfo.album.cover_group.image[0].file_id);
-        auto gid = pbArrayToVector(trackInfo.gid);
-        TrackInfo simpleTrackInfo = {
-            .name = std::string(trackInfo.name),
-            .album = std::string(trackInfo.album.name),
-            .artist = std::string(trackInfo.artist[0].name),
-            .imageUrl = "https://i.scdn.co/image/" + bytesToHexString(imageId),
-            .duration = trackInfo.duration,
-            .gid = bytesToHexString(gid),
-        };
-
-        trackInfoReceived(simpleTrackInfo);
+        // Used to ask a key for an empty file id and wait forever at 0:00.
+        CSPOT_LOG(error, "No playable Vorbis file for this track");
+        spotivita::TrackFailure failure;
+        failure.kind = spotivita::TrackFailureKind::Unavailable;
+        fail(failure);
+        return;
     }
 
     this->requestAudioKey(this->fileId, trackId, trackInfo.duration, position_ms, isPaused);
@@ -180,68 +245,119 @@ void SpotifyTrack::trackInformationCallback(std::unique_ptr<MercuryResponse> res
 
 void SpotifyTrack::episodeInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused)
 {
-    if (this->fileId.size() != 0)
+    if (this->keyAttempts > 0 || this->failed)
         return;
     CSPOT_LOG(debug, "Got to episode");
-    CSPOT_ASSERT(response->parts.size() > 0, "response->parts.size() must be greater than 0");
+    if (response == nullptr || response->parts.empty())
+    {
+        CSPOT_LOG(error, "Episode metadata came back empty");
+        spotivita::TrackFailure failure;
+        failure.kind = spotivita::TrackFailureKind::Unavailable;
+        fail(failure);
+        return;
+    }
     pb_release(Episode_fields, &episodeInfo);
     pbDecode(episodeInfo, Episode_fields, response->parts[0]);
 
-    CSPOT_LOG(info, "--- Episode name: %s", episodeInfo.name);
+    CSPOT_LOG(info, "--- Episode name: %s", episodeInfo.name != nullptr ? episodeInfo.name : "?");
 
+    TrackInfo simpleTrackInfo = {
+        .name = textOf(episodeInfo.name),
+        .album = "",
+        .artist = "",
+        .imageUrl = coverUrl(episodeInfo.covers),
+        .duration = episodeInfo.duration,
+        .gid = "",
+    };
+    this->durationMs = episodeInfo.duration > 0 ? static_cast<uint32_t>(episodeInfo.duration) : 0;
+    publishInfo(simpleTrackInfo);
+
+    // Episodes stay on 96 kbit/s first, as before, then any other Vorbis file.
     this->fileId = std::vector<uint8_t>();
-
-    // TODO: option to set file quality
-    for (int x = 0; x < episodeInfo.audio_count; x++)
+    int x = pickAudioFile(episodeInfo.audio, episodeInfo.audio_count, AudioFormat_OGG_VORBIS_96);
+    if (x >= 0)
     {
-        if (episodeInfo.audio[x].format == AudioFormat_OGG_VORBIS_96)
-        {
-            this->fileId = pbArrayToVector(episodeInfo.audio[x].file_id);
-            break; // If file found stop searching
-        }
+        this->fileId = bytesOf(episodeInfo.audio[x].file_id);
+    }
+    auto episodeId = bytesOf(episodeInfo.gid);
+    if (this->fileId.empty() || episodeId.empty())
+    {
+        CSPOT_LOG(error, "No playable Vorbis file for this episode");
+        spotivita::TrackFailure failure;
+        failure.kind = spotivita::TrackFailureKind::Unavailable;
+        fail(failure);
+        return;
     }
 
-    if (trackInfoReceived != nullptr)
-    {
-        auto imageId = pbArrayToVector(episodeInfo.covers->image[0].file_id);
-        TrackInfo simpleTrackInfo = {
-            .name = std::string(episodeInfo.name),
-            .album = "",
-            .artist = "",
-            .imageUrl = "https://i.scdn.co/image/" + bytesToHexString(imageId),
-            .duration = trackInfo.duration,
-
-        };
-
-        trackInfoReceived(simpleTrackInfo);
-    }
-
-    this->requestAudioKey(this->fileId, pbArrayToVector(episodeInfo.gid), episodeInfo.duration, position_ms, isPaused);
+    this->requestAudioKey(this->fileId, episodeId, episodeInfo.duration, position_ms, isPaused);
 }
 
 void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, int32_t trackDuration, uint32_t position_ms, bool isPaused)
 {
-    audioKeyCallback audioKeyLambda = [=](bool success, std::vector<uint8_t> res) {
-        if (success)
-        {
-            CSPOT_LOG(info, "Successfully got audio key!");
-            auto audioKey = std::vector<uint8_t>(res.begin() + 4, res.end());
-            if (this->fileId.size() > 0)
-            {
-                this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, audioKey, trackDuration, this->manager, position_ms, isPaused);
-                loadedTrackCallback();
-            }
-            else
-            {
-                CSPOT_LOG(error, "Error while fetching audiokey...");
-            }
-        }
-        else
-        {
-            auto code = ntohs(extract<uint16_t>(res, 4));
-            CSPOT_LOG(error, "Error while fetching audiokey, error code: %d", code);
-        }
-    };
+    this->keyTrackId = trackId;
+    this->keyTrackDuration = trackDuration;
+    this->keyPositionMs = position_ms;
+    this->keyPaused = isPaused;
+    this->keyFailures = 0;
+    sendKeyRequest();
+}
 
-    this->manager->requestAudioKey(trackId, fileId, audioKeyLambda, this);
+void SpotifyTrack::sendKeyRequest()
+{
+    if (this->failed || this->keyReady) return;
+    this->keyAttempts++;
+    this->audioKeyLambda = [this](bool success, std::vector<uint8_t> res) {
+        this->onAudioKey(success, res);
+    };
+    this->manager->requestAudioKey(this->keyTrackId, this->fileId, this->audioKeyLambda, this);
+}
+
+// Runs on the cspot thread, for an answer, an error or a request that timed
+// out (MercuryManager then passes kKeyTimeoutCode as the error code).
+void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
+{
+    // A late answer to an earlier request of this track: already settled.
+    if (this->keyReady || this->failed) return;
+
+    if (success && res.size() >= 4 + 16)
+    {
+        CSPOT_LOG(info, "Successfully got audio key!");
+        auto audioKey = std::vector<uint8_t>(res.begin() + 4, res.begin() + 4 + 16);
+        this->keyFailures = 0;
+        this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, audioKey, this->keyTrackDuration, this->manager,
+                                                                 this->keyPositionMs, this->keyPaused);
+        this->keyReady = true;
+        if (loadedTrackCallback != nullptr)
+        {
+            loadedTrackCallback();
+        }
+        return;
+    }
+
+    uint16_t code = spotivita::kKeyTimeoutCode;
+    if (!success && res.size() >= 6)
+    {
+        code = ntohs(extract<uint16_t>(res, 4));
+    }
+    this->keyFailures++;
+    uint32_t delay = spotivita::keyRetryDelayMs(this->keyFailures);
+    CSPOT_LOG(error, "Audio key refused (code %d, attempt %d), %s", code, this->keyAttempts,
+              delay > 0 ? "retrying" : "giving up");
+
+    spotivita::TrackFailure failure;
+    failure.code = code;
+    failure.attempt = this->keyAttempts;
+    failure.retryInMs = delay;
+    if (delay == 0)
+    {
+        failure.kind = spotivita::TrackFailureKind::KeyRefused;
+        fail(failure);
+        return;
+    }
+
+    failure.kind = spotivita::TrackFailureKind::KeyRetrying;
+    // Scheduled before the report, which must not delete this track; the
+    // destructor cancels the retry.
+    this->manager->runLater(delay, [this]() { this->sendKeyRequest(); }, this);
+    fail(failure);
 }

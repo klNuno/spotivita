@@ -11,10 +11,12 @@
 #include "SpotifyTrack.h"
 #include "ConstantParameters.h"
 #include "Player.h"
+#include "PlayerSupport.h"
 #include "ConfigJSON.h"
 #include <cassert>
 #include <variant>
 #include <atomic>
+#include <optional>
 
 enum class CSpotEventType {
     PLAY_PAUSE,
@@ -41,7 +43,7 @@ private:
     std::string username;
     bool firstFrame = true;
     bool repeatQueue = false;
-    bool queueContinues = false;   // the app has more of the list after this queue
+    spotivita::QueueWindow window = spotivita::QueueWindow::Whole;
     // PlayerState reports "paused" for every loading track, so a toggle during a
     // load reads these instead, and a pause asked then holds once it loads.
     std::atomic<bool> loading{false};
@@ -60,6 +62,29 @@ private:
     void handleFrame(std::vector<uint8_t> &data);
     void loadTrack(uint32_t position_ms = 0, bool isPaused = 0);
     void skipTo();
+
+    // Failed tracks in a row (key refused, unavailable, undecodable). Back to
+    // 0 when a track plays to its end or the user picks a track.
+    int consecutiveFailures = 0;
+    // Stopped on a failure: play loads the same track again.
+    bool stoppedOnFailure = false;
+    bool issueShown = false;
+    struct PendingStart {
+        TrackInfo info;
+        bool hasInfo;
+        uint32_t remainingMs;
+        uint64_t dueMs = 0;
+    };
+    std::optional<PendingStart> pendingStart;
+    void pauseTransition(bool paused);
+    void cancelTransition();
+    bool advanceQueue();
+    void preloadUpcoming();
+    void onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo);
+    void onTrackFailed(const spotivita::TrackFailure &failure);
+    void stopOnFailure(const spotivita::PlaybackIssue &issue);
+    void showIssue(const spotivita::PlaybackIssue &issue);
+    void clearIssue();
 public:
     /**
      * @brief Drops the PCM already queued in the sink
@@ -70,11 +95,34 @@ public:
     std::function<void()> flushAudio = []() {};
 
     /**
-     * @brief Runs on the cspot thread when a queue from playTracks(..., true)
+     * @brief Runs on the cspot thread when a local queue window
      * runs out (end of its last track, or next on it): the app then sends the
      * next part of its list. Repeat-all does not wrap such a queue.
      */
+    std::function<void()> externalQueue = []() {};
     std::function<void()> queueEnded = []() {};
+
+    /**
+     * @brief Runs on the cspot thread when playback hits a problem the user
+     * should see, or when it is over (Kind::None, once a track starts).
+     *
+     * A refused audio key is retried with a growing delay (KeyRetrying), then
+     * playback stops paused on the track (KeyRefused, stopped): play tries it
+     * again. An unavailable or undecodable track is skipped (skipping), and
+     * several failures in a row stop playback (TooManyFailures, stopped).
+     * issue.message is ready to show. Copy what you need: do not call this
+     * controller from it.
+     */
+    std::function<void(const spotivita::PlaybackIssue &)> playbackIssue =
+        [](const spotivita::PlaybackIssue &) {};
+
+    /**
+     * @brief Audio queued after the decoder, in ms (the sink's ring). When a
+     * track follows the previous one without a break, its TRACK_INFO and
+     * PLAYBACK_START events wait this long, so the screen changes when the
+     * new song is heard. Called on the cspot thread.
+     */
+    std::function<uint32_t()> outputLatencyMs = []() -> uint32_t { return 0; };
 
     SpircController(std::shared_ptr<MercuryManager> manager, std::string username, std::shared_ptr<AudioSink> audioSink);
     ~SpircController();
@@ -144,7 +192,8 @@ public:
      * @param index position in `uris` to start from
      */
     void playTracks(const std::vector<std::string> &uris, const std::string &contextUri, uint32_t index,
-                    bool continues = false);
+                    spotivita::QueueWindow part = spotivita::QueueWindow::Whole,
+                    bool shuffled = false, bool reorder = false);
 
     /**
      * @brief Seeks the current track and notifies spotify SPIRC

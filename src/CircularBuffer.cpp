@@ -1,72 +1,56 @@
 #include "CircularBuffer.h"
 
-#include <algorithm>  // std::min
-#include <cstdlib>    // malloc, free
+#include <algorithm>
+#include <cstring>
 
-CircularBuffer::CircularBuffer(size_t dataCapacity) {
-    this->dataCapacity = dataCapacity;
-    buffer = (uint8_t *) malloc(dataCapacity);
+CircularBuffer::CircularBuffer(size_t dataCapacity) : storage_(dataCapacity) {}
+
+CircularBuffer::~CircularBuffer() = default;
+
+size_t CircularBuffer::size() const {
+    std::lock_guard<std::mutex> guard(mutex_);
+    return used_;
 }
 
-CircularBuffer::~CircularBuffer() {
-    free(buffer);
+size_t CircularBuffer::available() const {
+    std::lock_guard<std::mutex> guard(mutex_);
+    return storage_.size() - used_;
+}
+
+void CircularBuffer::copyIn(size_t offset, const uint8_t *from, size_t bytes) {
+    size_t first = std::min(bytes, storage_.size() - offset);
+    memcpy(storage_.data() + offset, from, first);
+    memcpy(storage_.data(), from + first, bytes - first);
+}
+
+void CircularBuffer::copyOut(size_t offset, uint8_t *to, size_t bytes) const {
+    size_t first = std::min(bytes, storage_.size() - offset);
+    memcpy(to, storage_.data() + offset, first);
+    memcpy(to + first, storage_.data(), bytes - first);
 }
 
 size_t CircularBuffer::write(const uint8_t *data, size_t bytes) {
-    if (bytes == 0)
-        return 0;
-
-    std::lock_guard<std::mutex> guard(bufferMutex);
-    size_t bytesToWrite = std::min(bytes, dataCapacity - dataSize);
-    // Write in a single step
-    if (bytesToWrite <= dataCapacity - endIndex) {
-        memcpy(buffer + endIndex, data, bytesToWrite);
-        endIndex += bytesToWrite;
-        if (endIndex == dataCapacity)
-            endIndex = 0;
-    } else {
-        // Write in two steps
-        size_t firstChunkSize = dataCapacity - endIndex;
-        memcpy(buffer + endIndex, data, firstChunkSize);
-        size_t secondChunkSize = bytesToWrite - firstChunkSize;
-        memcpy(buffer, data + firstChunkSize, secondChunkSize);
-        endIndex = secondChunkSize;
-    }
-
-    dataSize += bytesToWrite;
-    return bytesToWrite;
-}
-
-void CircularBuffer::emptyBuffer() {
-    std::lock_guard<std::mutex> guard(bufferMutex);
-    begIndex = 0;
-    dataSize = 0;
-    endIndex = 0;
+    std::lock_guard<std::mutex> guard(mutex_);
+    size_t count = std::min(bytes, storage_.size() - used_);
+    if (count == 0) return 0;
+    size_t tail = (head_ + used_) % storage_.size();
+    copyIn(tail, data, count);
+    used_ += count;
+    return count;
 }
 
 size_t CircularBuffer::read(uint8_t *data, size_t bytes) {
-    if (bytes == 0)
-        return 0;
-
-    std::lock_guard<std::mutex> guard(bufferMutex);
-    size_t bytesToRead = std::min(bytes, dataSize);
-
-    // Read in a single step
-    if (bytesToRead <= dataCapacity - begIndex) {
-        memcpy(data, buffer + begIndex, bytesToRead);
-        begIndex += bytesToRead;
-        if (begIndex == dataCapacity)
-            begIndex = 0;
-    } else {
-        // Read in two steps
-        size_t firstChunkSize = dataCapacity - begIndex;
-        memcpy(data, buffer + begIndex, firstChunkSize);
-        size_t secondChunkSize = bytesToRead - firstChunkSize;
-        memcpy(data + firstChunkSize, buffer, secondChunkSize);
-        begIndex = secondChunkSize;
-    }
-
-    dataSize -= bytesToRead;
-    return bytesToRead;
+    std::lock_guard<std::mutex> guard(mutex_);
+    size_t count = std::min(bytes, used_);
+    if (count == 0) return 0;
+    copyOut(head_, data, count);
+    head_ = (head_ + count) % storage_.size();
+    used_ -= count;
+    return count;
 }
 
+void CircularBuffer::emptyBuffer() {
+    std::lock_guard<std::mutex> guard(mutex_);
+    head_ = 0;
+    used_ = 0;
+}

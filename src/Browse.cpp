@@ -458,9 +458,9 @@ void PlaybackScreen::drawSearchKind(int kind, const std::string &playing, float 
 // ---------------------------------------------------------------- rows
 
 bool PlaybackScreen::drawItem(const CatalogItem &it, const std::string &id, float width, bool current) {
-    static const RowArt kTrackArt = {ICON_FA_MUSIC, COL_CARD, COL_GREY};
-    static const RowArt kArtistArt = {ICON_FA_USER, COL_CARD, COL_GREY};
-    static const RowArt kAlbumArt = {ICON_FA_COMPACT_DISC, COL_CARD, COL_GREY};
+    const RowArt kTrackArt = {ICON_FA_MUSIC, COL_CARD, COL_GREY};
+    const RowArt kArtistArt = {ICON_FA_USER, COL_CARD, COL_GREY};
+    const RowArt kAlbumArt = {ICON_FA_COMPACT_DISC, COL_CARD, COL_GREY};
     const RowArt *art = it.kind == CatalogItem::ARTIST ? &kArtistArt
                       : it.kind == CatalogItem::ALBUM ? &kAlbumArt : &kTrackArt;
     bool isTrack = it.kind == CatalogItem::TRACK;
@@ -784,6 +784,10 @@ void PlaybackScreen::playItems(const std::vector<CatalogItem> &items, size_t ind
         gui->toast("Nothing to play here.");
         return;
     }
+    queueNames.clear();
+    for (const auto &it : items) {
+        if (it.kind == CatalogItem::TRACK) queueNames[it.uri] = {it.name, it.subtitle};
+    }
     playUris(std::move(uris), row, shuffle, context);
 }
 
@@ -899,6 +903,10 @@ void PlaybackScreen::drawTrackMenu() {
                     fitText(f, text, inner - 52.0f).c_str());
         return pick;
     };
+    if (entry("##saved", ICON_FA_HEART, isSaved(menu.uri) ? "Remove from this Vita" : "Save on this Vita")) {
+        toggleSaved({menu.name, menu.artist, menu.album.name, menu.uri});
+        ImGui::CloseCurrentPopup();
+    }
     Link go;
     bool goAlbum = false;
     if (menu.state == LoadState::LOADING) {

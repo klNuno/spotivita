@@ -22,10 +22,14 @@
 #include "protobuf/mercury.pb.h"
 #include <stdint.h>
 #include <memory>
+#include "MercuryManagerSupport.h"
 
 #define AUDIOCHUNK_TIMEOUT_MS 5 * 1000
 #define RECONNECTION_RETRY_MS 5 * 1000
 #define PING_TIMEOUT_MS 2 * 60 * 1000 + 5000
+// Spotivita: a key request with no answer by then fails with kKeyTimeoutCode
+// and its track retries (the request may have gone out on a link that died).
+#define AUDIO_KEY_TIMEOUT_MS 8 * 1000
 
 typedef std::function<void(std::unique_ptr<MercuryResponse>)> mercuryCallback;
 typedef std::function<void(bool, std::vector<uint8_t>)> audioKeyCallback;
@@ -66,18 +70,22 @@ private:
   std::shared_ptr<LoginBlob> lastAuthBlob; 
   std::unique_ptr<AudioChunkManager> audioChunkManager;
   std::vector<std::unique_ptr<Packet>> queue;
+  std::mutex packetMutex;
   std::unique_ptr<WrappedSemaphore> queueSemaphore;
   unsigned long long lastRequestTimestamp = -1;
   unsigned long long lastPingTimestamp = -1;
   uint64_t sequenceId;
   uint32_t audioKeySequence;
-  audioKeyCallback keyCallback;
-  const void *keyCallbackOwner = nullptr;
-  // Spotivita: callbacks and keyCallback are called on the cspot thread
-  // (updateQueue) while the player thread deletes a finished track, which
-  // unregisters them. Taken before reconnectionMutex, held while a callback
-  // runs, so a track's destructor waits for its callback to return.
+  // Spotivita: one entry per pending key request, answered by sequence id.
+  spotivita::AudioKeyTable<audioKeyCallback> keyRequests;
+  spotivita::DeferredCalls deferredCalls;
+  // Spotivita: callbacks, key callbacks and deferred calls are called on the
+  // cspot thread (updateQueue) while the player thread deletes a finished
+  // track, which unregisters them. Taken before reconnectionMutex, held while a
+  // callback runs, so a track's destructor waits for its callback to return.
   std::recursive_mutex callbackMutex;
+  void runDeferredCalls();
+  void expireAudioKeys();
 
   void runTask();
 public:
@@ -97,13 +105,23 @@ public:
   void updateQueue();
   void stop();
   void handleQueue();
-  void requestAudioKey(std::vector<uint8_t> trackId, std::vector<uint8_t> fileId, audioKeyCallback &audioCallback, const void *owner = nullptr);
+  // Returns the request's sequence id. The callback runs once on the cspot
+  // thread: the answer, or a failure with kKeyTimeoutCode after
+  // AUDIO_KEY_TIMEOUT_MS, unless freeAudioKeyCallback(owner) drops it first.
+  uint32_t requestAudioKey(std::vector<uint8_t> trackId, std::vector<uint8_t> fileId, audioKeyCallback &audioCallback, const void *owner = nullptr);
   std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t> fileId, std::vector<uint8_t> &audioKey, uint16_t index);
   std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t> fileId, std::vector<uint8_t> &audioKey, uint32_t startPos, uint32_t endPos);
   void unregisterAudioCallback(uint16_t seqId);
   void unregisterMercuryCallback(uint64_t seqId);
-  // Clears the key callback if owner set it (any owner when null).
+  // Drops the pending key requests of owner (all of them when null).
   void freeAudioKeyCallback(const void *owner = nullptr);
+  // Spotivita: runs fn on the cspot thread, from updateQueue, under the
+  // callback lock, delayMs from now at the earliest. Safe from any thread.
+  void runLater(uint32_t delayMs, std::function<void()> fn, const void *owner);
+  // Drops owner's pending runLater calls, waiting for one that runs now.
+  void cancelRunLater(const void *owner);
+  // Milliseconds on a monotonic clock (not the server-synced one).
+  static uint64_t monotonicMs();
   void reconnect();
   // Spotivita devkit: shuts the AP socket down, as a Wi-Fi loss would, or with
   // writeOnly makes the next send fail. False while a reconnect runs.

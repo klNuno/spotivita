@@ -10,6 +10,7 @@
 #include "ConnectWatch.h"
 #include "NetWorker.h"
 #include "PlayerModel.h"
+#include "PlayerSupport.h"
 #include "Screen.h"
 #include "Utils.h"
 
@@ -62,8 +63,10 @@ class GUI {
     std::function<void()> yieldCallback = []() {};    // another device took over
     // Local playback: track URIs, context URI, start index, and whether the
     // list goes on past these tracks (cspot then sets queueEnded at their end).
-    std::function<void(const std::vector<std::string>&, const std::string&, uint32_t, bool)>
-        playTracksCallback = [](const std::vector<std::string>&, const std::string&, uint32_t, bool) {};
+    std::function<void(const std::vector<std::string>&, const std::string&, uint32_t, spotivita::QueueWindow,
+                       bool, bool)> playTracksCallback =
+        [](const std::vector<std::string>&, const std::string&, uint32_t, spotivita::QueueWindow, bool, bool) {};
+    std::atomic<bool> externalQueue{false};
     std::atomic<bool> queueEnded{false};
     std::function<void(int)> seekCallback = [](int) {};       // ms
     std::function<void(bool)> shuffleCallback = [](bool) {};

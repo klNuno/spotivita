@@ -16,15 +16,15 @@ static FILE *logger_fp = NULL;
 static std::mutex log_mutex;
 
 void init_logger() {
-    logger_fp = fopen("ux0:data/cspot/log.txt", "w");
+    std::lock_guard<std::mutex> guard(log_mutex);
+    logger_fp = std::fopen("ux0:data/cspot/log.txt", "wb");
+    if (logger_fp) std::setvbuf(logger_fp, nullptr, _IOLBF, BUFSIZ);
 }
 
 void flush_logger() {
     std::lock_guard<std::mutex> guard(log_mutex);
     // Guard the NULL case: fflush(NULL) flushes every open stream, not intended.
-    if (logger_fp != NULL) {
-        fflush(logger_fp);
-    }
+    if (logger_fp) std::fflush(logger_fp);
 }
 
 static void appendLocked(const char *fmt, va_list args) {
@@ -56,12 +56,6 @@ int print_to_menu(const char* fmt, ...) {
     va_start(args, fmt);
     appendLocked(fmt, args);
     va_end(args);
-    return 0;
-}
-
-int vprint_to_menu(const char* fmt, va_list args) {
-    std::lock_guard<std::mutex> guard(log_mutex);
-    appendLocked(fmt, args);
     return 0;
 }
 
@@ -125,10 +119,9 @@ ImFont* AddDefaultFont(float pixel_size) {
 }
 
 void AlignForWidth(float width, float alignment) {
-    float avail = ImGui::GetContentRegionAvail().x;
-    float off = (avail - width) * alignment;
-    if (off > 0.0f)
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + off);
+    const float room = ImGui::GetContentRegionAvail().x - width;
+    if (room <= 0) return;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + alignment * room);
 }
 
 void TextCentered(const std::string& text) {
@@ -141,21 +134,6 @@ void TextCentered(const std::string& text) {
     // TextUnformatted, not Text: track/artist names come from Spotify and can
     // contain '%', which ImGui::Text would interpret as a printf format.
     ImGui::TextUnformatted(text.c_str());
-}
-
-bool StyleButton(const char* label, ImVec2 btn_size, bool active) {
-    if (active) {
-        ImGui::PushStyleColor(ImGuiCol_Button, PLAY_BUTTON_BACKGROUND);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, PLAY_BUTTON_BACKGROUND);
-        ImGui::PushStyleColor(ImGuiCol_Text, BACKGROUND_COLOR);
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Button, BACKGROUND_COLOR);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, BACKGROUND_COLOR);
-        ImGui::PushStyleColor(ImGuiCol_Text, PLAY_BUTTON_BACKGROUND);
-    }
-    bool ret = ImGui::Button(label, btn_size);
-    ImGui::PopStyleColor(3);
-    return ret;
 }
 
 std::string json_quote(const std::string &s) {

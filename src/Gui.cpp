@@ -1,4 +1,6 @@
 #include "Gui.h"
+#include "Theme.h"
+#include "SystemGlyphs.h"
 #include <psp2/ctrl.h>
 #include <psp2/touch.h>
 #include <psp2/kernel/threadmgr.h>
@@ -163,10 +165,12 @@ void GUI::init() {
         0,
     };
     small_icon_font = io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 24.0f, NULL, small_ranges);
+    SystemGlyphs::reserve();
     io.Fonts->Build();
     Render::upload_fonts();
 
     applySpotifyTheme();
+    Theme::init();
     Input::init();
 
     net.start();
@@ -228,6 +232,10 @@ std::string GUI::debugState() {
 }
 
 bool GUI::debugCommand(const std::string &cmd, const std::string &arg) {
+#ifdef SPOTIVITA_PROBES
+    extern bool runEmulatorProbe(const std::string &name);
+    if (cmd == "probe" && loopback_mode()) return runEmulatorProbe(arg);
+#endif
     if (cmd == "toast") {
         toast(arg);
         return true;
@@ -278,13 +286,15 @@ void GUI::start() {
         // ~10 fps full rebuilds (spinners and the scrubber still move).
         if (wake > 0 || (now - last_present) >= IDLE_FRAME_US) {
             // While the IME is up it owns the touch screen and the buttons.
+            SystemGlyphs::update();
             Input::new_frame(!dialog);
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
             ImGui::SetNextWindowSize(ImVec2(960.0f, 544.0f), ImGuiCond_Always);
-            if (ImGui::Begin("Spotivita", nullptr, WINDOW_FLAGS | ImGuiWindowFlags_NoScrollbar |
+            if (ImGui::Begin("Spotivita", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                                   ImGuiWindowFlags_NoScrollWithMouse |
                                                   ImGuiWindowFlags_NoBringToFrontOnFocus)) {
                 Screen *current = screen.load();
+                Theme::backdrop(current == playback_screen);
                 if (current) {
                     current->draw();
                 }
@@ -308,6 +318,8 @@ void GUI::start() {
         }
     }
 
+    SystemGlyphs::shutdown();
+    Theme::shutdown();
     ImGui::DestroyContext();
 }
 
