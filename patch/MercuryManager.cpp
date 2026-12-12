@@ -1,6 +1,11 @@
 #include "MercuryManager.h"
+#include "PlayerSupport.h"
 #include <iostream>
+#include <chrono>
 #include "Logger.h"
+#ifdef VITA
+#include <psp2/kernel/processmgr.h>
+#endif
 
 void spotivita_fail_next_write();   // PlainConnection.cpp
 
@@ -65,13 +70,15 @@ void MercuryManager::unregisterMercuryCallback(uint64_t seqId)
     }
 }
 
-void MercuryManager::requestAudioKey(std::vector<uint8_t> trackId, std::vector<uint8_t> fileId, audioKeyCallback& audioCallback, const void *owner)
+uint32_t MercuryManager::requestAudioKey(std::vector<uint8_t> trackId, std::vector<uint8_t> fileId, audioKeyCallback& audioCallback, const void *owner)
 {
     std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
     std::lock_guard<std::mutex> guard(reconnectionMutex);
     auto buffer = fileId;
-    this->keyCallback = audioCallback;
-    this->keyCallbackOwner = owner;
+    uint32_t sequence = this->audioKeySequence;
+    // Registered before the send: the answer is read on the cspot thread,
+    // which is this one or waits for callbackMutex.
+    this->keyRequests.add(sequence, audioCallback, owner, monotonicMs());
     // Structure: [FILEID] [TRACKID] [4 BYTES SEQUENCE ID] [0x00, 0x00]
     buffer.insert(buffer.end(), trackId.begin(), trackId.end());
     auto audioKeySequence = pack<uint32_t>(htonl(this->audioKeySequence));
@@ -85,17 +92,76 @@ void MercuryManager::requestAudioKey(std::vector<uint8_t> trackId, std::vector<u
     // Used for broken connection detection
     this->lastRequestTimestamp = timeProvider->getSyncedTimestamp();
     this->session->shanConn->sendPacket(static_cast<uint8_t>(MercuryType::AUDIO_KEY_REQUEST_COMMAND), buffer);
+    return sequence;
 }
 
 // A finished track is deleted after the next one may already have asked for
-// its key: clearing unconditionally dropped that request, and the skip stalled.
+// its key: only the owner's own requests go.
 void MercuryManager::freeAudioKeyCallback(const void *owner)
 {
     std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
-    if (owner == nullptr || owner == this->keyCallbackOwner)
+    this->keyRequests.removeOwner(owner);
+}
+
+uint64_t MercuryManager::monotonicMs()
+{
+#ifdef VITA
+    return sceKernelGetProcessTimeWide() / 1000;
+#else
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
+
+void MercuryManager::runLater(uint32_t delayMs, std::function<void()> fn, const void *owner)
+{
+    // Only the deferred list's own lock: the player thread calls this and must
+    // never wait for the cspot thread.
+    this->deferredCalls.add(monotonicMs() + delayMs, std::move(fn), owner);
+}
+
+void MercuryManager::cancelRunLater(const void *owner)
+{
+    std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
+    this->deferredCalls.cancelOwner(owner);
+}
+
+void MercuryManager::runDeferredCalls()
+{
+    std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
+    uint64_t now = monotonicMs();
+    uint64_t maxId = this->deferredCalls.lastId();
+    std::function<void()> fn;
+    while (this->deferredCalls.popDue(now, maxId, &fn))
     {
-        this->keyCallback = nullptr;
-        this->keyCallbackOwner = nullptr;
+        try
+        {
+            fn();
+        }
+        catch (...)
+        {
+            CSPOT_LOG(error, "deferred call threw (contained)");
+        }
+        fn = nullptr;
+    }
+}
+
+void MercuryManager::expireAudioKeys()
+{
+    std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
+    std::vector<std::pair<uint32_t, spotivita::AudioKeyTable<audioKeyCallback>::Entry>> expired;
+    this->keyRequests.takeExpired(monotonicMs(), AUDIO_KEY_TIMEOUT_MS, &expired);
+    for (auto &request : expired)
+    {
+        CSPOT_LOG(error, "Audio key request %u got no answer", request.first);
+        // Same layout as a failure packet: [sequence id] [error code].
+        auto data = pack<uint32_t>(htonl(request.first));
+        auto code = pack<uint16_t>(htons(spotivita::kKeyTimeoutCode));
+        data.insert(data.end(), code.begin(), code.end());
+        if (request.second.callback != nullptr)
+        {
+            request.second.callback(false, data);
+        }
     }
 }
 
@@ -201,10 +267,8 @@ void MercuryManager::runTask()
         catch (...)
         {
             if (!isRunning) break;
-            // Reconnection required. reconnectedCallback (spirc subscribe) sends
-            // Mercury packets and can itself throw on the freshly rebuilt link;
-            // unguarded that unwinds out of this recv thread -> std::terminate
-            // -> abort (a coredump-confirmed crash class). Contain it.
+            // The receiver resumes reading while the cspot thread restores
+            // the subscription. Never unwind out of this thread.
             this->reconnect();
             try {
                 this->reconnectedCallback();
@@ -220,14 +284,21 @@ void MercuryManager::runTask()
             this->lastPingTimestamp = this->timeProvider->getSyncedTimestamp();
             this->session->shanConn->sendPacket(0x49, packet->data);
         }
-        else if (static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_CHUNK_SUCCESS_RESPONSE)
+        else if (static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_CHUNK_SUCCESS_RESPONSE ||
+                 static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_CHUNK_FAILURE_RESPONSE)
         {
+            // updateQueue can be waiting on this very header. A failure
+            // must release the wait from the receive side too.
             this->lastRequestTimestamp = -1;
-            this->audioChunkManager->handleChunkData(packet->data, false);
+            bool failed = static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_CHUNK_FAILURE_RESPONSE;
+            this->audioChunkManager->handleChunkData(packet->data, failed);
         }
         else
         {
-            this->queue.push_back(std::move(packet));
+            {
+                std::lock_guard<std::mutex> lock(packetMutex);
+                this->queue.push_back(std::move(packet));
+            }
             this->queueSemaphore->give();
         }
     }
@@ -243,11 +314,16 @@ void MercuryManager::stop() {
 }
 
 void MercuryManager::updateQueue() {
+    // Spotivita: runs at least every ~10 ms (the semaphore wait below).
+    runDeferredCalls();
+    expireAudioKeys();
     if (queueSemaphore->twait() == 0) {
+        std::unique_lock<std::mutex> lock(packetMutex);
         if (this->queue.size() > 0)
         {
             std::unique_ptr<Packet> packet = std::move(this->queue[0]);
             this->queue.erase(this->queue.begin());
+            lock.unlock();  // callbacks can wait for more traffic
             if(packet == nullptr){
                 return;
             }
@@ -266,24 +342,24 @@ void MercuryManager::updateQueue() {
             {
                 this->lastRequestTimestamp = -1;
 
+                if (packet->data.size() < 4)
+                {
+                    break;
+                }
                 // First four bytes mark the sequence id
                 auto seqId = ntohl(extract<uint32_t>(packet->data, 0));
                 std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
-                if (seqId == (this->audioKeySequence - 1) && this->keyCallback != nullptr)
+                auto success = static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_KEY_SUCCESS_RESPONSE;
+                // Moved out first: the callback may request another key.
+                spotivita::AudioKeyTable<audioKeyCallback>::Entry request;
+                if (this->keyRequests.take(seqId, &request) && request.callback != nullptr)
                 {
-                    auto success = static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_KEY_SUCCESS_RESPONSE;
-                    // A copy: the callback may request another key, which
-                    // replaces keyCallback while it runs.
-                    audioKeyCallback callback = this->keyCallback;
-                    callback(success, packet->data);
+                    request.callback(success, packet->data);
                 }
-                break;
-            }
-            case MercuryType::AUDIO_CHUNK_FAILURE_RESPONSE:
-            {
-                CSPOT_LOG(error, "Audio Chunk failure!");
-                this->audioChunkManager->handleChunkData(packet->data, true);
-                this->lastRequestTimestamp = -1;
+                else
+                {
+                    CSPOT_LOG(debug, "Audio key answer %u: nobody waits for it", seqId);
+                }
                 break;
             }
             case MercuryType::SEND:

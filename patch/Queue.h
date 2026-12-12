@@ -1,123 +1,79 @@
-#ifndef BELL_QUEUE_H
-#define BELL_QUEUE_H
+#pragma once
 
-#include <queue>
-#include <atomic>
 #include <psp2/kernel/threadmgr.h>
+#include <algorithm>
+#include <deque>
+#include <utility>
 
-namespace bell
-{
-    // Vita replacement for bell's std::condition_variable queue, on kernel
-    // mutex + cond. Waiters check the queue under the lock before sleeping and
-    // push signals while holding it, so a push can never slip between the
-    // check and the wait. The old version waited unconditionally: a signal sent
-    // before the wait was lost and audio chunk data sat in the queue.
-    template <typename dataType>
-    class Queue
-    {
-    private:
-        std::queue<dataType> m_queue;
-        int mutexid = sceKernelCreateMutex("bell_queue_mtx", 0, 0, NULL);
-        int m_cv = sceKernelCreateCond("bell_queue_cv", 0, mutexid, NULL);
-        /// Set by clear() to release wpop and wtpop immediately
-        std::atomic<bool> m_forceExit = false;
+namespace bell {
+// bell also calls this from threads without a pthread record. Wait directly
+// on a Vita kernel condition, with the predicate protected by its mutex.
+template<class T>
+class Queue {
+    SceUID lock = sceKernelCreateMutex("stream queue", 0, 0, nullptr);
+    SceUID ready = sceKernelCreateCond("stream ready", 0, lock, nullptr);
+    std::deque<T> items;
+    unsigned generation = 0;
+    bool closed = false;
 
-    public:
-        void push(dataType const &data)
-        {
-            m_forceExit.store(false);
-            sceKernelLockMutex(mutexid, 1, NULL);
-            m_queue.push(data);
-            sceKernelSignalCond(m_cv);
-            sceKernelUnlockMutex(mutexid, 1);
-        }
-
-        bool isEmpty() const
-        {
-            sceKernelLockMutex(mutexid, 1, NULL);
-            bool tmp = m_queue.empty();
-            sceKernelUnlockMutex(mutexid, 1);
-            return tmp;
-        }
-
-        /// Returns false if the queue is empty.
-        bool pop(dataType &popped_value)
-        {
-            sceKernelLockMutex(mutexid, 1, NULL);
-            bool ok = !m_queue.empty();
-            if (ok)
-            {
-                popped_value = m_queue.front();
-                m_queue.pop();
-            }
-            sceKernelUnlockMutex(mutexid, 1);
-            return ok;
-        }
-
-        /// Waits for an element. Returns false on forced exit.
-        bool wpop(dataType &popped_value)
-        {
-            sceKernelLockMutex(mutexid, 1, NULL);
-            while (m_queue.empty() && !m_forceExit.load())
-            {
-                sceKernelWaitCond(m_cv, NULL);
-            }
-            bool ok = !m_forceExit.load() && !m_queue.empty();
-            if (ok)
-            {
-                popped_value = m_queue.front();
-                m_queue.pop();
-            }
-            sceKernelUnlockMutex(mutexid, 1);
-            return ok;
-        }
-
-        /// Waits up to `milliseconds` for an element. Returns false on timeout
-        /// or forced exit.
-        bool wtpop(dataType &popped_value, long milliseconds = 1000)
-        {
-            sceKernelLockMutex(mutexid, 1, NULL);
-            if (m_queue.empty() && !m_forceExit.load())
-            {
-                SceUInt32 us = milliseconds * 1000;
-                sceKernelWaitCond(m_cv, &us);
-            }
-            bool ok = !m_forceExit.load() && !m_queue.empty();
-            if (ok)
-            {
-                popped_value = m_queue.front();
-                m_queue.pop();
-            }
-            sceKernelUnlockMutex(mutexid, 1);
-            return ok;
-        }
-
-        int size()
-        {
-            sceKernelLockMutex(mutexid, 1, NULL);
-            auto tmp = static_cast<int>(m_queue.size());
-            sceKernelUnlockMutex(mutexid, 1);
-            return tmp;
-        }
-
-        /// Empties the queue and releases every waiter.
-        void clear()
-        {
-            m_forceExit.store(true);
-            sceKernelLockMutex(mutexid, 1, NULL);
-            while (!m_queue.empty())
-            {
-                m_queue.pop();
-            }
-            sceKernelSignalCondAll(m_cv);
-            sceKernelUnlockMutex(mutexid, 1);
-        }
-
-        bool isExit() const
-        {
-            return m_forceExit.load();
-        }
+    struct Guard {
+        SceUID id;
+        explicit Guard(SceUID id) : id(id) { sceKernelLockMutex(id, 1, nullptr); }
+        ~Guard() { sceKernelUnlockMutex(id, 1); }
     };
-}
 
-#endif
+    bool take(T &value, SceUInt32 *timeout) {
+        Guard guard(lock);
+        const auto initial = generation;
+        while (generation == initial && !closed) {
+            if (!items.empty()) {
+                value = std::move(items.front());
+                items.pop_front();
+                return true;
+            }
+            if (timeout && !*timeout) break;
+            if (sceKernelWaitCond(ready, timeout) < 0) break;
+        }
+        return false;
+    }
+
+ public:
+    Queue() = default;
+    Queue(const Queue &) = delete;
+    Queue &operator=(const Queue &) = delete;
+    ~Queue() {
+        sceKernelDeleteCond(ready);
+        sceKernelDeleteMutex(lock);
+    }
+
+    void push(T value) {
+        Guard guard(lock);
+        items.emplace_back(std::move(value));
+        closed = false;
+        sceKernelSignalCond(ready);
+    }
+    void clear() {
+        Guard guard(lock);
+        items.clear();
+        // A later push must not give an old waiter a new stream's data.
+        ++generation;
+        closed = true;
+        sceKernelSignalCondAll(ready);
+    }
+    bool pop(T &value) { return wtpop(value, 0); }
+    bool wpop(T &value) { return take(value, nullptr); }
+    bool wtpop(T &value, long milliseconds = 1000) {
+        SceUInt32 budget = std::min(4294967L, std::max(milliseconds, 0L)) * 1000U;
+        return take(value, &budget);
+    }
+    int size() const {
+        Guard guard(lock);
+        return static_cast<int>(items.size());
+    }
+    bool isEmpty() const { return size() == 0; }
+    bool isExit() const {
+        Guard guard(lock);
+        return closed;
+    }
+};
+}  // namespace bell

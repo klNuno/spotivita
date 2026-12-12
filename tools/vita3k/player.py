@@ -1,0 +1,282 @@
+"""Offline UI and persistence checks on the actual dev VPK in Vita3K."""
+import re
+import shutil
+from contextlib import contextmanager
+from linux import ADDRESS, DATA, ROOT, boot, command, shot, state, time, vitactl, wait_for
+
+VPK = ROOT / "build/dev/spotivita.vpk"
+
+
+@contextmanager
+def fresh_install():
+    # Keep any previous test profile intact, even when an assertion fails.
+    if vitactl.listens(ADDRESS, vitactl.PORT):
+        raise RuntimeError("Another devkit is already running")
+    if (DATA / "authBlob.json").exists():
+        raise RuntimeError("Use an emulator profile without Spotify credentials")
+    DATA.parent.mkdir(parents=True, exist_ok=True)
+    prior = DATA.with_name("cspot-before-test")
+    if prior.exists():
+        raise RuntimeError(f"Restore the previous test profile from {prior} first")
+    if DATA.exists():
+        DATA.rename(prior)
+    try:
+        yield
+    finally:
+        if DATA.exists():
+            shutil.rmtree(DATA)
+        if prior.exists():
+            prior.rename(DATA)
+
+
+def expect(key, value):
+    try:
+        wait_for(lambda: state()["view"][key] == value, 4)
+    except TimeoutError:
+        raise AssertionError(f"{key}: expected {value}, got {state()['view'][key]}") from None
+
+
+def enter():
+    command("ui screen playback")
+    wait_for(lambda: state()["screen"] == "playback")
+
+
+def check_pad():
+    command("press square")
+    expect("expanded", True)
+    shot("expanded-pad")
+    command("press down")
+    command("press cross")
+    expect("expanded", False)
+    expect("tab", "queue")
+    command("press circle")
+    expect("tab", "library")
+    command("press select")
+    expect("tab", "search")
+    command("press select")
+    expect("tab", "settings")
+    # Focus must enter Settings. A stale focus would activate Home here.
+    command("press right")
+    command("press cross")
+    expect("theme", "aero")
+    command("press left")
+    command("press cross")
+    expect("theme", "oled")
+    command("press select")
+    expect("tab", "queue")
+    command("press select")
+    expect("tab", "lyrics")
+    command("press select")
+    expect("tab", "library")
+    print("PASS Square, down, confirm, back, SELECT cycle and D-pad theme switch")
+
+
+def check_expanded():
+    command("tap 132 499")
+    expect("expanded", True)
+    shot("expanded")
+    command("swipe 520 246 798 246 12")
+    wait_for(lambda: abs(state()["track"]["position_ms"] - 139420) < 10, 4)
+    command("tap 805 451")
+    expect("expanded", False)
+    expect("tab", "lyrics")
+    expect("lyric_line", 3)
+    command("ui fixture")
+    expect("lyric_line", 2)
+    command("tap 132 499")
+    expect("expanded", True)
+    command("tap 44 40")
+    expect("expanded", False)
+    expect("tab", "lyrics")
+    command("tap 94 36")  # start each cover test at Home
+    expect("tab", "library")
+    expect("pages", [])
+    for theme, expand in [("oled", "tap 132 499"), ("aero", "tap 40 326")]:
+        command("ui theme " + theme)
+        expect("theme", theme)
+        command(expand)
+        expect("expanded", True)
+        command("tap 232 281")
+        expect("expanded", False)
+        expect("pages", ["list:spotify:album:fixture"])
+        command("press circle")
+        expect("pages", [])
+    command("ui theme oled")
+    expect("theme", "oled")
+    print("PASS mini player, seek from 0:48 to 2:19, lyrics, collapse and both expanded covers")
+
+
+def check_browse():
+    command("tap 96 148")
+    shot("library")
+    command("tap 82 314")
+    playlist = ["list:spotify:playlist:fixture0"]
+    expect("pages", playlist)
+    command("tap 654 231")
+    expect("popup", True)
+    shot("menu")
+    command("press circle")
+    expect("popup", False)
+    expect("pages", playlist)
+    command("tap 831 111")
+    album = playlist + ["list:spotify:album:fixture"]
+    expect("pages", album)
+    shot("album")
+    command("tap 878 415")
+    expect("pages", album + ["artist:spotify:artist:fixture"])
+    shot("artist")
+    command("press circle")
+    expect("pages", album)
+    command("tap 96 88")
+    expect("tab", "search")
+    shot("search")
+    command("press down")
+    command("press down")
+    expect("row_focused", True)
+    command("press triangle")
+    expect("popup", True)
+    command("press circle")
+    expect("popup", False)
+    print("PASS playlist, touch menu, album, artist, back, D-pad after tap and triangle menu")
+
+
+def check_remote(theme):
+    # This profile has no API token. Only the local transport state can change.
+    assert not state()["token"]
+    command("ui connect fake Smartphone paused")
+    expect("remote", "Smartphone: Clear Water (paused)")
+    if theme == "aero":
+        # The injected phone has a different URI and no lyrics available.
+        expect("tab", "lyrics")
+        expect("lyrics_uri", "spotify:track:fake")
+        expect("lyric_line", -1)
+    command("press square")
+    expect("expanded", True)
+    command("press cross")
+    expect("remote", "Smartphone: Clear Water (playing)")
+    command("tap 693 347")
+    expect("remote", "Smartphone: Clear Water (paused)")
+    command("press circle")
+    expect("expanded", False)
+    command("tap 40 326" if theme == "aero" else "tap 132 499")
+    expect("expanded", True)
+    command("press cross")
+    expect("remote", "Smartphone: Clear Water (playing)")
+    command("press circle")
+    expect("expanded", False)
+    command("press start")
+    expect("remote", "Smartphone: Clear Water (paused)")
+    command("press start")
+    expect("remote", "Smartphone: Clear Water (playing)")
+    command("tap 210 461" if theme == "aero" else "tap 480 482")
+    expect("remote", "Smartphone: Clear Water (paused)")
+    command("ui connect fake off")
+    expect("remote", None)
+    print(f"PASS {theme} play/pause via confirm, START and touch on a simulated phone")
+
+
+def check():
+    with boot(VPK, "player"):
+        wait_for(lambda: state()["screen"] == "login")
+        shot("login")
+        command("tap 870 48")
+        wait_for(lambda: (DATA / "aero").exists())
+        command("tap 870 48")
+        wait_for(lambda: not (DATA / "aero").exists())
+        command("press triangle")
+        wait_for(lambda: state()["view"]["pairing"]["phase"] == "code")
+        pairing = state()["view"]["pairing"]
+        assert pairing["offline"] and pairing["code"] == "VITA3K"
+        shot("pair")
+        command("ui pair cancel")
+        wait_for(lambda: state()["view"]["pairing"]["phase"] == "idle")
+        device = (DATA / "device_id").read_text().strip()
+        assert re.fullmatch("[a-f0-9]{40}", device)
+        enter()
+        expect("theme", "oled")
+        command("press square+select")
+        time.sleep(0.35)
+        expect("tab", "library")
+        expect("expanded", False)
+        command("ui fixture")
+        expect("saved", 0)
+        expect("artist_text", "夜空 • 蓝海 • 서울")
+        shot("home")
+        check_pad()
+        check_browse()
+        check_expanded()
+        command("tap 830 498")
+        expect("tab", "queue")
+        assert state()["view"]["queue"]["size"] == 3
+        expect("artist_text", "夜空 • 蓝海 • 서울")
+        shot("oled")
+        check_remote("oled")
+        command("ui shuffle")
+        expect("shuffle", True)
+        command("ui shuffle")
+        expect("shuffle", False)
+        assert state()["view"]["queue"] == {"size": 3, "next": 3}
+        command("ui fixture refused")
+        expect("issue", "Spotify refused the audio key (code 2). Press play to try again.")
+        expect("loading", False)
+        assert state()["track"]["paused"]
+        shot("refused")
+        command("ui fixture")
+        expect("issue", "")
+        command("tap 752 490")
+        expect("tab", "lyrics")
+        expect("lyric_line", 2)
+        command("tap 282 499")
+        expect("saved", 1)
+        command("tap 907 490")
+        expect("tab", "settings")
+        command("tap 560 130")
+        expect("theme", "aero")
+        shot("aero-settings")
+        command("tap 40 326")
+        expect("expanded", True)
+        command("tap 578 453")
+        expect("expanded", False)
+        expect("tab", "queue")
+        command("tap 786 47")
+        expect("tab", "lyrics")
+        wait_for(lambda: not state()["toast"])
+        shot("aero-lyrics")
+        check_remote("aero")
+    with boot(VPK, "restart", expect_exit=True):
+        wait_for(lambda: state()["screen"] == "login")
+        shot("aero-login")
+        assert device == (DATA / "device_id").read_text().strip()
+        enter()
+        expect("theme", "aero")
+        expect("saved", 1)
+        command("ui tab saved")
+        shot("aero-saved")
+        command("ui fixture")
+        command("tap 380 326")
+        expect("saved", 0)
+        command("tap 888 47")
+        expect("tab", "settings")
+        command("tap 557 245")
+        expect("theme", "oled")
+        assert not (DATA / "aero").exists()
+        assert not (DATA / "authBlob.json").exists()
+        # Simulate both stages of an interrupted write after startup. No
+        # credentials are read from disk on this run.
+        files = [DATA / (name + suffix) for name in ("saved.tsv", "authBlob.json")
+                 for suffix in ("", ".old", ".tmp")]
+        for path in files:
+            path.write_text("test")
+        command("swipe 445 403 445 60 14")
+        time.sleep(1.3)
+        try:
+            command("tap 445 272")
+        except (OSError, EOFError):
+            pass  # The guest can exit before the devkit replies.
+    assert not any(path.exists() for path in files)
+    print("PASS offline pairing, OLED default, queue, shuffle, key refusal, lyrics, saved songs, display shortcut, Aero and device ID on restart, unlink")
+
+
+if __name__ == "__main__":
+    with fresh_install():
+        check()

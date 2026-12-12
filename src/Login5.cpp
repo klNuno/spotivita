@@ -1,7 +1,8 @@
 #include "Login5.h"
 
-#include <curl/curl.h>
+#include "Utils.h"
 #include <psp2/kernel/processmgr.h>
+#include <cstdlib>
 
 #include <cstring>
 #include <string>
@@ -121,56 +122,17 @@ struct PbReader {
 };
 
 // ----------------------------------------------------------------------------
-// HTTP (binary-safe POST). The shared download() helper sizes the body with
-// strlen, which truncates protobuf bodies at the first null byte, so login5
-// needs its own POST.
-// ----------------------------------------------------------------------------
-
-size_t writeCb(void *ptr, size_t sz, size_t nm, void *up) {
-    size_t n = sz * nm;
-    auto *out = (std::vector<uint8_t> *)up;
-    out->insert(out->end(), (uint8_t *)ptr, (uint8_t *)ptr + n);
-    return n;
-}
-
-bool httpPost(const std::string &url, const std::string &body,
-              const std::vector<std::string> &headers,
-              std::vector<uint8_t> &out, long *status) {  // NOLINT(runtime/int): curl uses long
-    CURL *h = curl_easy_init();
-    if (!h) return false;
-
-    struct curl_slist *hl = nullptr;
-    for (const auto &s : headers) hl = curl_slist_append(hl, s.c_str());
-
+// login5 is a binary protobuf POST, including embedded zero bytes.
+bool httpPost(const std::string &url, const std::string &body, const Headers &headers,
+              std::vector<uint8_t> &out, long *status) {
+    uint8_t *reply = nullptr;
+    int length = download(url.c_str(), &reply, "POST", body, headers, status);
     out.clear();
-    curl_easy_setopt(h, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(h, CURLOPT_POST, 1L);
-    curl_easy_setopt(h, CURLOPT_POSTFIELDS, body.data());
-    curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, (long)body.size());  // NOLINT(runtime/int)
-    curl_easy_setopt(h, CURLOPT_HTTPHEADER, hl);
-    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, writeCb);
-    curl_easy_setopt(h, CURLOPT_WRITEDATA, &out);
-    curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
-    curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT, 25L);
-
-    CURLcode res = curl_easy_perform(h);
-    long code = 0;  // NOLINT(runtime/int): curl uses long
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
-    if (status) *status = code;
-
-    curl_slist_free_all(hl);
-    if (res != CURLE_OK) {
-        CSPOT_LOG(error, "login5 POST %s failed: %s", url.c_str(), curl_easy_strerror(res));
-        curl_easy_cleanup(h);
-        return false;
-    }
-    curl_easy_cleanup(h);
-    return true;
+    if (reply) out.assign(reply, reply + length);
+    free(reply);
+    return status && *status != 0;
 }
 
-// ----------------------------------------------------------------------------
 // Hashcash proof of work (matches go-librespot / librespot)
 // ----------------------------------------------------------------------------
 

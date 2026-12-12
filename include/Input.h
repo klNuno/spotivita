@@ -33,6 +33,8 @@ bool animating();
 
 // Buttons that went down this frame (SCE_CTRL_* mask), for global shortcuts.
 uint32_t pressed();
+bool displayShortcut();
+bool playerShortcut();
 
 // The system's cancel button (circle, or cross on Japanese consoles) went
 // down this frame.

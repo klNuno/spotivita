@@ -11,6 +11,7 @@
 #include <vector>
 #include "Screen.h"
 #include "PlayerModel.h"
+#include "Lyrics.h"
 #include "ConnectWatch.h"
 #include "Catalog.h"
 #include "Thumbs.h"
@@ -116,9 +117,40 @@ class PlaybackScreen: public Screen {
     void tickPlayback();
 
  private:
-    enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS };
+    enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, SAVED };
+#ifdef SPOTIVITA_DEVKIT
+    void seedCatalog();
+#endif
+    void drawExtras(const PlayerModel::Snapshot &snap, float width);
+    void showExtra(Tab next);
+    bool isSaved(const std::string &uri) const;
+    void toggleSaved(const TrackRow &row);
+    void drawTimedLyrics(int ms, float width);
+    void loadLyrics(const std::string &uri);
+    std::vector<TrackRow> saved;
+    struct SongInfo {
+        std::string name, artist;
+        int durationMs = 0;
+        std::string imageUrl;
+    };
+    std::map<std::string, SongInfo> queueNames;
+    bool homeTiles = true;
+    ImGuiID previousPage = 0;
+    bool expanded = false;
+    Tab returnTab = Tab::LIBRARY;
+    Lyrics lyrics;
+    std::string lyricsUri;
+    LoadState lyricsState = LoadState::NONE;
+    long lyricsStatus = 0;
 
-    void drawNowPlaying(const PlayerModel::Snapshot& snap);
+    void drawExpanded(const PlayerModel::Snapshot& snap);
+    void drawSave(const PlayerModel::Snapshot& snap, ImVec2 center);
+    void drawDesktop(const PlayerModel::Snapshot& snap);
+    void drawAero(const PlayerModel::Snapshot& snap);
+    void drawSong(const PlayerModel::Snapshot& snap);
+    void drawSeek(const PlayerModel::Snapshot& snap);
+    void drawTimer(ImVec2 center);
+    void navigate(Tab next);
     void drawTransport(const PlayerModel::Snapshot& snap);
     void drawBrowse(const PlayerModel::Snapshot& snap);
     void drawLibrary(const PlayerModel::Snapshot& snap, float avail);
@@ -128,7 +160,6 @@ class PlaybackScreen: public Screen {
     bool drawBackHeader(const std::string &title, float avail);
     void drawSettings(float avail);
     void drawSleepTimer(float avail);
-    void drawNav();
     void drawPlaylistActions(Playlist &pl, const PlayerModel::Snapshot& snap, float avail);
     void drawFastScroll(const Playlist &pl, float y0, float step);
     void drawListHeader(const Playlist &pl, float avail);
@@ -207,7 +238,7 @@ class PlaybackScreen: public Screen {
     void playUris(std::vector<std::string> uris, size_t row, bool shuffle, const std::string &context);
     // Plays queueUris[start] from a window of QUEUE_MAX tracks around it; the
     // rest follows through continueQueue().
-    void sendWindow(size_t start);
+    void sendWindow(size_t start, bool reorder = false);
     void continueQueue();
     void locateCurrent(const PlayerModel::Snapshot& snap);
     // Spotify Connect. Only one device of the account plays: the one started
@@ -221,9 +252,9 @@ class PlaybackScreen: public Screen {
     void remoteCommand(const std::string &endpoint, int64_t valueMs = -1);
     void fetchRemoteTrack(const std::string &uri);
     void playHere();
-    void drawRemoteBar(float paneW);
+    void drawRemoteBar(ImVec2 origin, float width);
     void sendSeek(int ms);
-    void sendShuffle(bool on);
+    void toggleShuffle(const std::string &uri);
     void sendRepeat(int mode);
     void reportPlayerError(long status);
 
@@ -271,7 +302,7 @@ class PlaybackScreen: public Screen {
     // The list playing, in play order. cspot holds a window of it; the rest
     // is sent as each window ends.
     std::string queueContext;
-    std::vector<std::string> queueUris;
+    std::vector<std::string> queueUris, originalOrder;
     size_t queueNext = 0;          // first index not sent to cspot yet
     unsigned int shuffleSeed = 1;  // rand_r state: cspot's thread uses rand()
 

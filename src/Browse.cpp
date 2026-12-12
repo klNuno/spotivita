@@ -458,16 +458,18 @@ void PlaybackScreen::drawSearchKind(int kind, const std::string &playing, float 
 // ---------------------------------------------------------------- rows
 
 bool PlaybackScreen::drawItem(const CatalogItem &it, const std::string &id, float width, bool current) {
-    static const RowArt kTrackArt = {ICON_FA_MUSIC, COL_CARD, COL_GREY};
-    static const RowArt kArtistArt = {ICON_FA_USER, COL_CARD, COL_GREY};
-    static const RowArt kAlbumArt = {ICON_FA_COMPACT_DISC, COL_CARD, COL_GREY};
+    const RowArt kTrackArt = {ICON_FA_MUSIC, COL_CARD, COL_GREY};
+    const RowArt kArtistArt = {ICON_FA_USER, COL_CARD, COL_GREY};
+    const RowArt kAlbumArt = {ICON_FA_COMPACT_DISC, COL_CARD, COL_GREY};
     const RowArt *art = it.kind == CatalogItem::ARTIST ? &kArtistArt
                       : it.kind == CatalogItem::ALBUM ? &kAlbumArt : &kTrackArt;
     bool isTrack = it.kind == CatalogItem::TRACK;
     float rowW = isTrack ? width - MORE_W - 8.0f : width;
     ImTextureID thumb = nullptr;
     // Only rows on screen fetch their cover.
-    if (!it.imageUrl.empty() && ImGui::IsRectVisible(ImVec2(rowW, LIST_ROW_H))) {
+    if (isTrack && current && !remoteMode) {
+        thumb = Render::tex_id(cover_art_tex);
+    } else if (!it.imageUrl.empty() && ImGui::IsRectVisible(ImVec2(rowW, LIST_ROW_H))) {
         vita2d_texture *t = thumbs.get(it.imageUrl, 96);
         if (t != nullptr) thumb = Render::tex_id(t);
     }
@@ -504,7 +506,8 @@ void PlaybackScreen::drawListHeader(const Playlist &pl, float avail) {
     ImVec2 c = ImGui::GetCursorPos();
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    vita2d_texture *tex = thumbs.get(pl.imageUrl, 160);
+    vita2d_texture *tex = pl.uri == nowLinks.album.uri && pl.imageUrl.empty()
+                           ? cover_art_tex : thumbs.get(pl.imageUrl, 160);
     if (tex != nullptr) {
         dl->AddImageRounded(Render::tex_id(tex), p, ImVec2(p.x + side, p.y + side), ImVec2(0, 0), ImVec2(1, 1),
                             COL_WHITE, 6.0f);
@@ -650,7 +653,7 @@ void PlaybackScreen::drawArtist(const std::string &uri, const std::string &playi
         dl->AddImageRounded(Render::tex_id(tex), p, ImVec2(p.x + side, p.y + side), ImVec2(0, 0), ImVec2(1, 1),
                             COL_WHITE, side * 0.5f);
     } else {
-        dl->AddRectFilled(p, ImVec2(p.x + side, p.y + side), COL_CARD, side * 0.5f);
+        dl->AddCircleFilled({p.x + side / 2, p.y + side / 2}, side / 2, COL_CARD, 48);
         ImFont *icon = gui->small_icon_font;
         ImVec2 isz = icon->CalcTextSizeA(icon->FontSize, FLT_MAX, 0.0f, ICON_FA_USER);
         dl->AddText(icon, icon->FontSize, ImVec2(p.x + (side - isz.x) * 0.5f, p.y + (side - isz.y) * 0.5f),
@@ -784,6 +787,10 @@ void PlaybackScreen::playItems(const std::vector<CatalogItem> &items, size_t ind
         gui->toast("Nothing to play here.");
         return;
     }
+    queueNames.clear();
+    for (const auto &it : items) {
+        if (it.kind == CatalogItem::TRACK) queueNames[it.uri] = {it.name, it.subtitle, it.durationMs, it.imageUrl};
+    }
     playUris(std::move(uris), row, shuffle, context);
 }
 
@@ -899,6 +906,10 @@ void PlaybackScreen::drawTrackMenu() {
                     fitText(f, text, inner - 52.0f).c_str());
         return pick;
     };
+    if (entry("##saved", ICON_FA_HEART, isSaved(menu.uri) ? "Remove from this Vita" : "Save on this Vita")) {
+        toggleSaved({menu.name, menu.artist, menu.album.name, menu.uri});
+        ImGui::CloseCurrentPopup();
+    }
     Link go;
     bool goAlbum = false;
     if (menu.state == LoadState::LOADING) {

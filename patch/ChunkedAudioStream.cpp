@@ -85,16 +85,21 @@ void ChunkedAudioStream::startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len)
 {
 
     isRunning = true;
+    endReason = StreamEnd::None;
+    StreamEnd end = StreamEnd::None;
 
     byteStream->setEnableLoadAhead(false);
-    int32_t r = ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks);
+    // A header chunk that kept failing leaves no file size: nothing to open.
+    int32_t r = byteStream->size() == 0 ? OV_EREAD
+                                        : ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks);
     bool eof = false;
     if (r != 0)
     {
-        // Unreadable stream: end it like a finished track so the queue moves
-        // on, instead of looping on ov_read errors forever.
+        // Unreadable stream: end it instead of looping on ov_read errors
+        // forever. The player reports it; spirc skips it or stops.
         CSPOT_LOG(error, "Could not open the stream (%d)", r);
         eof = true;
+        end = StreamEnd::OpenFailed;
     }
     else
     {
@@ -120,6 +125,7 @@ void ChunkedAudioStream::startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len)
                 CSPOT_LOG(info, "EOL");
                 // and done :)
                 eof = true;
+                end = StreamEnd::Finished;
             }
             else if (ret < 0)
             {
@@ -129,6 +135,7 @@ void ChunkedAudioStream::startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len)
                 if (++errors >= 50)
                 {
                     eof = true;
+                    end = StreamEnd::DecodeFailed;
                 }
             }
             else
@@ -145,12 +152,16 @@ void ChunkedAudioStream::startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len)
         }
     }
 
-    ov_clear(&vorbisFile);
+    if (r == 0)
+    {
+        ov_clear(&vorbisFile);
+    }
     vorbisCallbacks = {};
     CSPOT_LOG(debug, "Track finished");
+    endReason = end;
     finished = true;
 
-    if (eof)
+    if (eof && this->streamFinishedCallback != nullptr)
     {
         this->streamFinishedCallback();
     }

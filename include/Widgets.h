@@ -4,21 +4,21 @@
 #include <string>
 
 // Spotify's dark palette.
-const ImU32 COL_TRACK  = IM_COL32(83, 83, 83, 255);     // #535353
+inline ImU32 COL_TRACK  = IM_COL32(83, 83, 83, 255);     // #535353
 const ImU32 COL_WHITE  = IM_COL32(255, 255, 255, 255);
-const ImU32 COL_GREENV = IM_COL32(30, 215, 96, 255);    // #1ED760
-const ImU32 COL_GREY   = IM_COL32(179, 179, 179, 255);  // #B3B3B3
+inline ImU32 COL_GREENV = IM_COL32(30, 215, 96, 255);    // #1ED760
+inline ImU32 COL_GREY   = IM_COL32(179, 179, 179, 255);  // #B3B3B3
 const ImU32 COL_DIM    = IM_COL32(110, 110, 110, 255);
 const ImU32 COL_CLEAR  = IM_COL32(0, 0, 0, 0);
-const ImU32 COL_ROW_HI = IM_COL32(40, 40, 40, 255);
-const ImU32 COL_CARD   = IM_COL32(40, 40, 40, 255);     // #282828
+inline ImU32 COL_ROW_HI = IM_COL32(40, 40, 40, 255);
+inline ImU32 COL_CARD   = IM_COL32(40, 40, 40, 255);     // #282828
 const ImU32 COL_DARK   = IM_COL32(18, 18, 18, 255);
 const ImU32 COL_LIKED  = IM_COL32(80, 56, 200, 255);    // Liked Songs art
 
 // Height of a list row with a subtitle or art.
 const float LIST_ROW_H = 60.0f;
 
-// Drops what the font cannot draw (emoji, CJK, joiners) instead of showing
+// Drops what the font cannot draw (emoji, joiners) instead of showing
 // '?' boxes. A name made only of such characters stays "?".
 std::string displayable(ImFont *font, const std::string &text);
 // Cuts text to maxW pixels with a trailing "...", on UTF-8 boundaries.
@@ -37,6 +37,8 @@ struct RowArt {
     ImU32 bg;
     ImU32 fg;
 };
+RowArt recordTile(const std::string &uri);
+void drawTile(ImVec2 a, ImVec2 b, const RowArt &tile, float rounding);
 
 // Full-width list row: optional art (a cover once thumb is loaded, else the
 // icon tile), title, optional grey subtitle, optional grey text at the right

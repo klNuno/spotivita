@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.16)
 
 set(VITA_APP_NAME "Spotivita")
 # Own TITLEID so Spotivita installs alongside the old CSpot (CSPOT0021), not over it.
@@ -6,12 +6,11 @@ set(VITA_TITLEID  "SPOTIVITA")
 # param.sfo APP_VER, XX.YY: 00.11 is release 0.1.1.
 set(VITA_VERSION  "00.11")
 
-if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
-  if(DEFINED ENV{VITASDK})
-    set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain file")
-  else()
-    message(FATAL_ERROR "Please define VITASDK to point to your SDK path!")
-  endif()
+if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VITASDK})
+  set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake")
+endif()
+if(NOT CMAKE_TOOLCHAIN_FILE)
+  message(FATAL_ERROR "Set VITASDK or use tools/linux-build.sh")
 endif()
 
 project(spotivita C CXX)
@@ -22,6 +21,11 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11")
 # sources rely on it, so force it instead of patching every submodule file.
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-rtti -std=c++20 -include cstdint")
 set(CMAKE_CXX_STANDARD 20)
+option(SPOTIVITA_DEVKIT "Build the port 2138 debug server" OFF)
+if(NOT SPOTIVITA_DEVKIT)
+  # Keep local paths out of assertions and log records in distributed builds.
+  add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+endif()
 
 # libstdc++ decides at runtime whether threads exist by checking a WEAK reference
 # to pthread_cancel (gthr-posix.h, non-glibc branch). In a static Vita link nothing
@@ -103,6 +107,10 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManager.cpp
 # and an owner so a track only clears its own audio key callback. Skipping fast
 # crashed in the audio key callback of a deleted track.
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManager.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManagerSupport.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/PlayerSupport.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/Player.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedAudioStream.h
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
 # Local playback (playTracks, seek, shuffle, repeat): the Web API player
 # endpoints answer 429 to tokens minted for this client, so the Vita builds its
@@ -140,8 +148,7 @@ string(REPLACE "list(APPEND EXTRA_LIBS dns_sd)"
 file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/CMakeLists.txt" "${_c}")
 
 # add CSpot sources
-# mbedtls backend: vitasdk OpenSSL (1.0.2) lacks the 1.1+ API CryptoOpenSSL.cpp
-# needs, so bell uses CryptoMbedTLS instead (see patch/bell/CMakeLists.txt).
+# cspot and libcurl share the SDK mbed TLS libraries.
 add_compile_definitions(BELL_USE_MBEDTLS)
 add_compile_definitions(VITA)
 # Spotify streams OGG Vorbis (decoded by tremor); the bundled libhelix MP3/AAC
@@ -149,20 +156,11 @@ add_compile_definitions(VITA)
 set(BELL_DISABLE_CODECS ON CACHE BOOL "no libhelix MP3/AAC on Vita" FORCE)
 add_subdirectory("cspot/cspot" ${CMAKE_CURRENT_BINARY_DIR}/cspot)
 
-find_package(CURL REQUIRED)
-find_package(OpenSSL REQUIRED)
-# vdpm's CURLTargets.cmake hardcodes /usr/local/vitasdk for libzstd, which breaks
-# any SDK installed elsewhere (e.g. the native Windows toolchain). Relocate it.
-if(TARGET CURL::libcurl_static)
-  get_target_property(_curl_deps CURL::libcurl_static INTERFACE_LINK_LIBRARIES)
-  if(_curl_deps)
-    string(REPLACE "/usr/local/vitasdk" "${VITASDK}" _curl_deps "${_curl_deps}")
-    set_target_properties(CURL::libcurl_static PROPERTIES INTERFACE_LINK_LIBRARIES "${_curl_deps}")
-  endif()
-endif()
+include(tools/curl.cmake)
 
 include_directories(
   ${CMAKE_SOURCE_DIR}/include
+  ${VITASDK}/arm-vita-eabi/include/freetype2
   ${CMAKE_SOURCE_DIR}/cspot/cspot/include
   ${CMAKE_SOURCE_DIR}/cspot/cspot/bell/include
 )
@@ -177,7 +175,13 @@ add_executable(${PROJECT_NAME}
   src/VitaAudioSink.cpp
   src/CircularBuffer.cpp
   src/Gui.cpp
+  src/Theme.cpp
+  src/SystemGlyphs.cpp
+  src/Lyrics.cpp
+  src/Pairing.cpp
+  src/DeviceId.cpp
   src/PlaybackScreen.cpp
+  src/PlayerLayout.cpp
   src/LoginScreen.cpp
   src/GuiUtils.cpp
   src/Input.cpp
@@ -195,12 +199,21 @@ add_executable(${PROJECT_NAME}
 
 # Remote-control test server (see include/DevKit.h). It reads and writes files
 # over the LAN, so it is off unless a dev build asks for it.
-option(SPOTIVITA_DEVKIT "Build the port 2138 debug server" OFF)
 if(SPOTIVITA_DEVKIT)
   target_compile_definitions(${PROJECT_NAME} PRIVATE SPOTIVITA_DEVKIT)
 endif()
 
+option(SPOTIVITA_PROBES "Enable destructive Vita3K tests on loopback" OFF)
+if(SPOTIVITA_PROBES)
+  if(NOT SPOTIVITA_DEVKIT)
+    message(FATAL_ERROR "Vita3K probes require a devkit build")
+  endif()
+  target_sources(${PROJECT_NAME} PRIVATE tools/vita3k/probes.cpp)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE SPOTIVITA_PROBES)
+endif()
+
 target_link_libraries(${PROJECT_NAME}
+  freetype png bz2
   SceBgAppUtil_stub
   SceNotificationUtil_stub
   pthread
@@ -223,8 +236,8 @@ target_link_libraries(${PROJECT_NAME}
   SceSysmodule_stub
   SceTouch_stub
   taihen_stub
-  ${CURL_LIBRARIES}
-  ${OPENSSL_LIBRARIES}
+  CURL::libcurl
+  mbedtls mbedx509 mbedcrypto
   z
 )
 
@@ -237,9 +250,11 @@ vita_create_self(eboot.bin
 
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE=17338440 -d ATTRIBUTE2=0 -d ATTRIBUTE_MINOR=17 -s CATEGORY=gdc")
 
+include(tools/notices.cmake)
 vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
+  FILE "${notices}" licenses.txt
   FILE common_data/sce_sys/icon0.png sce_sys/icon0.png
   FILE common_data/fa-solid-900.ttf fa-solid-900.ttf
   FILE common_data/icon_alpha.png icon_alpha.png
@@ -249,5 +264,7 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
   FILE common_data/Roboto-Regular.ttf Roboto-Regular.ttf
   FILE common_data/Roboto-Bold.ttf Roboto-Bold.ttf
   FILE common_data/cacert.pem cacert.pem
+  FILE common_data/aero.jpg aero.jpg
+  FILE common_data/glass.png glass.png
   FILE common_data/cover_art.png cover_art.png
 )

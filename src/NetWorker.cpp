@@ -5,7 +5,7 @@
 #include <exception>
 #include <utility>
 
-// curl + OpenSSL handshakes and cJSON parsing need far more than the 64 KB the
+// curl + mbed TLS handshakes and cJSON parsing need far more than the 64 KB the
 // other threads get; 512 KB leaves room for a TLS 1.2 handshake with margin.
 static const int NET_STACK_SIZE = 0x80000;
 

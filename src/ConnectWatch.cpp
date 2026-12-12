@@ -13,7 +13,7 @@
 
 namespace {
 
-// curl + OpenSSL handshakes and cJSON on a whole cluster (see NetWorker.cpp).
+// curl + mbed TLS handshakes and cJSON on a whole cluster (see NetWorker.cpp).
 const int WATCH_STACK_SIZE = 0x80000;
 // The dealer drops a connection that stays silent; the web player pings
 // every 30 s.

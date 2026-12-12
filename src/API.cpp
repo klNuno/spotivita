@@ -140,29 +140,25 @@ std::string API::bearer(bool forceRefresh) {
     return fresh;
 }
 
-ApiResult API::web(const char *method, const std::string &url, const std::string &body) {
-    ApiResult r;
-    if (!has_token()) {
-        return r;
+ApiResult API::lyrics(const std::string &trackUri) {
+    constexpr size_t offset = sizeof(SPOTIFY_TRACK_HEADER) - 1;
+    if (!has_token() || !trackUri.starts_with(SPOTIFY_TRACK_HEADER) ||
+        spotify_base62_to_hex(trackUri.substr(offset)).empty()) return {};
+    std::string url = SPCLIENT_BASE "/color-lyrics/v2/track/" + trackUri.substr(offset) +
+                      "?format=json&vocalRemoval=false&market=from_token";
+    ApiResult result;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::string token = bearer(attempt != 0);
+        if (token.empty()) return {};
+        uint8_t *data = nullptr;
+        int size = download(url.c_str(), &data, "GET", "",
+                            {"Accept: application/json", "App-Platform: WebPlayer",
+                             "Authorization: Bearer " + token}, &result.status);
+        if (data && result.ok()) result.body.assign(reinterpret_cast<char *>(data), size);
+        free(data);
+        if (result.status != 401) break;
     }
-    for (int attempt = 0; attempt < 2; attempt++) {
-        std::string tok = bearer(attempt > 0);
-        Headers headers = { "Accept: application/json",
-                            "Content-Type: application/json",
-                            "Authorization: Bearer " + tok };
-        uint8_t *buf = NULL;
-        int len = download(url.c_str(), &buf, method, body, headers, &r.status);
-        r.body.assign(buf != NULL ? reinterpret_cast<const char *>(buf) : "",
-                      (buf != NULL && len > 0) ? static_cast<size_t>(len) : 0);
-        free(buf);
-        if (r.status != 401) {
-            break;
-        }
-    }
-    if (!r.ok()) {
-        CSPOT_LOG(error, "%s %s -> %ld", method, url.c_str(), r.status);
-    }
-    return r;
+    return result;
 }
 
 ApiResult API::spclient(const std::string &url, const char *accept,

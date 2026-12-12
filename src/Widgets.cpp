@@ -1,11 +1,13 @@
 #include "Widgets.h"
+#include "Font.h"
+#include "SystemGlyphs.h"
 #include <imgui_vita2d/imgui_internal.h>
 #include <cfloat>
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-// Drops what the font cannot draw (emoji, CJK, joiners) instead of showing
+// Drops what the font cannot draw (emoji, joiners) instead of showing
 // '?' boxes, and the spaces left around them. A name made only of such
 // characters stays "?".
 std::string displayable(ImFont *font, const std::string &text) {
@@ -21,6 +23,7 @@ std::string displayable(ImFont *font, const std::string &text) {
         if (keep && !(c == ' ' && (out.empty() || out.back() == ' '))) {
             out.append(p, len);
         }
+        if (!keep) SystemGlyphs::request(c);
         dropped |= !keep;
         p += len;
     }
@@ -58,6 +61,30 @@ bool iconButton(const char* label, ImVec2 size, ImU32 fg, ImU32 bg) {
     return r;
 }
 
+RowArt recordTile(const std::string &uri) {
+    // Keep an unillustrated playlist recognisable in both the rail and the grid.
+    static const ImU32 colors[] = {
+        IM_COL32(224, 61, 110, 255), IM_COL32(17, 162, 146, 255), IM_COL32(246, 122, 57, 255),
+        IM_COL32(56, 121, 218, 255), IM_COL32(172, 87, 205, 255), IM_COL32(209, 146, 40, 255),
+    };
+    unsigned int key = 0;
+    for (unsigned char c : uri) key = key * 31 + c;
+    return {ICON_FA_COMPACT_DISC, colors[key % IM_ARRAYSIZE(colors)], COL_WHITE};
+}
+
+void drawTile(ImVec2 a, ImVec2 b, const RowArt &tile, float rounding) {
+    auto *dl = ImGui::GetWindowDrawList();
+    if (tile.bg == COL_LIKED) {
+        dl->AddRectFilledMultiColor(a, b, IM_COL32(61, 10, 232, 255), tile.bg,
+                                    IM_COL32(173, 206, 214, 255), tile.bg);
+    } else {
+        dl->AddRectFilled(a, b, tile.bg, rounding);
+        if (tile.icon && strcmp(tile.icon, ICON_FA_COMPACT_DISC) == 0) {
+            dl->AddTriangleFilled({a.x, b.y}, {b.x, a.y}, b, IM_COL32(16, 8, 49, 80));
+        }
+    }
+}
+
 bool listRow(const char *id, const std::string &title, const std::string &subtitle,
              float width, ImU32 fg, ImFont *subFont, const RowArt *art,
              ImFont *artFont, const std::string &right, ImTextureID thumb, bool round) {
@@ -80,7 +107,7 @@ bool listRow(const char *id, const std::string &title, const std::string &subtit
         if (thumb != nullptr) {
             dl->AddImageRounded(thumb, a, b, ImVec2(0, 0), ImVec2(1, 1), COL_WHITE, rounding);
         } else {
-            dl->AddRectFilled(a, b, art->bg, rounding);
+            drawTile(a, b, *art, rounding);
         }
         if (thumb == nullptr && art->icon != nullptr && artFont != nullptr) {
             ImVec2 isz = artFont->CalcTextSizeA(artFont->FontSize, FLT_MAX, 0.0f, art->icon);
@@ -109,6 +136,19 @@ bool listRow(const char *id, const std::string &title, const std::string &subtit
 }
 
 bool pillButton(const char *label, ImVec2 size, ImU32 bg, ImU32 fg) {
+    // This ImGui version draws large rounded corners with just three edges.
+    // Keep Button's layout, label and gamepad handling over two smooth caps.
+    if (size.x > size.y) {
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        if (ImGui::IsRectVisible(size)) {
+            auto *dl = ImGui::GetWindowDrawList();
+            float r = size.y / 2;
+            dl->PathArcTo({p.x + size.x - r, p.y + r}, r, -IM_PI / 2, IM_PI / 2, 20);
+            dl->PathArcTo({p.x + r, p.y + r}, r, IM_PI / 2, 3 * IM_PI / 2, 20);
+            dl->PathFillConvex(bg);
+        }
+        bg = COL_CLEAR;
+    }
     ImGui::PushStyleColor(ImGuiCol_Button, bg);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg);
     ImGui::PushStyleColor(ImGuiCol_Text, fg);

@@ -1,13 +1,10 @@
 #pragma once
 
-#include "FileHelper.h"
-
 #include <string>
+#include <FileHelper.h>
 
-class CliFile : public FileHelper {
+class CliFile final : public FileHelper {
  public:
-    CliFile();
-    ~CliFile();
-    bool readFile(std::string filename, std::string &fileContent);  // NOLINT
-    bool writeFile(std::string filename, std::string fileContent);
+    bool readFile(std::string path, std::string &bytes) override;
+    bool writeFile(std::string path, std::string bytes) override;
 };

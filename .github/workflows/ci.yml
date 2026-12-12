@@ -22,31 +22,26 @@ jobs:
     - name: lint
       run: ./lint
 
+    - name: Offline host tests
+      run: |
+        tools/submodules.sh
+        bash tests/run.sh
+        bash tests/playback/run.sh
+
   build:
     runs-on: ubuntu-latest
     container: vitasdk/vitasdk:latest
     steps:
     - uses: actions/checkout@v4
-      with:
-        submodules: recursive
-
-    # The image is Ubuntu 24.04 with the whole vdpm catalogue (vita2d,
-    # imgui-vita2d, curl, openssl). nanopb only needs protoc, its Python
-    # bindings and pkg_resources (setuptools) on the host.
-    - name: Install build deps
+    - name: Install build dependencies
       run: |
         apt-get update
-        apt-get install -y --no-install-recommends protobuf-compiler python3-protobuf python3-setuptools
+        apt-get install -y --no-install-recommends git protobuf-compiler python3-protobuf python3-setuptools
 
-    # The full image resolves curl's openssl dependency with openssl-1.1.1,
-    # but vdpm's libcurl.a is built against the 1.0.2 API (SSLeay,
-    # EVP_MD_CTX_create): the link fails. Put the 1.0.2 package back.
-    - name: Swap OpenSSL 1.1.1 for 1.0.2
-      env:
-        VDPM_NONINTERACTIVE: 1
+    - name: Fetch pinned sources
       run: |
-        vdpm remove -dd openssl-1.1.1
-        vdpm install openssl
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        tools/submodules.sh
 
     - name: Build VPK
       run: |

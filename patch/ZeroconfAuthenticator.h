@@ -18,9 +18,8 @@
 #ifdef ESP_PLATFORM
 #include "mdns.h"
 #elif defined(VITA)
-// Vita has no Bonjour/dns_sd; the mDNS advertise is implemented by hand
-// (raw multicast responder) inside ZeroconfAuthenticator.cpp.
-#include <unistd.h>
+// Spotivita: vitasdk has no dns_sd, the Vita answers mDNS itself
+// (ZeroconfAuthenticator.cpp).
 #else
 #include "dns_sd.h"
 #include <unistd.h>

@@ -3,11 +3,43 @@
 
 // #include <valgrind/memcheck.h>
 
+namespace {
+
+// The player task may take a track once spirc accepted it.
+bool loadReady(SpotifyTrack &track)
+{
+    return track.loaded;
+}
+
+// A preload plays at the end of the current track only with its key and
+// stream ready; otherwise the end of file loads the next track the usual way,
+// and handleLoad still adopts this preload.
+bool preloadReady(SpotifyTrack &track)
+{
+    return track.loaded && track.keyReady && !track.failed;
+}
+
+}  // namespace
+
 Player::Player(std::shared_ptr<MercuryManager> manager, std::shared_ptr<AudioSink> audioSink): bell::Task("player", 10 * 1024, -2, 1)
 {
     this->audioSink = audioSink;
     this->manager = manager;
     startTask();
+}
+
+Player::~Player()
+{
+    this->manager->cancelRunLater(this);
+}
+
+// Runs `fn` on the cspot thread unless a newer track took over meanwhile.
+void Player::post(uint32_t loadId, std::function<void()> fn)
+{
+    this->manager->runLater(0, [this, loadId, fn]() {
+        if (this->slots.latestId() != loadId) return;
+        fn();
+    }, this);
 }
 
 // currentTrackMutex guards currentTrack: the player task deletes it when a
@@ -16,6 +48,7 @@ Player::Player(std::shared_ptr<MercuryManager> manager, std::shared_ptr<AudioSin
 void Player::pause()
 {
     currentTrackMutex.lock();
+    this->paused = true;
     if (currentTrack != nullptr)
     {
         if (currentTrack->audioStream != nullptr)
@@ -29,6 +62,7 @@ void Player::pause()
 void Player::play()
 {
     currentTrackMutex.lock();
+    this->paused = false;
     if (currentTrack != nullptr)
     {
         if (currentTrack->audioStream != nullptr)
@@ -37,6 +71,14 @@ void Player::play()
         }
     }
     currentTrackMutex.unlock();
+}
+
+bool Player::isIdle()
+{
+    currentTrackMutex.lock();
+    bool idle = currentTrack == nullptr;
+    currentTrackMutex.unlock();
+    return idle;
 }
 
 void Player::setVolume(uint32_t volume)
@@ -65,6 +107,9 @@ void Player::seekMs(size_t positionMs)
         {
             this->currentTrack->audioStream->seekMs(positionMs);
         }
+        // The preload follows the decoder position: start counting again.
+        currentTrack->positionBaseMs = positionMs;
+        currentTrack->pcmBytes = 0;
     }
     currentTrackMutex.unlock();
     // VALGRIND_DO_LEAK_CHECK;
@@ -98,42 +143,131 @@ void Player::feedPCM(uint8_t *data, size_t len)
     this->audioSink->feedPCMFrames(data, len);
 }
 
+// Player task, for each decoded block of `track`.
+void Player::onPcm(SpotifyTrack *track, uint8_t *data, size_t len)
+{
+    track->pcmBytes += len;
+    if (!track->nearEndSent &&
+        spotivita::nearTrackEnd(track->durationMs, track->positionBaseMs, track->pcmBytes) &&
+        !track->nearEndSent.exchange(true))
+    {
+        post(track->loadId, [this]() {
+            if (this->nearEndCallback != nullptr) this->nearEndCallback();
+        });
+    }
+    feedPCM(data, len);
+}
+
+// Points the stream of `track` at this player. Callers hold the slot lock, so
+// the player task cannot take the track half wired.
+void Player::wire(SpotifyTrack *track)
+{
+    track->audioStream->pcmCallback = [this, track](uint8_t *frames, size_t len) {
+        this->onPcm(track, frames, len);
+    };
+    // The player task reads endReason when the loop returns instead.
+    track->audioStream->streamFinishedCallback = nullptr;
+    track->audioStream->audioSink = this->audioSink;
+}
+
+// Cspot thread, inside a callback of `track`: hand the failure to spirc on a
+// later pass, where it may load another track and delete this one.
+void Player::reportFailure(SpotifyTrack *track, const spotivita::TrackFailure &failure)
+{
+    post(track->loadId, [this, failure]() {
+        if (this->trackFailed != nullptr) this->trackFailed(failure);
+    });
+}
+
+// Plays `track` to its end or until it is cancelled. Returns the preload that
+// follows it without a break, or nullptr.
+SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcmOutLen)
+{
+    uint32_t id = track->loadId;
+    currentTrackMutex.lock();
+    // Taken out of its slot just as spirc loaded a newer track: that load
+    // already ran cancelCurrentTrack, so this one must not start.
+    bool stale = this->slots.latestId() != id;
+    if (!stale)
+    {
+        currentTrack = track;
+        track->audioStream->isPaused = this->paused.load();
+    }
+    currentTrackMutex.unlock();
+    if (stale)
+    {
+        delete track;
+        return nullptr;
+    }
+
+    track->audioStream->startPlaybackLoop(pcmOut, pcmOutLen);
+    StreamEnd end = track->audioStream->endReason;
+
+    // Cleared before any event goes out: spirc reads isIdle() when it handles
+    // them, and the end of file leaves the tail of this track in the sink.
+    currentTrackMutex.lock();
+    currentTrack = nullptr;
+    currentTrackMutex.unlock();
+
+    SpotifyTrack *next = nullptr;
+    if (end == StreamEnd::Finished && this->isRunning)
+    {
+        next = this->slots.takeReadyPreload(preloadReady);
+        if (next != nullptr)
+        {
+            // Copied here: the cspot thread may delete `next` before the post.
+            std::vector<uint8_t> gid = next->gid;
+            TrackInfo info = next->info;
+            bool hasInfo = next->hasInfo;
+            CSPOT_LOG(info, "Gapless: next track follows without a reload");
+            post(next->loadId, [this, gid, info, hasInfo]() {
+                if (this->trackAdvanced != nullptr) this->trackAdvanced(gid, info, hasInfo);
+            });
+        }
+        else
+        {
+            post(id, [this]() {
+                if (this->endOfFileCallback != nullptr) this->endOfFileCallback();
+            });
+        }
+    }
+    else if (end == StreamEnd::OpenFailed || end == StreamEnd::DecodeFailed)
+    {
+        spotivita::TrackFailure failure;
+        failure.kind = spotivita::TrackFailureKind::StreamFailed;
+        post(id, [this, failure]() {
+            if (this->trackFailed != nullptr) this->trackFailed(failure);
+        });
+    }
+
+    track->loadedTrackCallback = nullptr;
+    track->audioStream->streamFinishedCallback = nullptr;
+    track->audioStream->audioSink = nullptr;
+    track->audioStream->pcmCallback = nullptr;
+    // Deleted outside the locks: the destructor waits for a Mercury callback
+    // on the cspot thread, which may be taking them.
+    delete track;
+    return next;
+}
+
 void Player::runTask()
 {
-    uint8_t *pcmOut = (uint8_t *) malloc(4096 / 4);
+    const size_t pcmOutLen = 4096 / 4;
+    uint8_t *pcmOut = (uint8_t *) malloc(pcmOutLen);
     std::scoped_lock lock(this->runningMutex);
     this->isRunning = true;
     while (isRunning)
     {
-        if(nextTrack != nullptr && nextTrack->loaded)
-        {
-            this->nextTrackMutex.lock();
-            currentTrackMutex.lock();
-            currentTrack = this->nextTrack;
-            this->nextTrack = nullptr;
-            currentTrackMutex.unlock();
-            this->nextTrackMutex.unlock();
-
-            currentTrack->audioStream->startPlaybackLoop(pcmOut, 4096 / 4);
-            currentTrack->loadedTrackCallback = nullptr;
-            currentTrack->audioStream->streamFinishedCallback = nullptr;
-            currentTrack->audioStream->audioSink = nullptr;
-            currentTrack->audioStream->pcmCallback = nullptr;
-
-            // Deleted outside the lock: the destructor waits for a Mercury
-            // callback on the cspot thread, which may be taking this lock in
-            // cancelCurrentTrack.
-            currentTrackMutex.lock();
-            SpotifyTrack *finished = currentTrack;
-            currentTrack = nullptr;
-            currentTrackMutex.unlock();
-            delete finished;
-        }
-        else
+        SpotifyTrack *track = this->slots.takeReadyLoad(loadReady);
+        if (track == nullptr)
         {
             usleep(10000);
+            continue;
         }
-
+        while (track != nullptr)
+        {
+            track = playTrack(track, pcmOut, pcmOutLen);
+        }
     }
     free(pcmOut);
 }
@@ -143,10 +277,8 @@ void Player::stop() {
     this->isRunning = false;
     cancelCurrentTrack();
     std::scoped_lock lock(this->runningMutex);
-    if(this->nextTrack != nullptr)
-    {
-        delete this->nextTrack;
-    }
+    delete this->slots.takeLoad();
+    delete this->slots.takePreload();
     this->isRunning = false;
     CSPOT_LOG(info, "Track cancelled");
     cancelCurrentTrack();
@@ -166,48 +298,103 @@ void Player::cancelCurrentTrack()
     currentTrackMutex.unlock();
 }
 
+void Player::preload(std::shared_ptr<TrackReference> trackReference)
+{
+    std::lock_guard<std::mutex> guard(loadTrackMutex);
+    const std::vector<uint8_t> &gid = trackReference->gid;
+    if (gid.empty()) return;
+    if (this->slots.preloadMatches([&gid](SpotifyTrack &t) { return t.gid == gid; })) return;
+    delete this->slots.takePreload();
+
+    CSPOT_LOG(info, "Preloading the next track");
+    SpotifyTrack *track = new SpotifyTrack(this->manager, trackReference, 0, false);
+    // Silent until handleLoad adopts it: no track info, no failure report.
+    track->loadedTrackCallback = [this, track]() {
+        this->slots.withPreload(track, [this, track]() {
+            this->wire(track);
+            track->loaded = true;
+        });
+    };
+    delete this->slots.swapPreload(track);
+}
+
+void Player::dropPreload()
+{
+    delete this->slots.takePreload();
+    currentTrackMutex.lock();
+    if (currentTrack != nullptr)
+    {
+        currentTrack->nearEndSent = false;
+    }
+    currentTrackMutex.unlock();
+}
+
 void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::function<void()>& trackLoadedCallback, uint32_t position_ms, bool isPaused)
 {
     std::lock_guard<std::mutex> guard(loadTrackMutex);
 
-    pcmDataCallback framesCallback = [=](uint8_t *frames, size_t len) {
-        this->feedPCM(frames, len);
-     };
+    // A preload of this very track, asked from its start, has a head start.
+    // Any other preload belongs to a queue position spirc just left.
+    const std::vector<uint8_t> &gid = trackReference->gid;
+    SpotifyTrack *adopted = nullptr;
+    if (position_ms == 0 && !gid.empty())
+    {
+        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid; });
+    }
+    delete this->slots.takePreload();
 
-    // The track being replaced is deleted outside nextTrackMutex: its
-    // destructor waits for its Mercury callback, which takes that mutex in
+    SpotifyTrack *track = adopted;
+    if (track == nullptr)
+    {
+        track = new SpotifyTrack(this->manager, trackReference, position_ms, isPaused);
+        track->trackInfoReceived = this->trackChanged;
+    }
+    else
+    {
+        CSPOT_LOG(info, "Loading from the preload");
+        track->loaded = false;   // spirc accepts it again below
+    }
+
+    track->loadedTrackCallback = [this, trackLoadedCallback, track]() {
+        // Not replaced while its key was on the way?
+        if (!this->slots.withLoad(track, []() {})) return;
+        trackLoadedCallback();
+        // Once loaded is visible the decoder may already own this track.
+        // Cancel the previous one before publishing its replacement.
+        cancelCurrentTrack();
+        this->slots.withLoad(track, [this, track]() {
+            this->wire(track);
+            track->loaded = true;
+        });
+    };
+    track->failureCallback = [this, track](const spotivita::TrackFailure &failure) {
+        this->reportFailure(track, failure);
+    };
+
+    // The track being replaced is deleted outside the slot lock: its
+    // destructor waits for its Mercury callback, which takes that lock in
     // loadedTrackCallback. Skipping fast used to delete it under the callback
     // (use after free in the audio key callback).
-    this->nextTrackMutex.lock();
-    SpotifyTrack *replaced = this->nextTrack;
-    this->nextTrack = nullptr;
-    this->nextTrackMutex.unlock();
-    delete replaced;
+    delete this->slots.swapLoad(track);
 
-    SpotifyTrack *track = new SpotifyTrack(this->manager, trackReference, position_ms, isPaused);
-    track->trackInfoReceived = this->trackChanged;
-    track->loadedTrackCallback = [this, framesCallback, trackLoadedCallback, track]() {
-        this->nextTrackMutex.lock();
-        bool current = this->nextTrack == track;   // not replaced while its key was on the way
-        this->nextTrackMutex.unlock();
-        if (!current) return;
-        trackLoadedCallback();
-
-        this->nextTrackMutex.lock();
-        current = this->nextTrack == track;
-        if (current)
+    if (adopted != nullptr)
+    {
+        if (track->hasInfo)
         {
-            track->audioStream->streamFinishedCallback = this->endOfFileCallback;
-            track->audioStream->audioSink = this->audioSink;
-            track->audioStream->pcmCallback = framesCallback;
-            track->loaded = true;
+            TrackInfo info = track->info;
+            if (this->trackChanged != nullptr) this->trackChanged(info);
         }
-        this->nextTrackMutex.unlock();
-        if (!current) return;
-
-        cancelCurrentTrack();
-    };
-    this->nextTrackMutex.lock();
-    this->nextTrack = track;
-    this->nextTrackMutex.unlock();
+        else
+        {
+            track->trackInfoReceived = this->trackChanged;
+        }
+        if (track->failed)
+        {
+            reportFailure(track, track->lastFailure);
+        }
+        else if (track->keyReady)
+        {
+            track->loadedTrackCallback();
+        }
+    }
 }
