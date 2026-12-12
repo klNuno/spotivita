@@ -28,8 +28,6 @@ class GUI {
     std::atomic<bool> paused{false};
     ImFont *font = nullptr;
     ImFont *font_bold = nullptr;
-    ImFont *playback_icon_font = nullptr;
-    ImFont *icon_font = nullptr;
     ImFont *small_icon_font = nullptr;   // 24 px: row art, device icons
     ImFont *log_font = nullptr;
     Screen *login_screen = nullptr;

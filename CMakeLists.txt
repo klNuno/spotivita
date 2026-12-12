@@ -181,6 +181,7 @@ add_executable(${PROJECT_NAME}
   src/Pairing.cpp
   src/DeviceId.cpp
   src/PlaybackScreen.cpp
+  src/PlayerLayout.cpp
   src/LoginScreen.cpp
   src/GuiUtils.cpp
   src/Input.cpp
@@ -264,5 +265,6 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
   FILE common_data/Roboto-Bold.ttf Roboto-Bold.ttf
   FILE common_data/cacert.pem cacert.pem
   FILE common_data/aero.jpg aero.jpg
+  FILE common_data/glass.png glass.png
   FILE common_data/cover_art.png cover_art.png
 )

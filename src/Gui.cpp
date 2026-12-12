@@ -75,6 +75,7 @@ void applySpotifyTheme() {
     style.WindowBorderSize = 0.0f;
     style.ChildBorderSize = 0.0f;
     style.FrameRounding = 4.0f;
+    style.CircleSegmentMaxError = 0.3f;
     style.ScrollbarRounding = 4.0f;
     style.ScrollbarSize = 10.0f;
     style.WindowPadding = ImVec2(16.0f, 16.0f);
@@ -120,27 +121,22 @@ void GUI::init() {
     io.IniFilename = NULL;   // no imgui.ini written next to the app
     io.LogFilename = NULL;
 
-    font = AddDefaultFont(26);
-    log_font = AddDefaultFont(14);
+    font = AddTextFont("app0:PlusJakartaSans-Medium.ttf", "app0:Roboto-Regular.ttf", 23.0f);
+    log_font = AddDefaultFont(17);
 
     font_bold = AddTextFont("app0:PlusJakartaSans-Bold.ttf", "app0:Roboto-Bold.ttf", 30.0f);
 
-    static const ImWchar playback_ranges[] = { 0xf144, 0xf144, 0xf28b, 0xf28b, 0 };
-    static const ImWchar ranges[] = {
-        0xf048, 0xf048,  // backward
-        0xf051, 0xf051,  // forward
-        0xf013, 0xf013,  // cog
-        0xf02d, 0xf02d,  // book
-        0xf002, 0xf002,  // search
-        0xf001, 0xf001,  // music
-        0xf074, 0xf074,  // random (shuffle)
-        0xf01e, 0xf01e,  // redo (repeat)
-        0xf060, 0xf060,  // arrow-left (back)
-        0,
-    };
-    icon_font = io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 40.0f, NULL, ranges);
-    playback_icon_font = io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 58.0f, NULL, playback_ranges);
     static const ImWchar small_ranges[] = {
+        0xf065, 0xf065,  // expand
+        0xf078, 0xf078,  // collapse
+        0xf060, 0xf060,  // arrow-left
+        0xf015, 0xf015,  // home
+        0xf013, 0xf013,  // settings
+        0xf130, 0xf130,  // lyrics
+        0xf03a, 0xf03a,  // queue
+        0xf048, 0xf048,  // previous
+        0xf051, 0xf051,  // next
+        0xf01e, 0xf01e,  // repeat
         0xf001, 0xf001,  // music (playlist art)
         0xf004, 0xf004,  // heart (Liked Songs)
         0xf07b, 0xf07b,  // folder
@@ -290,16 +286,19 @@ void GUI::start() {
             Input::new_frame(!dialog);
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
             ImGui::SetNextWindowSize(ImVec2(960.0f, 544.0f), ImGuiCond_Always);
+            Screen *current = screen.load();
+            const bool player = current == playback_screen;
+            if (player) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
             if (ImGui::Begin("Spotivita", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                                   ImGuiWindowFlags_NoScrollWithMouse |
                                                   ImGuiWindowFlags_NoBringToFrontOnFocus)) {
-                Screen *current = screen.load();
-                Theme::backdrop(current == playback_screen);
+                Theme::backdrop(player);
                 if (current) {
                     current->draw();
                 }
             }
             ImGui::End();
+            if (player) ImGui::PopStyleVar();
             drawToast();
             ImGui::Render();
             Render::begin_frame();

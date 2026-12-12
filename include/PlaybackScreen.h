@@ -118,20 +118,39 @@ class PlaybackScreen: public Screen {
 
  private:
     enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, SAVED };
+#ifdef SPOTIVITA_DEVKIT
+    void seedCatalog();
+#endif
     void drawExtras(const PlayerModel::Snapshot &snap, float width);
     void showExtra(Tab next);
     bool isSaved(const std::string &uri) const;
     void toggleSaved(const TrackRow &row);
+    void drawTimedLyrics(int ms, float width);
     void loadLyrics(const std::string &uri);
     std::vector<TrackRow> saved;
-    std::map<std::string, std::pair<std::string, std::string>> queueNames;
+    struct SongInfo {
+        std::string name, artist;
+        int durationMs = 0;
+        std::string imageUrl;
+    };
+    std::map<std::string, SongInfo> queueNames;
+    bool homeTiles = true;
+    ImGuiID previousPage = 0;
+    bool expanded = false;
     Tab returnTab = Tab::LIBRARY;
     Lyrics lyrics;
     std::string lyricsUri;
     LoadState lyricsState = LoadState::NONE;
     long lyricsStatus = 0;
 
-    void drawNowPlaying(const PlayerModel::Snapshot& snap);
+    void drawExpanded(const PlayerModel::Snapshot& snap);
+    void drawSave(const PlayerModel::Snapshot& snap, ImVec2 center);
+    void drawDesktop(const PlayerModel::Snapshot& snap);
+    void drawAero(const PlayerModel::Snapshot& snap);
+    void drawSong(const PlayerModel::Snapshot& snap);
+    void drawSeek(const PlayerModel::Snapshot& snap);
+    void drawTimer(ImVec2 center);
+    void navigate(Tab next);
     void drawTransport(const PlayerModel::Snapshot& snap);
     void drawBrowse(const PlayerModel::Snapshot& snap);
     void drawLibrary(const PlayerModel::Snapshot& snap, float avail);
@@ -141,7 +160,6 @@ class PlaybackScreen: public Screen {
     bool drawBackHeader(const std::string &title, float avail);
     void drawSettings(float avail);
     void drawSleepTimer(float avail);
-    void drawNav();
     void drawPlaylistActions(Playlist &pl, const PlayerModel::Snapshot& snap, float avail);
     void drawFastScroll(const Playlist &pl, float y0, float step);
     void drawListHeader(const Playlist &pl, float avail);
@@ -234,7 +252,7 @@ class PlaybackScreen: public Screen {
     void remoteCommand(const std::string &endpoint, int64_t valueMs = -1);
     void fetchRemoteTrack(const std::string &uri);
     void playHere();
-    void drawRemoteBar(float paneW);
+    void drawRemoteBar(ImVec2 origin, float width);
     void sendSeek(int ms);
     void toggleShuffle(const std::string &uri);
     void sendRepeat(int mode);

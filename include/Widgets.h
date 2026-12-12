@@ -37,6 +37,8 @@ struct RowArt {
     ImU32 bg;
     ImU32 fg;
 };
+RowArt recordTile(const std::string &uri);
+void drawTile(ImVec2 a, ImVec2 b, const RowArt &tile, float rounding);
 
 // Full-width list row: optional art (a cover once thumb is loaded, else the
 // icon tile), title, optional grey subtitle, optional grey text at the right

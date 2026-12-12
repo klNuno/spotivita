@@ -7,7 +7,8 @@ void init();
 bool aero();
 void select(bool enabled);
 void backdrop(bool player);
-void record(ImVec2 center, float radius);
-bool bubble(const char *id, bool active);
+void glass(ImVec2 a, ImVec2 b);
+void record(ImVec2 center, float radius, ImTextureID cover, int positionMs);
+void bubble(ImVec2 center, float radius, bool active);
 void shutdown();
 }  // namespace Theme

@@ -37,6 +37,8 @@ uint64_t g_lastTime = 0;
 
 Frame g_prev;
 uint32_t g_pressed = 0;
+bool g_squareAlone = false;
+bool g_expand = false;
 float g_startY = 0.0f;
 float g_lastY = 0.0f;
 bool g_scrolling = false;
@@ -124,6 +126,11 @@ void new_frame(bool acceptInput) {
     }
 
     g_pressed = f.buttons & ~g_prev.buttons;
+    // Square is also the display modifier. Only open the player on release
+    // when it wasn't used as part of a chord.
+    g_expand = acceptInput && g_squareAlone && !(f.buttons & SCE_CTRL_SQUARE);
+    if (g_pressed & SCE_CTRL_SQUARE) g_squareAlone = true;
+    if (f.buttons != SCE_CTRL_SQUARE) g_squareAlone = false;
 
     // Touch state machine: press, maybe turn into a scroll, release.
     g_touchStarted = f.touch && !g_prev.touch;
@@ -240,6 +247,8 @@ bool back_pressed() {
 bool displayShortcut() {
     return (g_prev.buttons & SCE_CTRL_SQUARE) && (g_pressed & SCE_CTRL_SELECT);
 }
+
+bool playerShortcut() { return g_expand; }
 
 uint32_t pressed() {
     return g_pressed;

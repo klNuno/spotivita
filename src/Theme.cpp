@@ -1,6 +1,6 @@
 #include "Theme.h"
 #include <cstdio>
-#include <cstring>
+#include <cmath>
 #include "Utils.h"
 #include "Widgets.h"
 
@@ -8,6 +8,7 @@ namespace Theme {
 namespace {
 constexpr char path[] = "ux0:data/cspot/aero";
 vita2d_texture *wallpaper = nullptr;
+vita2d_texture *material = nullptr;
 bool enabled = false;
 
 void apply(bool useGlass) {
@@ -15,9 +16,13 @@ void apply(bool useGlass) {
         int w, h;
         LoadTextureFromFile("app0:aero.jpg", &wallpaper, &w, &h);
     }
-    enabled = useGlass && wallpaper;
-    COL_GREENV = enabled ? IM_COL32(97, 247, 255, 255) : IM_COL32(30, 215, 96, 255);
-    COL_GREY = enabled ? IM_COL32(198, 226, 255, 255) : IM_COL32(179, 179, 179, 255);
+    if (useGlass && !material) {
+        int w, h;
+        LoadTextureFromFile("app0:glass.png", &material, &w, &h);
+    }
+    enabled = useGlass && wallpaper && material;
+    COL_GREENV = enabled ? IM_COL32(185, 255, 74, 255) : IM_COL32(30, 215, 96, 255);
+    COL_GREY = enabled ? IM_COL32(201, 237, 255, 255) : IM_COL32(179, 179, 179, 255);
     COL_CARD = enabled ? IM_COL32(25, 72, 131, 224) : IM_COL32(40, 40, 40, 255);
     COL_ROW_HI = enabled ? IM_COL32(46, 132, 192, 180) : COL_CARD;
     COL_TRACK = enabled ? IM_COL32(108, 155, 209, 195) : IM_COL32(83, 83, 83, 255);
@@ -33,10 +38,20 @@ void apply(bool useGlass) {
     style.Colors[ImGuiCol_TextDisabled] = ImGui::ColorConvertU32ToFloat4(COL_GREY);
 }
 
-void glass(ImDrawList *dl, ImVec2 a, ImVec2 b) {
-    dl->AddRectFilled(a, b, IM_COL32(3, 15, 54, 181), 25);
-    dl->AddRect(a, b, IM_COL32(190, 239, 255, 122), 25);
-    dl->AddLine(ImVec2(a.x + 25, a.y + 1), ImVec2(b.x - 25, a.y + 1), IM_COL32(255, 255, 255, 88));
+// Atlas: a 320 px disc and three 96 px glass buttons in the last column.
+void orb(ImVec2 c, float r, int tile, int opacity) {
+    auto *dl = ImGui::GetWindowDrawList();
+    const float y = tile * 96;
+    dl->AddImage(Render::tex_id(material), {c.x - r, c.y - r}, {c.x + r, c.y + r},
+                 {320.5f / 416, (y + 0.5f) / 320}, {415.5f / 416, (y + 95.5f) / 320},
+                 IM_COL32(255, 255, 255, opacity));
+}
+
+void freeGlass() {
+    Render::free_texture(material);
+    Render::free_texture(wallpaper);
+    material = nullptr;
+    wallpaper = nullptr;
 }
 }  // namespace
 
@@ -58,65 +73,62 @@ void select(bool useGlass) {
     }
 }
 
+void glass(ImVec2 a, ImVec2 b) {
+    auto *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled({a.x, a.y + 4}, {b.x, b.y + 4}, IM_COL32(3, 10, 52, 70), 28);
+    dl->AddRectFilled(a, b, IM_COL32(1, 23, 79, 159), 28);
+    dl->AddRect(a, b, IM_COL32(164, 234, 255, 174), 28, ImDrawCornerFlags_All, 1.5f);
+    dl->AddRect({a.x + 2, a.y + 2}, {b.x - 2, b.y - 2}, IM_COL32(93, 197, 255, 97), 26);
+    dl->AddLine({a.x + 28, a.y + 1}, {b.x - 28, a.y + 1}, IM_COL32(255, 255, 255, 182));
+}
+
 void backdrop(bool player) {
     if (!enabled) {
-        // The last frame mentioning the old texture has already been submitted.
-        if (wallpaper) {
-            Render::free_texture(wallpaper);
-            wallpaper = nullptr;
-        }
+        // A switch made in Settings takes effect after the last draw is submitted.
+        if (wallpaper || material) freeGlass();
         return;
     }
     auto *dl = ImGui::GetWindowDrawList();
+    dl->PushClipRectFullScreen();
     dl->AddImage(Render::tex_id(wallpaper), {0, 0}, {960, 544});
-    if (player) {
-        glass(dl, {10, 8}, {443, 536});
-        glass(dl, {452, 8}, {950, 454});
-    } else {
-        glass(dl, {16, 10}, {944, 534});
-        dl->AddLine({480, 197}, {480, 473}, IM_COL32(190, 239, 255, 95));
+    // A few suspended droplets. Use elapsed time even at the idle refresh rate.
+    const float t = static_cast<float>(ImGui::GetTime());
+    for (int i = 0; i < 7; ++i) {
+        float x = 26 + (i * 193) % 924 + 11 * sinf(t * 0.4f + i);
+        float y = 580 - fmodf(123 * i + t * (6 + i), 624);
+        orb({x, y}, 9 + (i * 7) % 18, 2, 180);
     }
+    // Keep the waves in view beneath the controls without losing white type.
+    ImU32 shade = IM_COL32(0, 15, 70, 139);
+    dl->AddRectFilledMultiColor({0, 195}, {960, 375}, COL_CLEAR, COL_CLEAR, shade, shade);
+    dl->AddRectFilledMultiColor({0, 375}, {960, 518}, shade, shade, COL_CLEAR, COL_CLEAR);
+    dl->PopClipRect();
+    if (!player) glass({28, 158}, {932, 502});
 }
 
-void record(ImVec2 center, float radius) {
+void record(ImVec2 center, float radius, ImTextureID cover, int positionMs) {
     auto *dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled({center.x, center.y + 4}, radius, IM_COL32(4, 14, 53, 185), 64);
-    dl->AddCircleFilled(center, radius, IM_COL32(17, 81, 170, 212), 64);
-    dl->AddCircle(center, radius - 1, IM_COL32(182, 255, 255, 245), 64, 2);
-    for (int i = 0; i < 9; ++i) {
-        dl->AddCircle(center, radius * (0.50f + i * 0.05f), IM_COL32(137, 245, 255, 52), 64, 1);
+    dl->AddCircleFilled({center.x, center.y + 6}, radius + 1, IM_COL32(0, 8, 41, 136), 80);
+    const float angle = (positionMs % 24000) * (6.2831853f / 24000);
+    const float x = radius * cosf(angle), y = radius * sinf(angle);
+    dl->AddImageQuad(Render::tex_id(material),
+                     {center.x - x + y, center.y - y - x}, {center.x + x + y, center.y + y - x},
+                     {center.x + x - y, center.y + y + x}, {center.x - x - y, center.y - y + x},
+                     {0, 0}, {320.0f / 416, 0}, {320.0f / 416, 1}, {0, 1});
+    float r = radius * 0.717f;
+    if (cover) {
+        dl->AddImageRounded(cover, {center.x - r, center.y - r}, {center.x + r, center.y + r},
+                            {0, 0}, {1, 1}, COL_WHITE, r);
+        dl->AddCircle(center, r, IM_COL32(210, 253, 255, 200), 80, 2);
     }
-    for (float a : {0.6f, 3.74f}) {
-        dl->PathArcTo(center, radius - 6, a, a + 1.08f, 20);
-        dl->PathLineTo(center);
-        dl->PathFillConvex(IM_COL32(160, 247, 255, 50));
-    }
-    dl->AddCircleFilled(center, radius * 0.45f, IM_COL32(22, 201, 223, 255), 48);
-    dl->AddCircle(center, radius * 0.45f, COL_GREENV, 48, 2);
-    float r = radius * 0.24f;
-    dl->AddTriangleFilled({center.x - r * 0.55f, center.y - r}, {center.x + r, center.y},
-                          {center.x - r * 0.55f, center.y + r}, COL_WHITE);
-    dl->PathArcTo(center, radius - 8, 3.8f, 5.55f, 32);
-    dl->PathFillConvex(IM_COL32(255, 255, 255, 80));
 }
 
-bool bubble(const char *id, bool active) {
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImVec2 c(p.x + 31, p.y + 31);
-    bool hit = ImGui::InvisibleButton(id, {62, 62});
+void bubble(ImVec2 c, float r, bool active) {
     auto *dl = ImGui::GetWindowDrawList();
-    const float r = ImGui::IsItemActive() ? 26 : 29;
-    dl->AddCircleFilled({c.x, c.y + 2}, r + 1, IM_COL32(0, 13, 61, 190), 40);
-    dl->AddCircleFilled(c, r, active ? IM_COL32(4, 179, 193, 252) : IM_COL32(28, 73, 176, 236), 40);
-    dl->AddCircle(c, r, active || ImGui::IsItemFocused() ? COL_GREENV : IM_COL32(168, 216, 255, 255), 40, 2);
-    ImVec2 size = ImGui::CalcTextSize(id, nullptr, true);
-    dl->AddText({c.x - size.x / 2, c.y - size.y / 2}, COL_WHITE, id, strstr(id, "##"));
-    dl->PathArcTo(c, r - 4, 3.8f, 5.55f, 20);
-    dl->PathFillConvex(IM_COL32(255, 255, 255, 115));
-    dl->PathArcTo(c, r - 4, 0.84f, 2.3f, 16);
-    dl->PathStroke(IM_COL32(125, 255, 248, 166), false, 2);
-    return hit;
+    dl->AddCircleFilled({c.x, c.y + 3}, r, IM_COL32(0, 21, 88, 123), 48);
+    if (active) dl->AddCircle(c, r + 1, IM_COL32(215, 255, 152, 165), 48, 3);
+    orb(c, r, active ? 1 : 0, 255);
 }
 
-void shutdown() { Render::free_texture(wallpaper); }
+void shutdown() { freeGlass(); }
 }  // namespace Theme

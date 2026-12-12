@@ -14,13 +14,31 @@ on newer accounts. A successful sign-in does not guarantee playback.
 | --- | --- |
 | ![Player with the local queue](docs/player.png) | ![Aero with line-synced lyrics](docs/aero.png) |
 
-| Your library | Search |
+| Home | Expanded player |
 | --- | --- |
-| ![Playlists and folders in the library](docs/library.png) | ![Search results for southstar](docs/search.png) |
+| ![Home shortcuts](docs/home.png) | ![Large cover, seek bar and controls](docs/expanded.png) |
+| **Your library** | **Search** |
+| ![Playlists in the library](docs/library.png) | ![Search results for Clear Water](docs/search.png) |
 | **Artist page** | **Album** |
-| ![The artist page of dreamcorp.](docs/artist.png) | ![An album opened from its artist page](docs/album.png) |
+| ![Artist with a popular track](docs/artist.png) | ![An album opened from the player](docs/album.png) |
 | **Song menu** | **First launch** |
-| ![The menu of a song, with its album and artist](docs/menu.png) | ![The login screen](docs/login.png) |
+| ![Song menu with album and artist links](docs/menu.png) | ![The login screen](docs/login.png) |
+
+## Controls
+
+| Action | Touch | Buttons |
+| --- | --- | --- |
+| Open the full player | Tap the mini player at bottom left, or the expand button by the Aero disc | Square |
+| Play or pause | Tap the play button | START |
+| Previous or next | Tap either side of Play | L or R |
+| Move through a list | Swipe up or down | D-pad or left stick to select, right stick to scroll |
+| Open the song menu | Tap the three dots | Triangle on a song |
+| Return | Tap Back or the down arrow | Cancel (usually circle) |
+| Switch views | Tap a shortcut | SELECT cycles through Library, Search, Settings, Queue and Lyrics |
+
+Drag the seek bar to move within a song. The expanded player gives you a
+longer bar, larger buttons and direct access to Queue and Lyrics. Press
+square and SELECT together to turn the display off.
 
 ## What it does
 
@@ -53,8 +71,8 @@ on newer accounts. A successful sign-in does not guarantee playback.
   sort and filter. Browsing never adds anything to your account.
 - Every song has a menu (the dots, or triangle on the row) that goes to its
   album or one of its artists. On the player, the cover and the title open the
-  album and the artist line opens the artist. The two buttons by the cover do
-  the same with the gamepad.
+  album and the artist line opens the artist. OLED also has Album and Artist
+  buttons below the cover.
 
 ### Playback
 
@@ -91,10 +109,11 @@ on newer accounts. A successful sign-in does not guarantee playback.
 
 ### Display
 
-- OLED black is the default. Choose Aero in Settings for a blue background
-  with bubbles. The choice survives a restart. [Watch the switch from
-  the queue to Aero and lyrics](docs/theme.mp4).
-- Press square and SELECT together to request display off during playback.
+- OLED black is the default. The library sits on the left, the current song
+  on the right and the playback controls along the bottom.
+- Tap **Try Aero** before signing in or pick Aero in Settings. The disc and
+  playback controls move to the left. Timed lyrics appear directly over the
+  waves. The choice survives a restart. [Watch both layouts in Vita3K](docs/theme.mp4).
 - The player uses built-in fonts for Latin, Greek and Cyrillic. Japanese,
   Chinese and Korean characters load on demand from the Vita's system fonts.
 - It draws with vita2d and precompiled shaders, so `libshacccg.suprx` is not

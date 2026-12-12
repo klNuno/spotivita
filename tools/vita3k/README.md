@@ -29,9 +29,12 @@ previous one afterwards. The loopback marker disables LAN discovery and
 selects a fake pairing transport. The sample code cannot sign in.
 
 To check the theme by hand, open the player with `vitactl.py ui screen playback`
-and load the three test tracks with `vitactl.py ui fixture`. Open Queue, tap
-the settings cog, select Aero, then open Lyrics. The highlighted line should
-match the paused position and the track title should stay in place.
+and load the sample catalog with `vitactl.py ui fixture`. Open Queue and tap
+the mini player. Close it with the down arrow. Tap Settings, choose Aero,
+then open Lyrics. The highlighted line should match the paused position.
+Press square to expand the player using the buttons. The focus starts on
+Play. Down and confirm opens Queue. The display shortcut, square + SELECT,
+must leave the player layout unchanged.
 
 ![Switching from the OLED queue to Aero and lyrics in Vita3K](../../docs/theme.gif)
 
@@ -117,7 +120,7 @@ A devkit build (`cmake -DSPOTIVITA_DEVKIT=ON`) serves port 2138; `tools/vitactl.
 pwsh -File tools/vita3k/vita3k.ps1 install build/dev/spotivita.vpk
 pwsh -File tools/vita3k/vita3k.ps1 run SPOTIVITA -Seconds 6
 python tools/vitactl.py wait 15
-python tools/vitactl.py "ui screen playback; tap 660 492; state"
+python tools/vitactl.py "ui screen playback; press select; state"
 pwsh -File tools/vita3k/vita3k.ps1 shot out/search.png
 pwsh -File tools/vita3k/vita3k.ps1 stop
 ```

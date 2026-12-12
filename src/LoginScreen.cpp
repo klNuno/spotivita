@@ -5,6 +5,7 @@
 #include <string>
 
 #include "Gui.h"
+#include "Theme.h"
 #include "Input.h"
 #include "Pairing.h"
 #include "Utils.h"
@@ -17,9 +18,8 @@
 
 namespace {
 
-const float SCREEN_W = 960.0f;
-const float PANEL_Y = 196.0f;
-const float PANEL_W = 420.0f;
+const float PANEL_Y = 180.0f;
+const float PANEL_W = 382.0f;
 const float PANEL_H = 290.0f;
 const float BUTTON_H = 44.0f;
 const float CODE_SCALE = 1.8f;
@@ -64,29 +64,35 @@ LoginScreen::~LoginScreen() {
 }
 
 void LoginScreen::draw() {
-    // Header: logo, name, what to do.
-    const float logoSize = 72.0f;
-    ImGui::SetCursorPos(ImVec2(0.0f, 28.0f));
-    if (logo != nullptr && logoH > 0) {
-        float w = logoW * logoSize / static_cast<float>(logoH);
-        ImGui::SetCursorPosX((SCREEN_W - w) * 0.5f);
-        ImGui::Image(Render::tex_id(logo), ImVec2(w, logoSize));
+    auto *dl = ImGui::GetWindowDrawList();
+    const bool aqua = Theme::aero();
+    if (aqua) {
+        Theme::bubble({402, 49}, 32, true);
+        dl->AddTriangleFilled({394, 35}, {416, 49}, {394, 63}, COL_WHITE);
+        dl->AddLine({480, 187}, {480, 471}, IM_COL32(193, 244, 255, 104));
+    } else {
+        if (logo) dl->AddImage(Render::tex_id(logo), {361, 9}, {441, 89});
+        dl->AddRectFilled({28, 155}, {471, 492}, COL_DARK, 12);
+        dl->AddRectFilled({489, 155}, {932, 492}, COL_DARK, 12);
     }
+    dl->AddText(gui->font_bold, 38, {443, 30}, COL_WHITE, "Spotivita");
+    ImGui::SetCursorPos({0, 94});
     ImGui::PushFont(gui->font_bold);
-    TextCentered("Spotivita");
+    TextCentered("Log in to Spotify");
     ImGui::PopFont();
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
-    TextCentered("Log in to Spotify one of two ways");
-    ImGui::PopStyleColor();
 
-    const float gap = SCREEN_W - 2.0f * PANEL_W;
-    drawPhonePanel(gap / 3.0f, PANEL_Y, PANEL_W);
-    drawCodePanel(SCREEN_W - gap / 3.0f - PANEL_W, PANEL_Y, PANEL_W);
-
-    ImGui::SetCursorPos(ImVec2(0.0f, 500.0f));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
-    TextCentered("Spotify Premium required.");
+    drawCodePanel(60, PANEL_Y, PANEL_W);
+    drawPhonePanel(520, PANEL_Y, PANEL_W);
+    ImGui::SetCursorPos({0, 508});
+    ImGui::PushFont(gui->log_font);
+    ImGui::PushStyleColor(ImGuiCol_Text, aqua ? COL_WHITE : COL_GREY);
+    TextCentered("Spotify Premium required");
     ImGui::PopStyleColor();
+    ImGui::SetCursorPos({802, 26});
+    if (pillButton(aqua ? "OLED black" : "Try Aero", {128, 42}, COL_CARD, COL_WHITE)) {
+        Theme::select(!aqua);
+    }
+    ImGui::PopFont();
 
     // Pad shortcuts: triangle asks for a code, back drops it.
     pairing::Phase phase = pairing::controller().snapshot().phase;
@@ -101,11 +107,11 @@ void LoginScreen::drawPhonePanel(float x, float y, float width) {
     ImGui::SetCursorPos(ImVec2(x, y));
     ImGui::BeginChild("phone", ImVec2(width, PANEL_H), false, ImGuiWindowFlags_NoScrollbar);
     ImGui::PushTextWrapPos(width);
-    panelTitle(gui->font_bold, "On your phone");
+    panelTitle(gui->font_bold, "Spotify Connect");
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12.0f, 6.0f));
-    ImGui::TextWrapped("1. Join the Vita's Wi-Fi");
-    ImGui::TextWrapped("2. Open Spotify, tap the Connect icon");
-    ImGui::TextWrapped("3. Pick \"Spotivita\"");
+    ImGui::TextWrapped("1. Connect your phone to the same Wi-Fi as your Vita.");
+    ImGui::TextWrapped("2. Open Spotify and tap the devices icon.");
+    ImGui::TextWrapped("3. Select \"Spotivita\".");
     ImGui::PopStyleVar();
     if (loopback_mode()) {
         ImGui::Dummy(ImVec2(0.0f, 8.0f));
@@ -121,7 +127,7 @@ void LoginScreen::drawCodePanel(float x, float y, float width) {
     ImGui::SetCursorPos(ImVec2(x, y));
     ImGui::BeginChild("code", ImVec2(width, PANEL_H), false, ImGuiWindowFlags_NoScrollbar);
     ImGui::PushTextWrapPos(width);
-    panelTitle(gui->font_bold, "With a code");
+    panelTitle(gui->font_bold, "Pair with a code");
 
 #ifndef SPOTIVITA_DEVKIT
     if (s.offline) {
@@ -134,7 +140,7 @@ void LoginScreen::drawCodePanel(float x, float y, float width) {
     const float half = (width - 12.0f) * 0.5f;
     switch (s.phase) {
         case pairing::Phase::Idle:
-            ImGui::TextWrapped("Type a code on spotify.com/pair from any phone or computer.");
+            ImGui::TextWrapped("Go to spotify.com/pair on your phone or computer and enter the code.");
             ImGui::Dummy(ImVec2(0.0f, 8.0f));
             if (primaryButton("Get a code", width)) pairing::controller().start();
             break;
