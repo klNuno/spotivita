@@ -34,6 +34,8 @@ public:
     // Set before the matching semaphore is given.
     std::atomic<bool> isLoaded{false};
     std::atomic<bool> isFailed{false};
+    // When it was asked, then its last packet (MercuryManager::monotonicMs).
+    std::atomic<uint64_t> heardMs{0};
 
     // Given once the chunk is complete, or failed.
     std::unique_ptr<WrappedSemaphore> isLoadedSemaphore;

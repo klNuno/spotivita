@@ -8,6 +8,10 @@
 // counts from the last audio packet for any range, even of the song before. A
 // slow link has those to send first.
 #define CHUNK_TIMEOUT_MS 10000
+// Answers come in the order of the requests. When a later range is complete, a
+// silence this long on an earlier one is enough: it is asked again while the
+// ranges before it still play.
+#define CHUNK_OVERTAKEN_MS 3000
 // Longest an abort waits; a chunk that arrives wakes the reader at once.
 #define CHUNK_WAIT_SLICE_MS 50
 
@@ -49,6 +53,16 @@ void ChunkedByteStream::startWaiting() {
 bool ChunkedByteStream::stalled() {
     if (packetsSeen != mercuryManager->audioPackets()) startWaiting();
     return MercuryManager::monotonicMs() - quietSinceMs > CHUNK_TIMEOUT_MS;
+}
+
+bool ChunkedByteStream::overtaken(const std::shared_ptr<AudioChunk> &chunk) {
+    // Read before the clock, which could otherwise be behind it.
+    const uint64_t heard = chunk->heardMs;
+    if (MercuryManager::monotonicMs() - heard <= CHUNK_OVERTAKEN_MS) return false;
+    if (chunk->isLoaded || chunk->isFailed) return false;
+    return std::any_of(chunks.begin(), chunks.end(), [&](const std::shared_ptr<AudioChunk> &other) {
+        return other->isLoaded && static_cast<int16_t>(other->seqId - chunk->seqId) > 0;
+    });
 }
 
 // ---- Opening ---------------------------------------------------------------
@@ -138,7 +152,7 @@ bool ChunkedByteStream::waitReady() {
 bool ChunkedByteStream::waitForChunk(const std::shared_ptr<AudioChunk> &chunk) {
     startWaiting();
     while (!chunk->isLoaded && !chunk->isFailed) {
-        if (aborted || stalled()) return false;
+        if (aborted || stalled() || overtaken(chunk)) return false;
         chunk->isLoadedSemaphore->twait(CHUNK_WAIT_SLICE_MS);
     }
     return true;
@@ -182,6 +196,11 @@ void ChunkedByteStream::loadAhead() {
     for (; next <= last; next++) {
         auto chunk = getChunkForPosition(next * AUDIO_CHUNK_SIZE);
         if (chunk == nullptr) break;
+        if (overtaken(chunk)) {
+            BELL_LOG(info, "cspot", "Range %d was overtaken, requesting it again", static_cast<int>(next));
+            drop(chunk);
+            chunk = requestChunk(next);
+        }
         if (!chunk->isLoaded) inFlight++;
     }
     if (next > last) {

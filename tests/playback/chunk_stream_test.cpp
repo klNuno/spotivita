@@ -273,6 +273,36 @@ void lostAnswersAreAskedAgain() {
     CHECK(!stream->lost());
 }
 
+void rangesOvertakenAreAskedAgainBeforeTheReader() {
+    // Two answers are lost while the ranges after them arrive. The reader goes
+    // at the pace of a 320 kb/s song: 16 KB every 4 ms, a hundred times faster.
+    auto plain = song(14 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    size_t at = 167;   // answer() runs on this thread, inside read()
+    std::vector<size_t> askedAt[14];
+    ap->answer = [&](const Request &r) {
+        const size_t index = r.start / kChunk;
+        if (r.start % kChunk != 0 || (index != 3 && index != 8)) return Answer::Serve;
+        askedAt[index].push_back(at);
+        return askedAt[index].size() == 1 ? Answer::Lose : Answer::Serve;
+    };
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    stream->setEnableLoadAhead(true);
+    std::vector<uint8_t> got;
+    uint8_t buf[1024];
+    while (size_t n = stream->read(buf, sizeof(buf))) {
+        got.insert(got.end(), buf, buf + n);
+        at += n;
+        if (at % (16 * 1024) < n) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+    }
+    CHECK(matches(got, plain, 167));
+    for (size_t index : {3, 8}) {
+        CHECK_EQ(askedAt[index].size(), 2u);
+        CHECK(askedAt[index].back() < index * kChunk);
+    }
+}
+
 void slowLinksKeepPlaying() {
     // 160 ms a range, past the timeout of 100 ms: the sound stops and resumes,
     // but nothing is thrown away and asked again.
@@ -389,9 +419,10 @@ int main() {
     seeksStayInsideTheFile();
     loadsAheadInBursts();
     lostAnswersAreAskedAgain();
+    rangesOvertakenAreAskedAgainBeforeTheReader();
     slowLinksKeepPlaying();
     rangesWithAHoleAreAskedAgain();
     failuresAreAskedAgainThenGiveUp();
     abortEndsEveryWait();
-    return check_report("chunk stream", 13);
+    return check_report("chunk stream", 14);
 }

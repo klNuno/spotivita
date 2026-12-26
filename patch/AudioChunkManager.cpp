@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <new>
 #include "Logger.h"
+#include "MercuryManager.h"
 
 AudioChunkManager::AudioChunkManager()
     : bell::Task("AudioChunkManager", 4 * 1024, 0, 1) {
@@ -13,6 +14,7 @@ AudioChunkManager::registerNewChunk(uint16_t seqId,
                                     std::vector<uint8_t> &audioKey,
                                     uint32_t startPos, uint32_t endPos) {
     auto chunk = std::make_shared<AudioChunk>(seqId, audioKey, startPos * 4, endPos * 4);
+    chunk->heardMs = MercuryManager::monotonicMs();
     std::scoped_lock lock(chunkMutex);
     // Forget the chunks nobody reads any more.
     chunks.erase(std::remove_if(chunks.begin(), chunks.end(),
@@ -55,6 +57,7 @@ void AudioChunkManager::processPacket(const std::vector<uint8_t> &data, bool fai
     if (found == chunks.end()) return;
     AudioChunk &chunk = **found;
     if (chunk.isLoaded || chunk.isFailed) return;
+    chunk.heardMs = MercuryManager::monotonicMs();
 
     if (failed) {
         chunk.fail();

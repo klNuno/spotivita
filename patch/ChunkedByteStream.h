@@ -56,6 +56,8 @@ private:
     // Starts to wait for an answer, then tells when it will not come.
     void startWaiting();
     bool stalled();
+    // Its answer is lost: a range asked after it is complete, and it is silent.
+    bool overtaken(const std::shared_ptr<AudioChunk> &chunk);
     void askHeader();
     void advanceOpen();
     // Waits until `chunk` loaded or failed. False on a timeout or an abort.
