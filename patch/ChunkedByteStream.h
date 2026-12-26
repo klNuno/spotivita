@@ -30,7 +30,14 @@ private:
 
     // The first range, until its answer brought the file size (readMutex)
     std::shared_ptr<AudioChunk> header;
-    int headerAttempts = 0;
+    // Counts what went wrong with one range.
+    struct Attempts {
+        int failed = 0;
+        int cut = 0;
+        // False when it is time to give up on it.
+        bool again(const AudioChunk &chunk);
+    };
+    Attempts headerAttempts;
 
     // Current position of the read pointer
     size_t pos = 0;
@@ -62,6 +69,8 @@ private:
     void advanceOpen();
     // Waits until `chunk` loaded or failed. False on a timeout or an abort.
     bool waitForChunk(const std::shared_ptr<AudioChunk> &chunk);
+    // Waits for the link to be back. False on an abort.
+    bool waitForLink();
     // The chunk that holds `position`, or nullptr. Failed chunks hold nothing.
     std::shared_ptr<AudioChunk> getChunkForPosition(size_t position);
     // Asks for the AUDIO_CHUNK_SIZE range number `index`.

@@ -360,6 +360,86 @@ void rangesWithAHoleAreAskedAgain() {
     CHECK(!stream->lost());
 }
 
+void aLostLinkOnlyPausesTheStream() {
+    // The opening: asked before the loss, or while there is no link at all.
+    auto plain = song(12 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->connected = false;
+    auto stream = openStream(ap);
+    CHECK(!stream->poll());
+    std::thread back([&ap] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        ap->connected = true;
+    });
+    CHECK(stream->waitReady());
+    back.join();
+    CHECK_EQ(ap->requests().size(), 3u);   // no attempt was spent on the dead link
+
+    // While it plays: the ranges ahead still play, then the reader waits.
+    stream->setEnableLoadAhead(true);
+    std::vector<uint8_t> got;
+    auto readTo = [&](size_t bytes) {
+        uint8_t buf[1024];
+        while (got.size() < bytes) {
+            size_t n = stream->read(buf, sizeof(buf));
+            CHECK(n > 0);
+            if (n == 0) return;
+            got.insert(got.end(), buf, buf + n);
+        }
+    };
+    readTo(300 * 1024);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    ap->cutLink();
+    const size_t before = ap->requests().size();
+    readTo(600 * 1024);
+    CHECK_EQ(ap->requests().size(), before);
+    back = std::thread([&ap] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        ap->connected = true;
+    });
+    auto rest = readAll(stream.get());
+    back.join();
+    got.insert(got.end(), rest.begin(), rest.end());
+    CHECK(matches(got, plain, 167));
+    CHECK(!stream->lost());
+
+    // A link that comes and goes while the same range is on its way.
+    ap = std::make_shared<MercuryManager>(plain);
+    stream = openStream(ap);
+    CHECK(stream->waitReady());
+    ap->delayMs = 60;
+    std::thread flap([&ap] {
+        for (int i = 0; i < 6; i++) {
+            const size_t asked = ap->requests().size();
+            for (int ms = 0; ms < 2000 && ap->requests().size() == asked; ms++) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ap->cutLink();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            ap->connected = true;
+        }
+    });
+    stream->setEnableLoadAhead(false);
+    CHECK(matches(readAll(stream.get()), plain, 167));
+    CHECK(!stream->lost());
+    flap.join();
+
+    // A skip ends the wait.
+    ap = std::make_shared<MercuryManager>(plain);
+    stream = openStream(ap);
+    CHECK(stream->waitReady());
+    ap->cutLink();
+    std::thread cancel([&stream] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        stream->abort();
+    });
+    auto start = Clock::now();
+    readAll(stream.get());
+    CHECK(elapsedMs(start) < 1000);
+    cancel.join();
+    CHECK(!stream->lost());
+}
+
 void failuresAreAskedAgainThenGiveUp() {
     auto plain = song(4 * kChunk);
     auto ap = std::make_shared<MercuryManager>(plain);
@@ -422,7 +502,8 @@ int main() {
     rangesOvertakenAreAskedAgainBeforeTheReader();
     slowLinksKeepPlaying();
     rangesWithAHoleAreAskedAgain();
+    aLostLinkOnlyPausesTheStream();
     failuresAreAskedAgainThenGiveUp();
     abortEndsEveryWait();
-    return check_report("chunk stream", 14);
+    return check_report("chunk stream", 15);
 }

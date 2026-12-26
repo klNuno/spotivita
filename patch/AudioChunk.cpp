@@ -66,8 +66,9 @@ void AudioChunk::finalize()
     this->isLoadedSemaphore->give();
 }
 
-void AudioChunk::fail()
+void AudioChunk::fail(bool withLink)
 {
+    this->linkLost = withLink;
     this->isFailed = true;
     // Matches no position any more.
     this->startPosition = 0;

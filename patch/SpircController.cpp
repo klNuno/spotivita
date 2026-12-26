@@ -203,7 +203,7 @@ void SpircController::subscribe() {
         CSPOT_LOG(debug, "Sent kMessageTypeHello!");
     };
     mercuryCallback subLambda = [=](std::unique_ptr<MercuryResponse> res) {
-        this->handleFrame(res->parts[0]);
+        if (!res->parts.empty()) this->handleFrame(res->parts[0]);
     };
 
     manager->execute(MercuryType::SUB,
@@ -212,6 +212,8 @@ void SpircController::subscribe() {
 }
 
 void SpircController::setPause(bool isPaused, bool notifyPlayer) {
+    // Playing nothing would only silence the device that plays.
+    if (state->innerFrame.state.track_count == 0) return;
     if (!isPaused && reloadOnPlay) {
         CSPOT_LOG(info, "Play after a stop, loading the track again");
         consecutiveFailures = 0;
@@ -291,25 +293,61 @@ void SpircController::skipTo() {
     if (playing) flushAudio();
 }
 
-void SpircController::nextSong() {
+// Next and previous count from the song on screen. False without a queue.
+bool SpircController::leaveSong() {
+    State &queue = state->innerFrame.state;
+    if (queue.track_count == 0) return false;
+    if (queueOver) queue.playing_track_index = queue.track_count - 1;
     consecutiveFailures = 0;
+    player->dropLoad();
     skipTo();
-    if (state->nextTrack()) {
-        loadTrack();
-    } else if (spotivita::continueInApp(window, repeatQueue)) {
-        queueEnded();
-    } else if (repeatQueue) {
-        loadTrack();
+    return true;
+}
+
+void SpircController::nextSong() {
+    if (!leaveSong()) return;
+    if (advanceQueue()) {
+        notify();
+    } else {
+        sendEvent(CSpotEventType::PLAY_PAUSE, true);
+        if (loading.exchange(false)) sendEvent(CSpotEventType::PLAYBACK_START, 0);
+        endQueue();
     }
-    notify();
 }
 
 void SpircController::prevSong() {
-    consecutiveFailures = 0;
-    skipTo();
+    if (!leaveSong()) return;
     state->prevTrack();
     loadTrack();
     notify();
+}
+
+// The queue in remoteFrame replaces this one. updateTracks alone lost the names
+// of the old songs, and kept the song of a slot whose new entry is an episode.
+void SpircController::replaceQueue() {
+    State &queue = state->innerFrame.state;
+    for (pb_size_t i = 0; i < queue.track_count; i++) {
+        TrackRef &song = queue.track[i];
+        free(song.gid);
+        free(song.uri);
+        free(song.context);
+        song.gid = NULL;
+        song.uri = song.context = NULL;
+    }
+    state->updateTracks();
+}
+
+// The same, sent by another device. False when it holds no song.
+bool SpircController::takeRemoteQueue() {
+    State &remote = state->remoteFrame.state;
+    if (remote.track_count == 0) return false;
+    // updateTracks copies the name of the list, which some have not.
+    if (remote.context_uri == NULL) remote.context_uri = strdup("");
+    if (remote.playing_track_index >= remote.track_count) remote.playing_track_index = 0;
+    externalQueue();
+    window = spotivita::QueueWindow::Whole;   // not the app's long list
+    replaceQueue();
+    return true;
 }
 
 void SpircController::handleFrame(std::vector<uint8_t> &data) {
@@ -341,10 +379,11 @@ void SpircController::handleFrame(std::vector<uint8_t> &data) {
     switch (state->remoteFrame.typ) {
     case MessageType_kMessageTypeNotify: {
         CSPOT_LOG(debug, "Notify frame");
-        // Pause the playback if another player took control
+        // Another player took control. Upstream dropped the track here: play
+        // then gave the slot back to a player with nothing to play.
         if (state->isActive() &&
             state->remoteFrame.device_state.is_active) {
-            disconnect();
+            yieldPlayback();
         }
         break;
     }
@@ -373,18 +412,11 @@ void SpircController::handleFrame(std::vector<uint8_t> &data) {
         break;
     case MessageType_kMessageTypeLoad: {
         CSPOT_LOG(debug, "Load frame!");
+        if (!takeRemoteQueue()) break;
 
         state->setActive(true);
         consecutiveFailures = 0;
         skipTo();
-        externalQueue();
-        window = spotivita::QueueWindow::Whole;   // a phone's queue, not the app's long list
-
-        // Every sane person on the planet would expect std::move to work here.
-        // And it does... on every single platform EXCEPT for ESP32 for some
-        // reason. For which it corrupts memory and makes printf fail. so yeah.
-        // its cursed.
-        state->updateTracks();
 
         // bool isPaused = (state->remoteFrame.state->status.value() ==
         // PlayStatus::kPlayStatusPlay) ? false : true;
@@ -395,19 +427,15 @@ void SpircController::handleFrame(std::vector<uint8_t> &data) {
         break;
     }
     case MessageType_kMessageTypeReplace: {
-        externalQueue();
-        window = spotivita::QueueWindow::Whole;
+        if (!takeRemoteQueue()) break;
         player->dropPreload();
-        state->updateTracks();
         this->notify();
         break;
     }
     case MessageType_kMessageTypeShuffle: {
         externalQueue();
         window = spotivita::QueueWindow::Whole;
-        player->dropPreload();
-        state->setShuffle(state->remoteFrame.state.shuffle);
-        this->notify();
+        setShuffle(state->remoteFrame.state.shuffle);
         break;
     }
     case MessageType_kMessageTypeRepeat: {
@@ -505,7 +533,7 @@ void SpircController::playTracks(const std::vector<std::string> &uris,
         state->setActive(true);
         skipTo();
     }
-    state->updateTracks();
+    replaceQueue();
     state->innerFrame.state.shuffle = shuffled;
     if (reorder) {
         notify();
@@ -562,7 +590,7 @@ void SpircController::reloadAfterReconnect() {
     player->dropPreload();
     if (!loading) return;
     CSPOT_LOG(info, "Reconnected during a load, loading the track again");
-    loadTrack(loadPositionMs, loadPaused || pausedWhileLoading);
+    loadTrack(loadPositionMs, pausedWhileLoading);
 }
 
 void SpircController::loadTrack(uint32_t position_ms, bool isPaused) {
@@ -570,14 +598,13 @@ void SpircController::loadTrack(uint32_t position_ms, bool isPaused) {
     cancelTransition();
     reloadOnPlay = queueOver = false;
     state->setPlaybackState(PlaybackState::Loading);
-    pausedWhileLoading = false;
+    pausedWhileLoading = isPaused;
     loading = true;
     loadPositionMs = position_ms;
-    loadPaused = isPaused;
-    std::function<void()> loadedLambda = [this, isPaused, position_ms]() {
-        // Loading finished, notify that playback started. A pause asked while
-        // it loaded (a tap, the sleep timer) holds.
-        bool paused = isPaused || pausedWhileLoading;
+    std::function<void()> loadedLambda = [this, position_ms]() {
+        // Loading finished, notify that playback started. The last pause or
+        // play asked while it loaded (a tap, the sleep timer) holds.
+        bool paused = pausedWhileLoading;
         loading = false;
         // The player keeps the pause for the track it starts next.
         setPause(paused, true);

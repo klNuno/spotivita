@@ -36,6 +36,12 @@ class MercuryManager {
         chunkManager_.close();
     }
 
+    // As a lost link does: every range on its way fails.
+    void cutLink() {
+        connected = false;
+        chunkManager_.failAllChunks();
+    }
+
     // A hundred times faster than real time, so a 10 s timeout takes 100 ms.
     static uint64_t monotonicMs() {
         using std::chrono::steady_clock;
@@ -50,6 +56,11 @@ class MercuryManager {
     std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t>, std::vector<uint8_t> &key, uint32_t start,
                                                 uint32_t end) {
         std::lock_guard<std::mutex> guard(mutex_);
+        if (!connected) {
+            auto dead = std::make_shared<AudioChunk>(sequence_, key, start * 4, end * 4);
+            dead->fail(true);
+            return dead;
+        }
         Request request{requests_.size(), start * size_t{4}, end * size_t{4}};
         requests_.push_back(request);
         const uint16_t seq = sequence_++;
@@ -61,6 +72,7 @@ class MercuryManager {
         return chunk;
     }
 
+    bool isConnected() const { return connected; }
     uint32_t audioPackets() const { return chunkManager_.packets; }
 
     std::vector<Request> requests() {
@@ -69,6 +81,7 @@ class MercuryManager {
     }
 
     std::function<Answer(const Request &)> answer;
+    std::atomic<bool> connected{true};
     std::atomic<int> delayMs{0};         // before an answer starts
     std::atomic<int> packetMs{0};        // between two packets: a slow link
     std::atomic<bool> oneAtATime{false};   // an answer waits for the one before

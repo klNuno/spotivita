@@ -1,0 +1,118 @@
+// The real MercuryManager while its link to Spotify is lost: the thread of the
+// buttons goes on, and nothing is sent until the new link is there.
+#include <atomic>
+#include <chrono>  // NOLINT
+#include <memory>
+#include <thread>  // NOLINT
+#include <utility>
+#include <vector>
+
+#include "../check.h"
+#include "MercuryManager.h"
+
+void spotivita_fail_next_write() {}
+
+namespace {
+
+template <class Ready>
+bool within(int ms, Ready ready) {
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (!ready()) {
+        if (std::chrono::steady_clock::now() > limit) return false;
+        Server::pause();
+    }
+    return true;
+}
+
+void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+// Keys refused, or given up for want of an answer.
+std::atomic<int> refused{0};
+
+// What a button does: tells the other devices, asks for a key, runs a pass.
+void useButtons(MercuryManager *manager) {
+    mercuryCallback answer = [](std::unique_ptr<MercuryResponse>) {};
+    audioKeyCallback key = [](bool ok, std::vector<uint8_t>) { refused += !ok; };
+    mercuryParts parts({{1}});
+    manager->execute(MercuryType::SEND, "hm://remote/user/someone/", answer, parts);
+    manager->requestAudioKey({1}, {2}, key);
+    manager->updateQueue(1);
+}
+
+}  // namespace
+
+int main() {
+    // Never deleted: the thread that receives may still be on its way out.
+    static auto *manager = new MercuryManager(std::make_unique<Session>());
+    static std::atomic<int> reconnected{0};
+    static std::atomic<int> rounds{0};
+    manager->reconnectedCallback = [] { reconnected++; };
+    manager->startTask();
+    CHECK(within(2000, [] { return manager->isRunning.load(); }));
+    CHECK(manager->isConnected());
+
+    useButtons(manager);
+    CHECK_EQ(Server::sent.load(), 2);
+    std::vector<uint8_t> aes(16);
+    auto pending = manager->fetchAudioChunk({3}, aes, 1);
+    CHECK_EQ(Server::sent.load(), 3);
+
+    // The link dies and the network is away.
+    Server::away = true;
+    Server::cut = true;
+    CHECK(within(2000, [] { return !manager->isConnected(); }));
+    CHECK(within(2000, [&] { return pending->isFailed.load(); }));   // its reader asks again
+
+    std::thread buttons([] {
+        std::vector<uint8_t> k(16);
+        for (int i = 0; i < 3; i++) {
+            useButtons(manager);
+            if (manager->fetchAudioChunk({3}, k, 1)->isFailed) rounds++;
+        }
+    });
+    CHECK(within(2000, [] { return rounds == 3; }));
+    CHECK_EQ(Server::sent.load(), 3);
+    CHECK_EQ(reconnected.load(), 0);
+
+    // Back: one login, then requests go out again.
+    sleepMs(AUDIO_KEY_TIMEOUT_MS);
+    Server::away = false;
+    buttons.join();
+    CHECK(within(2000, [] { return reconnected == 1; }));
+    CHECK(manager->isConnected());
+    CHECK_EQ(Server::logins.load(), 1);
+    CHECK(!manager->timeoutHandler());   // the new link gets its time before the first ping
+    useButtons(manager);
+    CHECK_EQ(Server::sent.load(), 5);
+    CHECK_EQ(refused.load(), 0);         // the key asked before the loss went with it
+    CHECK(within(2000, [] {              // this one gets no answer from a link that works
+        manager->updateQueue(1);
+        return refused == 1;
+    }));
+    // Nor did it bring any other: that link is silent, and made again.
+    CHECK(within(3000, [] { return reconnected == 2; }));
+
+    // The same for a song's page, which next asks for.
+    mercuryCallback page = [](std::unique_ptr<MercuryResponse>) {};
+    manager->execute(MercuryType::GET, "hm://metadata/3/track/00", page);
+    CHECK(within(3000, [] { return reconnected == 3; }));
+    manager->execute(MercuryType::GET, "hm://metadata/3/track/00", page);
+    Server::answers = true;
+    CHECK(within(2000, [] { return !Server::answers; }));
+    manager->updateQueue(100);
+    sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
+    CHECK_EQ(reconnected.load(), 3);
+
+    // A refused login is no link.
+    Server::refuses = true;
+    Server::cut = true;
+    CHECK(within(2000, [] { return !manager->isConnected(); }));
+    sleepMs(3 * RECONNECTION_RETRY_MS);
+    CHECK(!manager->isConnected());
+    CHECK_EQ(reconnected.load(), 3);
+    Server::refuses = false;
+    CHECK(within(2000, [] { return reconnected == 4; }));
+
+    manager->stop();
+    return check_report("link", 1);
+}

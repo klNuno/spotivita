@@ -25,12 +25,14 @@
 #include <memory>
 #include "MercuryManagerSupport.h"
 
+#define PING_TIMEOUT_MS 2 * 60 * 1000 + 5000
+#ifndef AUDIOCHUNK_TIMEOUT_MS   // tests/playback/run.sh has shorter ones
 #define AUDIOCHUNK_TIMEOUT_MS 5 * 1000
 #define RECONNECTION_RETRY_MS 5 * 1000
-#define PING_TIMEOUT_MS 2 * 60 * 1000 + 5000
 // Spotivita: a key request with no answer by then fails with kKeyTimeoutCode
-// and its track retries (the request may have gone out on a link that died).
+// and its track retries.
 #define AUDIO_KEY_TIMEOUT_MS 8 * 1000
+#endif
 
 typedef std::function<void(std::unique_ptr<MercuryResponse>)> mercuryCallback;
 typedef std::function<void(bool, std::vector<uint8_t>)> audioKeyCallback;
@@ -63,7 +65,10 @@ class MercuryManager : public bell::Task
 private:
   Header tempMercuryHeader;
   std::map<uint64_t, mercuryCallback> callbacks;
-  std::mutex reconnectionMutex;
+  // Guards session and connected. Not held while a new link is made: upstream
+  // did, and every command then waited for the Wi-Fi to come back.
+  std::mutex sessionMutex;
+  std::atomic<bool> connected{true};
   std::mutex runningMutex;
   std::mutex stopMutex;
   std::map<std::string, mercuryCallback> subscriptions;
@@ -86,7 +91,7 @@ private:
   spotivita::DeferredCalls deferredCalls;
   // Spotivita: callbacks, key callbacks and deferred calls are called on the
   // cspot thread (updateQueue) while the player thread deletes a finished
-  // track, which unregisters them. Taken before reconnectionMutex, held while a
+  // track, which unregisters them. Taken before sessionMutex, held while a
   // callback runs, so a track's destructor waits for its callback to return.
   std::recursive_mutex callbackMutex;
   void runDeferredCalls();
@@ -105,6 +110,10 @@ public:
   char countryCode[2];
 
   bool timeoutHandler();
+  // False from the loss of the link until the next login. Meanwhile execute()
+  // and requestAudioKey() send nothing, fetchAudioChunk() returns a failed
+  // chunk, and reconnectedCallback has to ask again for what still matters.
+  bool isConnected() const { return connected; }
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryCallback &subscription, mercuryParts &payload);
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryCallback &subscription);
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryParts &payload);

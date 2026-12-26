@@ -204,6 +204,15 @@ class TrackSlots {
         return old;
     }
 
+    // Forgets the load, and the events that the tracks so far still post.
+    Track *cancelLoad() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        Track *old = load_;
+        load_ = nullptr;
+        ++lastId_;
+        return old;
+    }
+
     Track *takeLoad() { return swapLoad(nullptr); }
     Track *takePreload() { return swapPreload(nullptr); }
 

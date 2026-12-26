@@ -313,7 +313,10 @@ void trackSlots() {
     uint32_t before = slots.latestId();
     slots.swapLoad(adopted);
     CHECK_EQ(adopted->loadId.load(), before + 1);
-    delete slots.takeLoad();
+    CHECK(slots.cancelLoad() == adopted);
+    CHECK(!slots.hasLoad());
+    CHECK(slots.latestId() != adopted->loadId);   // its events are stale too
+    delete adopted;
     delete a;
     delete b;
 }

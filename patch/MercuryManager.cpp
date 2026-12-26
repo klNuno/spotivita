@@ -2,6 +2,7 @@
 #include "PlayerSupport.h"
 #include <iostream>
 #include <chrono>
+#include <stdexcept>
 #include "Logger.h"
 #ifdef VITA
 #include <psp2/kernel/processmgr.h>
@@ -74,9 +75,10 @@ void MercuryManager::unregisterMercuryCallback(uint64_t seqId)
 uint32_t MercuryManager::requestAudioKey(std::vector<uint8_t> trackId, std::vector<uint8_t> fileId, audioKeyCallback& audioCallback, const void *owner)
 {
     std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
-    std::lock_guard<std::mutex> guard(reconnectionMutex);
+    std::lock_guard<std::mutex> guard(sessionMutex);
     auto buffer = fileId;
     uint32_t sequence = this->audioKeySequence;
+    if (!connected) return sequence;
     // Registered before the send: the answer is read on the cspot thread,
     // which is this one or waits for callbackMutex.
     this->keyRequests.add(sequence, audioCallback, owner, monotonicMs());
@@ -174,7 +176,13 @@ std::shared_ptr<AudioChunk> MercuryManager::fetchAudioChunk(std::vector<uint8_t>
 
 std::shared_ptr<AudioChunk> MercuryManager::fetchAudioChunk(std::vector<uint8_t> fileId, std::vector<uint8_t>& audioKey, uint32_t startPos, uint32_t endPos)
 {
-    std::lock_guard<std::mutex> guard(reconnectionMutex);
+    std::lock_guard<std::mutex> guard(sessionMutex);
+    if (!connected)
+    {
+        auto chunk = std::make_shared<AudioChunk>(this->audioChunkSequence, audioKey, startPos * 4, endPos * 4);
+        chunk->fail(true);
+        return chunk;
+    }
     auto sampleStartBytes = pack<uint32_t>(htonl(startPos));
     auto sampleEndBytes = pack<uint32_t>(htonl(endPos));
 
@@ -200,45 +208,58 @@ std::shared_ptr<AudioChunk> MercuryManager::fetchAudioChunk(std::vector<uint8_t>
     return chunk;
 }
 
+// Receive thread, the only one that replaces the session.
 void MercuryManager::reconnect()
 {
-    std::lock_guard<std::mutex> guard(this->reconnectionMutex);
-    this->lastRequestMs = kNoRequest;
-RECONNECT:
-    if (!isRunning) return;
-    CSPOT_LOG(debug, "Trying to reconnect...");
-    try
+    std::unique_ptr<Session> lost;
     {
-        if (this->session->shanConn->conn != nullptr)
-        {
-            this->session->shanConn->conn->timeoutHandler = nullptr;
-        }
-        this->audioChunkManager->failAllChunks();
-        if (this->session->authBlob != nullptr)
-        {
-            this->lastAuthBlob = this->session->authBlob;
-        }
-        this->session = std::make_unique<Session>();
-        this->session->connectWithRandomAp();
-        this->session->authenticate(this->lastAuthBlob);
-        this->lastPingMs = monotonicMs();
-        this->session->shanConn->conn->timeoutHandler = [this]() {
-            return this->timeoutHandler();
-        };
-        CSPOT_LOG(debug, "Reconnected successfuly :)");
+        std::lock_guard<std::mutex> guard(this->sessionMutex);
+        this->connected = false;
+        this->lastRequestMs = kNoRequest;
+        lost = std::move(this->session);
     }
-    catch (...)
+    // Every range asked before `connected` changed is registered by now.
+    this->audioChunkManager->failAllChunks();
     {
-        CSPOT_LOG(debug, "Reconnection failed, willl retry in %d secs", RECONNECTION_RETRY_MS / 1000);
+        // No answer comes for these keys either, which is not a refusal: the
+        // track is loaded again once the link is back.
+        std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
+        this->keyRequests.removeOwner(nullptr);
+    }
+    if (lost != nullptr && lost->authBlob != nullptr) this->lastAuthBlob = lost->authBlob;
+    lost.reset();   // closes the socket
+
+    while (isRunning)
+    {
+        CSPOT_LOG(debug, "Trying to reconnect...");
+        try
+        {
+            auto fresh = std::make_unique<Session>();
+            fresh->connectWithRandomAp();
+            // Upstream took a refusal for a login, lost the link at once and
+            // came back without a pause.
+            if (fresh->authenticate(this->lastAuthBlob).empty()) throw std::runtime_error("Login refused");
+            this->lastPingMs = monotonicMs();
+            fresh->shanConn->conn->timeoutHandler = [this]() {
+                return this->timeoutHandler();
+            };
+            std::lock_guard<std::mutex> guard(this->sessionMutex);
+            this->session = std::move(fresh);
+            this->connected = true;
+            CSPOT_LOG(debug, "Reconnected successfuly :)");
+            return;
+        }
+        catch (...)
+        {
+            CSPOT_LOG(debug, "Reconnection failed, willl retry in %d secs", RECONNECTION_RETRY_MS / 1000);
+        }
         usleep(RECONNECTION_RETRY_MS * 1000);
-        goto RECONNECT;
-        //reconnect();
     }
 }
 
 bool MercuryManager::dropLink(bool writeOnly)
 {
-    std::unique_lock<std::mutex> guard(this->reconnectionMutex, std::try_to_lock);
+    std::unique_lock<std::mutex> guard(this->sessionMutex, std::try_to_lock);
     if (!guard.owns_lock() || this->session == nullptr || this->session->shanConn == nullptr ||
         this->session->shanConn->conn == nullptr || this->session->shanConn->conn->apSock < 0)
     {
@@ -389,6 +410,7 @@ void MercuryManager::handlePacket(Packet &packet) {
     case MercuryType::SUB:
     case MercuryType::UNSUB:
     {
+        this->lastRequestMs = kNoRequest;
         auto response = std::make_unique<MercuryResponse>(packet.data);
         if (response->parts.size() > 0)
         {
@@ -435,7 +457,8 @@ uint64_t MercuryManager::execute(MercuryType method, std::string uri, mercuryCal
 {
     if (!isRunning) return -1;
     std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
-    std::lock_guard<std::mutex> guard(reconnectionMutex);
+    std::lock_guard<std::mutex> guard(sessionMutex);
+    if (!connected) return -1;
     // Construct mercury header
 
     CSPOT_LOG(debug, "executing MercuryType %s", MercuryTypeMap[method].c_str());
@@ -450,6 +473,9 @@ uint64_t MercuryManager::execute(MercuryType method, std::string uri, mercuryCal
     if (method == MercuryType::GET)
     {
         method = MercuryType::SEND;
+        // A song waits for this answer. Upstream dated the key and the audio
+        // only: next on a silent link loaded until the ping was late, 2 min.
+        this->lastRequestMs = monotonicMs();
     }
 
     auto headerBytes = pbEncode(Header_fields, &tempMercuryHeader);

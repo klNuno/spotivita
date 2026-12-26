@@ -32,7 +32,7 @@ void AudioChunkManager::handleChunkData(std::vector<uint8_t> &&data, bool failed
 void AudioChunkManager::failAllChunks() {
     std::scoped_lock lock(chunkMutex);
     for (auto const &chunk : this->chunks) {
-        if (!chunk->isLoaded && !chunk->isFailed) chunk->fail();
+        if (!chunk->isLoaded && !chunk->isFailed) chunk->fail(true);
     }
 }
 

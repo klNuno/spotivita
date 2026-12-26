@@ -34,6 +34,8 @@ public:
     // Set before the matching semaphore is given.
     std::atomic<bool> isLoaded{false};
     std::atomic<bool> isFailed{false};
+    // It failed with the link: nobody refused it.
+    std::atomic<bool> linkLost{false};
     // When it was asked, then its last packet (MercuryManager::monotonicMs).
     std::atomic<uint64_t> heardMs{0};
 
@@ -56,7 +58,7 @@ public:
     void finalize();
 
     // The request will not be answered, or was refused: releases both waits.
-    void fail();
+    void fail(bool withLink = false);
 };
 
 #endif

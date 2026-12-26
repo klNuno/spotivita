@@ -336,6 +336,11 @@ void Player::preload(std::shared_ptr<TrackReference> trackReference)
     delete this->slots.swapPreload(track);
 }
 
+void Player::dropLoad()
+{
+    delete this->slots.cancelLoad();
+}
+
 void Player::dropPreload()
 {
     delete this->slots.takePreload();

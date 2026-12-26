@@ -45,6 +45,25 @@ build_and_run chunk_stream_test -I"$src" -include cstdint -include cstring tests
     "$src"/AudioChunk.cpp "$src"/AudioChunkManager.cpp "$src"/ChunkedByteStream.cpp \
     "$src"/WrappedSemaphore.cpp "$src"/Utils.cpp
 
+# The same way, the real MercuryManager on a link the test cuts.
+link="$out/link"
+mkdir -p "$link/platform"
+cp "$src"/{AudioChunk,AudioChunkManager,Utils}.* "$src"/{Task,ByteStream,BellLogger,Crypto,Logger,Queue}.h \
+   "$src/WrappedSemaphore.cpp" patch/MercuryManager.* patch/MercuryManagerSupport.h patch/PlayerSupport.h \
+   cspot/cspot/include/Packet.h cspot/cspot/src/Packet.cpp "$link/"
+cp "$src/platform/WrappedSemaphore.h" "$link/platform/"
+cp -r tests/playback/link/* "$link/"
+timeouts=(-DAUDIOCHUNK_TIMEOUT_MS=1000 -DRECONNECTION_RETRY_MS=50 -DAUDIO_KEY_TIMEOUT_MS=300)
+build_and_run link_test "${timeouts[@]}" -I"$link" -include cstdint -include cstring tests/playback/link_test.cpp "$link"/*.cpp
+
+# And the real SpircController, between a player and a link that the test holds.
+spirc="$out/spirc"
+mkdir -p "$spirc"
+cp patch/SpircController.* patch/PlayerSupport.h cspot/cspot/{include,src}/{PlayerState,TrackReference,Utils}.* \
+   cspot/cspot/include/{ConstantParameters,CspotAssert}.h "$spirc/"
+cp -r tests/playback/spirc/* "$spirc/"
+build_and_run spirc_test -I"$spirc" -include cstdint -include cstring tests/playback/spirc_test.cpp "$spirc"/*.cpp
+
 failed=0
 for job in "${jobs[@]}"; do
     read -r pid name <<< "$job"

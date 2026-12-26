@@ -49,7 +49,6 @@ private:
     std::atomic<bool> loading{false};
     std::atomic<bool> pausedWhileLoading{false};
     uint32_t loadPositionMs = 0;   // arguments of the running load, for reloadAfterReconnect
-    bool loadPaused = false;
     std::unique_ptr<Player> player;
     std::unique_ptr<PlayerState> state;
     std::shared_ptr<AudioSink> audioSink;
@@ -62,6 +61,9 @@ private:
     void handleFrame(std::vector<uint8_t> &data);
     void loadTrack(uint32_t position_ms = 0, bool isPaused = 0);
     void skipTo();
+    bool leaveSong();
+    void replaceQueue();
+    bool takeRemoteQueue();
 
     // Failed tracks in a row (key refused, unavailable, undecodable). Back to
     // 0 when a track plays to its end or the user picks a track.

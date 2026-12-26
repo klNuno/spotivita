@@ -75,6 +75,8 @@ public:
     void handleLoad(std::shared_ptr<TrackReference> track, std::function<void()> &trackLoadedCallback, uint32_t position_ms, bool isPaused);
     // Loads `track` ahead, silently: its failures show only if it gets loaded.
     void preload(std::shared_ptr<TrackReference> track);
+    // Forgets the track that loads and the end of the one that played.
+    void dropLoad();
     // The queue changed: forget the preload and ask nearEndCallback again.
     void dropPreload();
     // No track decodes (between a natural end and the next load, or stopped).
