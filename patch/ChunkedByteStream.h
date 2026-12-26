@@ -54,6 +54,8 @@ private:
     void advanceOpen();
     // Waits until `chunk` loaded or failed. False on a timeout or an abort.
     bool waitForChunk(const std::shared_ptr<AudioChunk> &chunk);
+    // Bytes that arrived for the ranges still kept.
+    uint32_t received() const;
     // The chunk that holds `position`, or nullptr. Failed chunks hold nothing.
     std::shared_ptr<AudioChunk> getChunkForPosition(size_t position);
     // Asks for the AUDIO_CHUNK_SIZE range number `index`.

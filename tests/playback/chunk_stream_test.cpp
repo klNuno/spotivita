@@ -2,16 +2,29 @@
 // the timed semaphore and the byte stream the Vorbis decoder reads.
 // The access point is a stub (stubs/MercuryManager.h).
 #include <algorithm>
+#include <atomic>
 #include <chrono>  // NOLINT
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <thread>  // NOLINT
 #include <vector>
 
 #include "../check.h"
 #include "ChunkedByteStream.h"
+
+// Memory for a whole range runs out on demand.
+static std::atomic<bool> outOfMemory{false};
+void *operator new(size_t bytes) {
+    void *p = outOfMemory && bytes >= 0x10000 ? nullptr : malloc(bytes);
+    if (p == nullptr) throw std::bad_alloc();
+    return p;
+}
+void operator delete(void *p) noexcept { free(p); }
+void operator delete(void *p, size_t) noexcept { free(p); }
 
 namespace {
 
@@ -260,6 +273,52 @@ void lostAnswersAreAskedAgain() {
     CHECK(!stream->lost());
 }
 
+void slowLinksKeepPlaying() {
+    // 160 ms a range, past the timeout of 100 ms: the sound stops and resumes,
+    // but nothing is thrown away and asked again.
+    auto plain = song(4 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->packetMs = 5;
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    stream->setEnableLoadAhead(true);
+    CHECK(matches(readAll(stream.get()), plain, 167));
+    CHECK(!stream->lost());
+    CHECK_EQ(ap->requests().size(), 3u + 3u);
+
+    // The range of a seek waits for the two asked before it.
+    auto longer = song(9 * kChunk);
+    ap = std::make_shared<MercuryManager>(longer);
+    ap->oneAtATime = true;
+    stream = openStream(ap);
+    CHECK(stream->waitReady());
+    uint8_t buf[1024];
+    CHECK(stream->read(buf, sizeof(buf)) > 0);
+    ap->packetMs = 5;
+    for (size_t chunk : {2, 4, 6}) stream->seek(chunk * kChunk);
+    CHECK_EQ(stream->read(buf, sizeof(buf)), sizeof(buf));
+    CHECK(memcmp(buf, longer.data() + 6 * kChunk, sizeof(buf)) == 0);
+    CHECK_EQ(ap->requests().size(), 3u + 3u);
+}
+
+void rangesWithAHoleAreAskedAgain() {
+    auto plain = song(4 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    uint8_t buf[1024];
+    CHECK(stream->read(buf, sizeof(buf)) > 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   // the opening is over
+    ap->packetMs = 1;
+    outOfMemory = true;
+    const size_t inside = 2 * kChunk + 100000;   // past the hole
+    stream->seek(inside);
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    outOfMemory = false;
+    CHECK(matches(readAll(stream.get()), plain, inside));
+    CHECK(!stream->lost());
+}
+
 void failuresAreAskedAgainThenGiveUp() {
     auto plain = song(4 * kChunk);
     auto ap = std::make_shared<MercuryManager>(plain);
@@ -319,7 +378,9 @@ int main() {
     seeksStayInsideTheFile();
     loadsAheadInBursts();
     lostAnswersAreAskedAgain();
+    slowLinksKeepPlaying();
+    rangesWithAHoleAreAskedAgain();
     failuresAreAskedAgainThenGiveUp();
     abortEndsEveryWait();
-    return check_report("chunk stream", 11);
+    return check_report("chunk stream", 13);
 }

@@ -4,7 +4,9 @@
 // Requests per range before giving up on it.
 #define CHUNK_RETRIES 4
 // A request can stay unanswered. MercuryManager notices a dead link within 8 s
-// and fails its chunks, so this only covers an answer lost on a live link.
+// and fails its chunks, so this only covers an answer lost on a live link: it
+// counts from the last byte of any range, since a slow link may send the ones
+// asked before first.
 #define CHUNK_TIMEOUT_MS 10000
 // Longest an abort waits; a chunk that arrives wakes the reader at once.
 #define CHUNK_WAIT_SLICE_MS 50
@@ -123,10 +125,23 @@ bool ChunkedByteStream::waitReady() {
 
 // ---- Chunks ----------------------------------------------------------------
 
+uint32_t ChunkedByteStream::received() const {
+    uint32_t bytes = 0;
+    for (const auto &chunk : chunks) bytes += chunk->received;
+    return bytes;
+}
+
 bool ChunkedByteStream::waitForChunk(const std::shared_ptr<AudioChunk> &chunk) {
-    const uint64_t since = MercuryManager::monotonicMs();
+    uint64_t since = MercuryManager::monotonicMs();
+    uint32_t before = received();
     while (!chunk->isLoaded && !chunk->isFailed) {
-        if (aborted || MercuryManager::monotonicMs() - since > CHUNK_TIMEOUT_MS) return false;
+        const uint64_t now = MercuryManager::monotonicMs();
+        const uint32_t bytes = received();
+        if (bytes != before) {
+            before = bytes;
+            since = now;
+        }
+        if (aborted || now - since > CHUNK_TIMEOUT_MS) return false;
         chunk->isLoadedSemaphore->twait(CHUNK_WAIT_SLICE_MS);
     }
     return true;

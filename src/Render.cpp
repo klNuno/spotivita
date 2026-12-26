@@ -209,6 +209,7 @@ bool createPrograms() {
 // the same texture become one draw call.
 bool drawLists(SceGxmContext *ctx, const ImDrawData *data, int first, int last, size_t vertices, size_t indices) {
     if (vertices == 0 || indices == 0) return true;
+    if (vertices > 0xFFFF) return false;   // one list past what its 16-bit indices reach
     DrawClip::Output out;
     out.vertexCount = vertices;
     out.vertexRoom = std::min<size_t>(vertices + CUT_VERTICES, 0xFFFF);

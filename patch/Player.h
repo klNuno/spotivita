@@ -34,6 +34,9 @@ private:
     WrappedMutex currentTrackMutex;
     spotivita::TrackSlots<SpotifyTrack> slots;
     std::atomic<bool> paused{false};
+    // A preload that plays before spirc handled trackAdvanced: its position
+    // would show under the title of the last track.
+    std::atomic<uint32_t> unannouncedId{0};
     // Given when a track may start or the player stops: the task sleeps on it.
     WrappedSemaphore wake;
     void runTask();

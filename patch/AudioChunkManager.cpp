@@ -1,5 +1,6 @@
 #include "AudioChunkManager.h"
 #include <algorithm>
+#include <new>
 #include "Logger.h"
 
 AudioChunkManager::AudioChunkManager()
@@ -68,7 +69,13 @@ void AudioChunkManager::processPacket(const std::vector<uint8_t> &data, bool fai
         chunk.headerFileSize = ntohl(extract<uint32_t>(data, 5)) * 4;
         chunk.isHeaderFileSizeLoadedSemaphore->give();
     } else {
-        chunk.appendData(data.data() + 2, data.size() - 2);
+        try {
+            chunk.appendData(data.data() + 2, data.size() - 2);
+        } catch (const std::bad_alloc &) {
+            // A range with a hole would decrypt to noise: ask for it again.
+            CSPOT_LOG(error, "No memory for an audio range");
+            chunk.fail();
+        }
     }
 }
 

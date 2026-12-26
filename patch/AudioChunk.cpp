@@ -33,6 +33,7 @@ void AudioChunk::appendData(const uint8_t *data, size_t bytes)
         this->decryptedData.reserve(this->endPosition - this->startPosition);
     }
     this->decryptedData.insert(this->decryptedData.end(), data, data + bytes);
+    this->received += bytes;
 }
 
 void AudioChunk::readData(uint8_t *target, size_t offset, size_t nbytes)

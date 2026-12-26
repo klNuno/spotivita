@@ -153,7 +153,7 @@ void Player::onPcm(SpotifyTrack *track, uint8_t *data, size_t len)
         });
     }
     feedPCM(data, len);
-    if (this->positionDecoded != nullptr)
+    if (this->positionDecoded != nullptr && track->loadId != this->unannouncedId)
     {
         this->positionDecoded(spotivita::decodedPositionMs(track->positionBaseMs, track->pcmBytes));
     }
@@ -212,6 +212,8 @@ SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcm
     }
 
     StreamEnd end = track->audioStream->startPlaybackLoop(pcmOut, pcmOutLen);
+    // Cancelled: the block it was pushing may have landed after spirc's flush.
+    if (end == StreamEnd::None && this->isRunning && this->flushOutput != nullptr) this->flushOutput();
 
     // Cleared before any event goes out: spirc reads isIdle() when it handles
     // them, and the end of file leaves the tail of this track in the sink.
@@ -230,8 +232,12 @@ SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcm
             TrackInfo info = next->info;
             bool hasInfo = next->hasInfo;
             CSPOT_LOG(info, "Gapless: next track follows without a reload");
-            post(next->loadId, [this, gid, info, hasInfo]() {
+            const uint32_t nextId = next->loadId;
+            this->unannouncedId = nextId;
+            post(nextId, [this, nextId, gid, info, hasInfo]() {
                 if (this->trackAdvanced != nullptr) this->trackAdvanced(gid, info, hasInfo);
+                uint32_t announced = nextId;
+                this->unannouncedId.compare_exchange_strong(announced, 0);
             });
         }
         else

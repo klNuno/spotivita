@@ -2,6 +2,7 @@
 #include <psp2/kernel/sysmem.h>
 #include <stdio.h>
 #include <curl/curl.h>
+#include <mbedtls/ssl.h>
 #include <jpeglib.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/net/netctl.h>
@@ -14,6 +15,7 @@
 #include <csetjmp>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <cstring>
 #include <string>
 #include <tuple>
@@ -63,12 +65,56 @@ bool cache_cover_art(const std::string &url, const uint8_t *buffer, uint32_t len
     return false;
 }
 
+namespace {
+std::mutex networkLock;       // the roots and the idle handles
+std::vector<CURL *> idle;
+
+// The root certificates, decoded once. curl decodes all of them again for each
+// connection, and keeps that copy for as long as the connection stays open.
+// Several threads may read them: mbed TLS locks each key on its own.
+mbedtls_x509_crt *trustedRoots() {
+    static mbedtls_x509_crt roots;
+    static bool ready = false;
+    std::lock_guard<std::mutex> guard(networkLock);
+    if (!ready) {
+        mbedtls_x509_crt_init(&roots);
+        ready = mbedtls_x509_crt_parse_file(&roots, TLS_CA_BUNDLE) >= 0;
+        if (!ready) mbedtls_x509_crt_free(&roots);
+    }
+    return ready ? &roots : nullptr;
+}
+
+CURLcode useTrustedRoots(CURL *, void *config, void *) {
+    auto *roots = trustedRoots();
+    if (!roots) return CURLE_SSL_CACERT_BADFILE;
+    mbedtls_ssl_conf_ca_chain(static_cast<mbedtls_ssl_config *>(config), roots, nullptr);
+    return CURLE_OK;
+}
+
+// Handles for download(). One keeps its connections and TLS sessions, so the
+// next request to the same host skips the handshake.
+CURL *takeHandle() {
+    std::lock_guard<std::mutex> guard(networkLock);
+    if (idle.empty()) return curl_easy_init();
+    CURL *handle = idle.back();
+    idle.pop_back();
+    return handle;
+}
+
+void giveBack(CURL *handle) {
+    if (!handle) return;
+    std::lock_guard<std::mutex> guard(networkLock);
+    idle.push_back(handle);
+}
+}  // namespace
+
 void curl_apply_tls(void *handle) {
     CURL *h = static_cast<CURL *>(handle);
     curl_easy_setopt(h, CURLOPT_USERAGENT, USER_AGENT);
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(h, CURLOPT_CAINFO, TLS_CA_BUNDLE);
+    curl_easy_setopt(h, CURLOPT_CAINFO, nullptr);
+    curl_easy_setopt(h, CURLOPT_SSL_CTX_FUNCTION, useTrustedRoots);
     curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
 }
 
@@ -142,7 +188,7 @@ int request(CURL *handle, const char *url, uint8_t **bytes, long *status, const 
 
 int download(const char *url, uint8_t **bytes, const char *method, std::string postData,
              Headers headers, long *status) {
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> connection(curl_easy_init(), curl_easy_cleanup);
+    std::unique_ptr<CURL, decltype(&giveBack)> connection(takeHandle(), giveBack);
     auto *body = postData.empty() && strcmp(method, "GET") == 0 ? nullptr : &postData;
     return request(connection.get(), url, bytes, status, headers, method, body, false);
 }

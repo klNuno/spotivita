@@ -34,6 +34,8 @@ public:
     // Set before the matching semaphore is given.
     std::atomic<bool> isLoaded{false};
     std::atomic<bool> isFailed{false};
+    // Bytes that arrived so far: the reader tells a slow link from a lost answer.
+    std::atomic<uint32_t> received{0};
 
     // Given once the chunk is complete, or failed.
     std::unique_ptr<WrappedSemaphore> isLoadedSemaphore;

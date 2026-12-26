@@ -513,8 +513,10 @@ void SpircController::seek(uint32_t positionMs) {
     cancelTransition();
     sendEvent(CSpotEventType::SEEK, (int) positionMs);
     state->updatePositionMs(positionMs);
-    player->seekMs(positionMs);
+    // In this order: the decoder flushes again right before it moves, and what
+    // it pushes after that is the new position.
     flushAudio();
+    player->seekMs(positionMs);
     notify();
 }
 

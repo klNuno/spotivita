@@ -67,7 +67,9 @@ class MercuryManager {
     }
 
     std::function<Answer(const Request &)> answer;
-    std::atomic<int> delayMs{0};
+    std::atomic<int> delayMs{0};         // before an answer starts
+    std::atomic<int> packetMs{0};        // between two packets: a slow link
+    std::atomic<bool> oneAtATime{false};   // an answer waits for the one before
 
  private:
     void serve(Request request, uint16_t seq, std::vector<uint8_t> key, Answer how) {
@@ -82,6 +84,8 @@ class MercuryManager {
             chunkManager_.handleChunkData(packet(2), true);
             return;
         }
+        std::unique_lock<std::mutex> link(link_, std::defer_lock);
+        if (oneAtATime) link.lock();
         auto header = packet(22);
         const uint32_t words = htonl(static_cast<uint32_t>(plain_.size() / 4));
         memcpy(header.data() + 5, &words, 4);
@@ -89,6 +93,7 @@ class MercuryManager {
         const size_t end = std::min(request.end, plain_.size());
         for (size_t at = request.start; at < end;) {
             const size_t n = std::min<size_t>(end - at, 4096);
+            if (packetMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(packetMs.load()));
             auto data = packet(n);
             for (size_t i = 0; i < n; i++) {
                 const size_t p = at + i;
@@ -104,6 +109,7 @@ class MercuryManager {
     std::vector<uint8_t> plain_;
     AudioChunkManager chunkManager_;
     std::mutex mutex_;
+    std::mutex link_;
     std::vector<Request> requests_;
     std::vector<std::thread> servers_;
     uint16_t sequence_ = 0;
