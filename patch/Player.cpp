@@ -105,6 +105,9 @@ void Player::seekMs(size_t positionMs)
     {
         if (currentTrack->audioStream != nullptr)
         {
+            // Asked for the song before, whose end still plays: spirc has not
+            // heard of this one yet, so it starts at its beginning.
+            if (currentTrack->loadId == this->unannouncedId) positionMs = 0;
             this->currentTrack->audioStream->seekMs(positionMs);
         }
     }

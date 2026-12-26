@@ -61,6 +61,8 @@ class MercuryManager {
         return chunk;
     }
 
+    uint32_t audioPackets() const { return chunkManager_.packets; }
+
     std::vector<Request> requests() {
         std::lock_guard<std::mutex> guard(mutex_);
         return requests_;

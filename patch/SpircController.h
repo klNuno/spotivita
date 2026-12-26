@@ -66,8 +66,11 @@ private:
     // Failed tracks in a row (key refused, unavailable, undecodable). Back to
     // 0 when a track plays to its end or the user picks a track.
     int consecutiveFailures = 0;
-    // Stopped on a failure: play loads the same track again.
-    bool stoppedOnFailure = false;
+    // Stopped on a failure or at the end of the queue: play loads the current
+    // track again.
+    bool reloadOnPlay = false;
+    // The last track ended and nothing follows it.
+    bool queueOver = false;
     bool issueShown = false;
     struct PendingStart {
         TrackInfo info;
@@ -81,6 +84,7 @@ private:
     void pauseTransition(bool paused);
     void cancelTransition();
     bool advanceQueue();
+    void endQueue();
     void preloadUpcoming();
     void onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo);
     void onTrackFailed(const spotivita::TrackFailure &failure);

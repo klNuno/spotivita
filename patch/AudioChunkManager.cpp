@@ -23,6 +23,7 @@ AudioChunkManager::registerNewChunk(uint16_t seqId,
 }
 
 void AudioChunkManager::handleChunkData(std::vector<uint8_t> &&data, bool failed) {
+    packets++;
     audioChunkDataQueue.push(std::make_pair(std::move(data), failed));
 }
 

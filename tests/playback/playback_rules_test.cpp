@@ -45,6 +45,17 @@ void keyRetries() {
     CHECK_EQ(spotivita::keyRetryDelayMs(6), 0u);
 }
 
+void seekAfterTheDecoder() {
+    tests++;
+    using spotivita::seekReloads;
+    CHECK(!seekReloads(false, true, false, false, 5));   // it plays: the decoder moves
+    CHECK(seekReloads(false, true, false, true, 5));     // decoded, its end still plays
+    CHECK(!seekReloads(false, true, true, true, 5));     // the next one loads
+    CHECK(!seekReloads(false, false, false, true, 5));   // stopped on a failure, or not started
+    CHECK(seekReloads(true, false, false, true, 5));     // the last song of the queue ended
+    CHECK(!seekReloads(true, false, false, true, 0));
+}
+
 void nearEnd() {
     tests++;
     const uint32_t second = spotivita::kPcmBytesPerSecond;
@@ -350,6 +361,7 @@ void trackSlotsThreads() {
 
 int main() {
     keyRetries();
+    seekAfterTheDecoder();
     nearEnd();
     upcoming();
     failurePolicy();

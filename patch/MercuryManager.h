@@ -122,6 +122,8 @@ public:
   uint32_t requestAudioKey(std::vector<uint8_t> trackId, std::vector<uint8_t> fileId, audioKeyCallback &audioCallback, const void *owner = nullptr);
   std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t> fileId, std::vector<uint8_t> &audioKey, uint16_t index);
   std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t> fileId, std::vector<uint8_t> &audioKey, uint32_t startPos, uint32_t endPos);
+  // Audio packets that arrived so far, for any range of any song.
+  uint32_t audioPackets() const { return audioChunkManager->packets; }
   void unregisterAudioCallback(uint16_t seqId);
   void unregisterMercuryCallback(uint64_t seqId);
   // Drops the pending key requests of owner (all of them when null).

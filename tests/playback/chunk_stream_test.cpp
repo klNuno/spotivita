@@ -299,6 +299,17 @@ void slowLinksKeepPlaying() {
     CHECK_EQ(stream->read(buf, sizeof(buf)), sizeof(buf));
     CHECK(memcmp(buf, longer.data() + 6 * kChunk, sizeof(buf)) == 0);
     CHECK_EQ(ap->requests().size(), 3u + 3u);
+
+    // After a skip, the ranges of the last song are still ahead on the link.
+    ap = std::make_shared<MercuryManager>(longer);
+    ap->oneAtATime = true;
+    ap->packetMs = 5;
+    auto k = key();
+    for (uint16_t index : {3, 4, 5}) ap->fetchAudioChunk({}, k, index);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    stream = openStream(ap);
+    CHECK(stream->waitReady());
+    CHECK_EQ(ap->requests().size(), 3u + 3u);   // one header, the end, the rest of chunk 0
 }
 
 void rangesWithAHoleAreAskedAgain() {

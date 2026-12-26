@@ -30,13 +30,16 @@ private:
 
     // The first range, until its answer brought the file size (readMutex)
     std::shared_ptr<AudioChunk> header;
-    uint64_t headerAskedMs = 0;
     int headerAttempts = 0;
 
     // Current position of the read pointer
     size_t pos = 0;
 
     size_t fileSize = 0;
+
+    // Last audio packet seen, for stalled() (readMutex)
+    uint64_t quietSinceMs = 0;
+    uint32_t packetsSeen = 0;
 
     std::mutex readMutex;
 
@@ -50,12 +53,13 @@ private:
 
     std::shared_ptr<MercuryManager> mercuryManager;
 
+    // Starts to wait for an answer, then tells when it will not come.
+    void startWaiting();
+    bool stalled();
     void askHeader();
     void advanceOpen();
     // Waits until `chunk` loaded or failed. False on a timeout or an abort.
     bool waitForChunk(const std::shared_ptr<AudioChunk> &chunk);
-    // Bytes that arrived for the ranges still kept.
-    uint32_t received() const;
     // The chunk that holds `position`, or nullptr. Failed chunks hold nothing.
     std::shared_ptr<AudioChunk> getChunkForPosition(size_t position);
     // Asks for the AUDIO_CHUNK_SIZE range number `index`.

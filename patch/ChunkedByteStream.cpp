@@ -5,8 +5,8 @@
 #define CHUNK_RETRIES 4
 // A request can stay unanswered. MercuryManager notices a dead link within 8 s
 // and fails its chunks, so this only covers an answer lost on a live link: it
-// counts from the last byte of any range, since a slow link may send the ones
-// asked before first.
+// counts from the last audio packet for any range, even of the song before. A
+// slow link has those to send first.
 #define CHUNK_TIMEOUT_MS 10000
 // Longest an abort waits; a chunk that arrives wakes the reader at once.
 #define CHUNK_WAIT_SLICE_MS 50
@@ -41,11 +41,21 @@ void ChunkedByteStream::abort() {
     this->aborted = true;
 }
 
+void ChunkedByteStream::startWaiting() {
+    quietSinceMs = MercuryManager::monotonicMs();
+    packetsSeen = mercuryManager->audioPackets();
+}
+
+bool ChunkedByteStream::stalled() {
+    if (packetsSeen != mercuryManager->audioPackets()) startWaiting();
+    return MercuryManager::monotonicMs() - quietSinceMs > CHUNK_TIMEOUT_MS;
+}
+
 // ---- Opening ---------------------------------------------------------------
 
 void ChunkedByteStream::askHeader() {
     header = mercuryManager->fetchAudioChunk(fileId, audioKey, 0, HEADER_BYTES / 4);
-    headerAskedMs = MercuryManager::monotonicMs();
+    startWaiting();
     headerAttempts++;
 }
 
@@ -84,7 +94,7 @@ void ChunkedByteStream::advanceOpen() {
         state = State::Ready;
         return;
     }
-    if (header->isFailed || MercuryManager::monotonicMs() - headerAskedMs > CHUNK_TIMEOUT_MS) {
+    if (header->isFailed || stalled()) {
         // A reconnect fails the header chunk too: ask again on the new link.
         if (headerAttempts >= CHUNK_RETRIES) {
             BELL_LOG(error, "cspot", "Header chunk kept failing, no file size");
@@ -125,23 +135,10 @@ bool ChunkedByteStream::waitReady() {
 
 // ---- Chunks ----------------------------------------------------------------
 
-uint32_t ChunkedByteStream::received() const {
-    uint32_t bytes = 0;
-    for (const auto &chunk : chunks) bytes += chunk->received;
-    return bytes;
-}
-
 bool ChunkedByteStream::waitForChunk(const std::shared_ptr<AudioChunk> &chunk) {
-    uint64_t since = MercuryManager::monotonicMs();
-    uint32_t before = received();
+    startWaiting();
     while (!chunk->isLoaded && !chunk->isFailed) {
-        const uint64_t now = MercuryManager::monotonicMs();
-        const uint32_t bytes = received();
-        if (bytes != before) {
-            before = bytes;
-            since = now;
-        }
-        if (aborted || now - since > CHUNK_TIMEOUT_MS) return false;
+        if (aborted || stalled()) return false;
         chunk->isLoadedSemaphore->twait(CHUNK_WAIT_SLICE_MS);
     }
     return true;

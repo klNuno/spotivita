@@ -86,6 +86,12 @@ inline int upcomingIndex(uint32_t index, uint32_t count, bool repeatOne, bool re
     return -1;
 }
 
+// A seek has nothing to move once the decoder is done with the song, up to
+// 1.5 s before its end is heard, or once the queue is over: load it again.
+inline bool seekReloads(bool queueOver, bool playing, bool loading, bool playerIdle, uint32_t queueCount) {
+    return queueCount > 0 && (queueOver || (playing && !loading && playerIdle));
+}
+
 // ---- Failure policy --------------------------------------------------------
 
 // Unplayable tracks in a row before playback stops instead of skipping again.

@@ -16,7 +16,7 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
     // The player posts these to the cspot thread, like frames and app commands.
     player->endOfFileCallback = [this]() {
         consecutiveFailures = 0;   // that track played to its end
-        advanceQueue();
+        if (!advanceQueue()) endQueue();
     };
     player->nearEndCallback = [this]() { preloadUpcoming(); };
     player->trackAdvanced = [this](const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo) {
@@ -53,11 +53,22 @@ bool SpircController::advanceQueue() {
     return true;
 }
 
+// The last track ended. PlayerState is back on the first one, paused: play
+// starts the queue again. The screen follows once the sink drained.
+void SpircController::endQueue() {
+    reloadOnPlay = queueOver = true;
+    loadPositionMs = 0;
+    manager->runLater(outputLatencyMs ? outputLatencyMs() : 0, [this]() {
+        if (queueOver) sendEvent(CSpotEventType::PLAY_PAUSE, true);
+    }, this);
+    notify();
+}
+
 // The playing track nears its end: load the one that follows it, so it starts
 // without a break. Nothing when the app sends the next part of its list (its
 // first track loads the usual way) or while a load or a failure stop is on.
 void SpircController::preloadUpcoming() {
-    if (loading || stoppedOnFailure) return;
+    if (loading || reloadOnPlay) return;
     State &s = state->innerFrame.state;
     int next = spotivita::upcomingIndex(s.playing_track_index, s.track_count, s.repeat, repeatQueue,
                                         spotivita::continueInApp(window, repeatQueue));
@@ -140,7 +151,7 @@ void SpircController::clearIssue() {
 // Playback stops paused on the current track; play loads it again.
 void SpircController::stopOnFailure(const spotivita::PlaybackIssue &issue) {
     loading = false;
-    stoppedOnFailure = true;
+    reloadOnPlay = true;
     player->pause();
     state->setPlaybackState(PlaybackState::Paused);
     sendEvent(CSpotEventType::PLAY_PAUSE, true);
@@ -201,9 +212,8 @@ void SpircController::subscribe() {
 }
 
 void SpircController::setPause(bool isPaused, bool notifyPlayer) {
-    if (!isPaused && stoppedOnFailure) {
-        // Play after a failure stop: try the same track again.
-        CSPOT_LOG(info, "Play after a failure, loading the track again");
+    if (!isPaused && reloadOnPlay) {
+        CSPOT_LOG(info, "Play after a stop, loading the track again");
         consecutiveFailures = 0;
         if (!state->isActive()) state->setActive(true);
         loadTrack(loadPositionMs, false);
@@ -507,6 +517,16 @@ void SpircController::playTracks(const std::vector<std::string> &uris,
 }
 
 void SpircController::seek(uint32_t positionMs) {
+    auto &queue = state->innerFrame.state;
+    if (spotivita::seekReloads(queueOver, queue.status == PlayStatus_kPlayStatusPlay, loading, player->isIdle(),
+                               queue.track_count)) {
+        // The screen still shows the last track once the queue is over.
+        if (queueOver) queue.playing_track_index = queue.track_count - 1;
+        flushAudio();
+        loadTrack(positionMs, false);
+        notify();
+        return;
+    }
     // A seek discards the tail of the old track immediately. Publish the
     // new title first, since TRACK_INFO also resets the GUI clock.
     if (pendingStart && pendingStart->hasInfo) sendEvent(CSpotEventType::TRACK_INFO, pendingStart->info);
@@ -548,7 +568,7 @@ void SpircController::reloadAfterReconnect() {
 void SpircController::loadTrack(uint32_t position_ms, bool isPaused) {
     sendEvent(CSpotEventType::LOAD, (int) position_ms);
     cancelTransition();
-    stoppedOnFailure = false;
+    reloadOnPlay = queueOver = false;
     state->setPlaybackState(PlaybackState::Loading);
     pausedWhileLoading = false;
     loading = true;

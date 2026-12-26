@@ -24,6 +24,8 @@ public:
     AudioChunkManager();
     std::atomic<bool> isRunning = true;
     std::mutex chunkMutex;
+    // Packets that arrived so far, for any range: the link moves.
+    std::atomic<uint32_t> packets{0};
     // Registers a request, before it is sent: the answer is matched by seqId.
     // Positions are in 4-byte words.
     std::shared_ptr<AudioChunk> registerNewChunk(uint16_t seqId, std::vector<uint8_t> &audioKey, uint32_t startPos, uint32_t endPos);

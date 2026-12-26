@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -66,8 +67,7 @@ bool cache_cover_art(const std::string &url, const uint8_t *buffer, uint32_t len
 }
 
 namespace {
-std::mutex networkLock;       // the roots and the idle handles
-std::vector<CURL *> idle;
+std::mutex networkLock;   // the roots and the idle sessions
 
 // The root certificates, decoded once. curl decodes all of them again for each
 // connection, and keeps that copy for as long as the connection stays open.
@@ -91,21 +91,31 @@ CURLcode useTrustedRoots(CURL *, void *config, void *) {
     return CURLE_OK;
 }
 
-// Handles for download(). One keeps its connections and TLS sessions, so the
-// next request to the same host skips the handshake.
-CURL *takeHandle() {
-    std::lock_guard<std::mutex> guard(networkLock);
-    if (idle.empty()) return curl_easy_init();
-    CURL *handle = idle.back();
-    idle.pop_back();
-    return handle;
-}
+// A curl handle and when it last answered. It keeps its connections and TLS
+// sessions, so the next request to the same host skips the handshake.
+struct Session {
+    CURL *handle = nullptr;
+    time_t answeredAt = 0;   // wall clock: it runs while the console sleeps
 
-void giveBack(CURL *handle) {
-    if (!handle) return;
-    std::lock_guard<std::mutex> guard(networkLock);
-    idle.push_back(handle);
-}
+    // After a sleep or a change of Wi-Fi a connection can be dead without curl
+    // seeing it, and the request would wait for its whole timeout.
+    void prepare(time_t maxIdleS) {
+        const time_t idle = time(nullptr) - answeredAt;
+        if (idle < 0 || idle > maxIdleS) close();
+        if (!handle) handle = curl_easy_init();
+    }
+
+    void close() {
+        curl_easy_cleanup(handle);
+        handle = nullptr;
+    }
+};
+constexpr time_t MAX_IDLE_S = 60;
+// A command to another device is never sent twice: it only trusts a connection
+// that just answered.
+constexpr time_t MAX_COMMAND_IDLE_S = 10;
+
+std::vector<Session> idleSessions;   // for download(), from any thread
 }  // namespace
 
 void curl_apply_tls(void *handle) {
@@ -141,10 +151,12 @@ struct Response {
 
 // Reset the options, keeping connections alive for a worker's next request.
 // Never log a URL, header or response body. All three can contain credentials.
-int request(CURL *handle, const char *url, uint8_t **bytes, long *status, const Headers &headers,
+int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes, long *status, const Headers &headers,
             const char *method, const std::string *body, bool requireOK) {
     *bytes = nullptr;
     if (status) *status = 0;
+    session->prepare(maxIdleS);
+    CURL *handle = session->handle;
     if (!handle) return 0;
     Response response;
     curl_easy_reset(handle);
@@ -175,8 +187,10 @@ int request(CURL *handle, const char *url, uint8_t **bytes, long *status, const 
     curl_slist_free_all(fields);
     if (result != CURLE_OK) {
         CSPOT_LOG(error, "Transfer failed: %s", curl_easy_strerror(result));
+        session->close();
         return 0;
     }
+    session->answeredAt = time(nullptr);
     long code = 0;
     curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &code);
     if (status) *status = code;
@@ -188,26 +202,37 @@ int request(CURL *handle, const char *url, uint8_t **bytes, long *status, const 
 
 int download(const char *url, uint8_t **bytes, const char *method, std::string postData,
              Headers headers, long *status) {
-    std::unique_ptr<CURL, decltype(&giveBack)> connection(takeHandle(), giveBack);
+    Session session;
+    {
+        std::lock_guard<std::mutex> guard(networkLock);
+        if (!idleSessions.empty()) {
+            session = idleSessions.back();
+            idleSessions.pop_back();
+        }
+    }
+    const time_t maxIdle = strcmp(method, "GET") == 0 ? MAX_IDLE_S : MAX_COMMAND_IDLE_S;
     auto *body = postData.empty() && strcmp(method, "GET") == 0 ? nullptr : &postData;
-    return request(connection.get(), url, bytes, status, headers, method, body, false);
+    int size = request(&session, maxIdle, url, bytes, status, headers, method, body, false);
+    if (session.handle) {
+        std::lock_guard<std::mutex> guard(networkLock);
+        idleSessions.push_back(session);
+    }
+    return size;
 }
 
 int spclient_get(const char *url, const std::string &bearer, uint8_t **bytes, long *status,
                  const char *accept, const std::string *body, const char *contentType) {
-    static CURL *session = nullptr;  // owned by the network worker
-    if (!session) session = curl_easy_init();
+    static Session session;  // owned by the network worker
     Headers fields;
     if (!bearer.empty()) fields.push_back("Authorization: Bearer " + bearer);
     if (accept) fields.push_back(std::string("Accept: ") + accept);
     if (body && contentType) fields.push_back(std::string("Content-Type: ") + contentType);
-    return request(session, url, bytes, status, fields, body ? "POST" : "GET", body, true);
+    return request(&session, MAX_IDLE_S, url, bytes, status, fields, body ? "POST" : "GET", body, true);
 }
 
 int image_get(const char *url, uint8_t **bytes) {
-    static CURL *session = nullptr;  // owned by the image worker
-    if (!session) session = curl_easy_init();
-    return request(session, url, bytes, nullptr, {}, "GET", nullptr, true);
+    static Session session;  // owned by the image worker
+    return request(&session, MAX_IDLE_S, url, bytes, nullptr, {}, "GET", nullptr, true);
 }
 
 bool LoadTextureFromFile(const char *filename, vita2d_texture **texture, int *width, int *height) {
