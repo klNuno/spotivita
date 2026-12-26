@@ -53,7 +53,7 @@ void Player::pause()
     {
         if (currentTrack->audioStream != nullptr)
         {
-            this->currentTrack->audioStream->isPaused = true;
+            this->currentTrack->audioStream->setPaused(true);
         }
     }
     currentTrackMutex.unlock();
@@ -67,7 +67,7 @@ void Player::play()
     {
         if (currentTrack->audioStream != nullptr)
         {
-            this->currentTrack->audioStream->isPaused = false;
+            this->currentTrack->audioStream->setPaused(false);
         }
     }
     currentTrackMutex.unlock();
@@ -107,9 +107,6 @@ void Player::seekMs(size_t positionMs)
         {
             this->currentTrack->audioStream->seekMs(positionMs);
         }
-        // The preload follows the decoder position: start counting again.
-        currentTrack->positionBaseMs = positionMs;
-        currentTrack->pcmBytes = 0;
     }
     currentTrackMutex.unlock();
     // VALGRIND_DO_LEAK_CHECK;
@@ -156,6 +153,20 @@ void Player::onPcm(SpotifyTrack *track, uint8_t *data, size_t len)
         });
     }
     feedPCM(data, len);
+    if (this->positionDecoded != nullptr)
+    {
+        this->positionDecoded(spotivita::decodedPositionMs(track->positionBaseMs, track->pcmBytes));
+    }
+}
+
+// Player task, right before the decoder moves. The block it was pushing when
+// spirc flushed the sink may have landed after that flush.
+void Player::onSeek(SpotifyTrack *track, uint32_t positionMs)
+{
+    if (this->flushOutput != nullptr) this->flushOutput();
+    // The preload follows the decoder position: start counting again.
+    track->positionBaseMs = positionMs;
+    track->pcmBytes = 0;
 }
 
 // Points the stream of `track` at this player. Callers hold the slot lock, so
@@ -165,9 +176,9 @@ void Player::wire(SpotifyTrack *track)
     track->audioStream->pcmCallback = [this, track](uint8_t *frames, size_t len) {
         this->onPcm(track, frames, len);
     };
-    // The player task reads endReason when the loop returns instead.
-    track->audioStream->streamFinishedCallback = nullptr;
-    track->audioStream->audioSink = this->audioSink;
+    track->audioStream->seekCallback = [this, track](uint32_t positionMs) {
+        this->onSeek(track, positionMs);
+    };
 }
 
 // Cspot thread, inside a callback of `track`: hand the failure to spirc on a
@@ -191,7 +202,7 @@ SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcm
     if (!stale)
     {
         currentTrack = track;
-        track->audioStream->isPaused = this->paused.load();
+        track->audioStream->setPaused(this->paused);
     }
     currentTrackMutex.unlock();
     if (stale)
@@ -200,8 +211,7 @@ SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcm
         return nullptr;
     }
 
-    track->audioStream->startPlaybackLoop(pcmOut, pcmOutLen);
-    StreamEnd end = track->audioStream->endReason;
+    StreamEnd end = track->audioStream->startPlaybackLoop(pcmOut, pcmOutLen);
 
     // Cleared before any event goes out: spirc reads isIdle() when it handles
     // them, and the end of file leaves the tail of this track in the sink.
@@ -241,9 +251,6 @@ SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcm
     }
 
     track->loadedTrackCallback = nullptr;
-    track->audioStream->streamFinishedCallback = nullptr;
-    track->audioStream->audioSink = nullptr;
-    track->audioStream->pcmCallback = nullptr;
     // Deleted outside the locks: the destructor waits for a Mercury callback
     // on the cspot thread, which may be taking them.
     delete track;
@@ -252,7 +259,8 @@ SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcm
 
 void Player::runTask()
 {
-    const size_t pcmOutLen = 4096 / 4;
+    // The largest Vorbis block of a stereo stream: one read, one push each.
+    const size_t pcmOutLen = 2048 * 2 * sizeof(int16_t);
     uint8_t *pcmOut = (uint8_t *) malloc(pcmOutLen);
     std::scoped_lock lock(this->runningMutex);
     this->isRunning = true;
@@ -261,7 +269,7 @@ void Player::runTask()
         SpotifyTrack *track = this->slots.takeReadyLoad(loadReady);
         if (track == nullptr)
         {
-            usleep(10000);
+            wake.twait(1000);
             continue;
         }
         while (track != nullptr)
@@ -276,6 +284,7 @@ void Player::stop() {
     CSPOT_LOG(info, "Trying to stop");
     this->isRunning = false;
     cancelCurrentTrack();
+    wake.give();
     std::scoped_lock lock(this->runningMutex);
     delete this->slots.takeLoad();
     delete this->slots.takePreload();
@@ -290,9 +299,9 @@ void Player::cancelCurrentTrack()
     currentTrackMutex.lock();
     if (currentTrack != nullptr)
     {
-        if (currentTrack->audioStream != nullptr && currentTrack->audioStream->isRunning)
+        if (currentTrack->audioStream != nullptr)
         {
-            currentTrack->audioStream->isRunning = false;
+            currentTrack->audioStream->cancel();
         }
     }
     currentTrackMutex.unlock();
@@ -366,6 +375,7 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
             this->wire(track);
             track->loaded = true;
         });
+        wake.give();
     };
     track->failureCallback = [this, track](const spotivita::TrackFailure &failure) {
         this->reportFailure(track, failure);

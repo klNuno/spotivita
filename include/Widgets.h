@@ -1,6 +1,7 @@
 #pragma once
 
 #include <imgui_vita2d/imgui.h>
+#include "Frames.h"
 #include <string>
 
 // Spotify's dark palette.
@@ -48,6 +49,30 @@ bool listRow(const char *id, const std::string &title, const std::string &subtit
              float width, ImU32 fg, ImFont *subFont, const RowArt *art = nullptr,
              ImFont *artFont = nullptr, const std::string &right = std::string(),
              ImTextureID thumb = nullptr, bool round = false);
+
+ImU32 fade(ImU32 color, float alpha);
+ImU32 mixColors(ImU32 from, ImU32 to, float t);
+
+// A colour that slides to its next value instead of jumping.
+class FadingColor {
+ public:
+    ImU32 at(ImU32 want) {
+        if (want != to_) {
+            from_ = to_ ? mixColors(from_, to_, move_.at()) : want;
+            to_ = want;
+            move_.start();
+        }
+        return mixColors(from_, to_, move_.at());
+    }
+
+ private:
+    ImU32 from_ = 0, to_ = 0;
+    Frames::Transition move_{260};
+};
+
+// Shows what was drawn in dl since vertex `first` at the moment t (0 to 1) of
+// its entrance: see-through at first, and up to `rise` pixels too low.
+void enter(ImDrawList *dl, int first, float t, float rise);
 
 std::string fmtTime(int ms);
 // Spinning arc + label, drawn inline.

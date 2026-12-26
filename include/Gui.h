@@ -87,4 +87,6 @@ class GUI {
     std::atomic<Screen*> screen{nullptr};
     std::string toastText;
     uint64_t toastUntilUs = 0;
+    // Since boot, for the debug server: time spent building and submitting frames.
+    uint64_t buildUs = 0, submitUs = 0;
 };

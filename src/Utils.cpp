@@ -1,17 +1,24 @@
 #include "Utils.h"
 #include <psp2/kernel/sysmem.h>
+#include <stdio.h>
 #include <curl/curl.h>
+#include <jpeglib.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/net/netctl.h>
 #include <psp2/sysmodule.h>
+#include <psp2/io/dirent.h>
 #include <psp2/io/stat.h>
 #include <psp2/io/fcntl.h>
 #include <pthread.h>
+#include <algorithm>
+#include <csetjmp>
 #include <cstdlib>
-#include <cstdio>
 #include <memory>
 #include <cstring>
 #include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
 #include <Logger.h>
 #include "Config.h"
 
@@ -158,51 +165,104 @@ int image_get(const char *url, uint8_t **bytes) {
 }
 
 bool LoadTextureFromFile(const char *filename, vita2d_texture **texture, int *width, int *height) {
-    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> rgba(
-        stbi_load(filename, width, height, nullptr, STBI_rgb_alpha), stbi_image_free);
-    *texture = rgba ? Render::texture_from_rgba(rgba.get(), *width, *height) : nullptr;
+    std::string bytes;
+    Picture image;
+    if (read_file(filename, &bytes)) image = decode_image(bytes, 1024);
+    *width = image.w;
+    *height = image.h;
+    *texture = Render::texture_from_rgba(image.rgba.data(), image.w, image.h);
     return *texture != nullptr;
 }
 
-uint8_t *decode_image(const uint8_t *buf, size_t len, int max_side, int *w, int *h) {
-    int iw = 0, ih = 0;
-    unsigned char *px = stbi_load_from_memory(buf, static_cast<int>(len), &iw, &ih, NULL, 4);
-    if (px == NULL) {
-        return NULL;
+namespace {
+// libjpeg reports a broken file by calling this, which must not return.
+struct JpegErrors {
+    jpeg_error_mgr base;
+    jmp_buf escape;
+    static void fail(j_common_ptr jpeg) { longjmp(reinterpret_cast<JpegErrors *>(jpeg->err)->escape, 1); }
+    static void quiet(j_common_ptr) {}
+};
+
+// Nearly every picture is a 300 or 640 px JPEG shown at 48 to 378. libjpeg can
+// decode straight to eighths of the size, which skips most of the work.
+bool decodeJpeg(const std::string &bytes, int maxSide, Picture *out) {
+    jpeg_decompress_struct jpeg;
+    JpegErrors errors;
+    jpeg.err = jpeg_std_error(&errors.base);
+    errors.base.error_exit = JpegErrors::fail;
+    errors.base.output_message = JpegErrors::quiet;
+    jpeg_create_decompress(&jpeg);
+    if (setjmp(errors.escape)) {
+        jpeg_destroy_decompress(&jpeg);
+        return false;
     }
-    int f = 1;
-    while (iw / f > max_side || ih / f > max_side) {
-        f++;
+    jpeg_mem_src(&jpeg, reinterpret_cast<const unsigned char *>(bytes.data()), bytes.size());
+    jpeg_read_header(&jpeg, TRUE);
+    const unsigned side = std::max(jpeg.image_width, jpeg.image_height);
+    if (side > 4096) longjmp(errors.escape, 1);
+    jpeg.scale_denom = 8;
+    jpeg.scale_num = std::clamp<unsigned>((static_cast<unsigned>(maxSide) * 8 + side - 1) / side, 1, 8);
+    jpeg.out_color_space = JCS_EXT_RGBA;
+    jpeg_start_decompress(&jpeg);
+    out->w = static_cast<int>(jpeg.output_width);
+    out->h = static_cast<int>(jpeg.output_height);
+    out->rgba.resize(static_cast<size_t>(out->w) * out->h * 4);
+    while (jpeg.output_scanline < jpeg.output_height) {
+        JSAMPROW row = out->rgba.data() + static_cast<size_t>(jpeg.output_scanline) * out->w * 4;
+        jpeg_read_scanlines(&jpeg, &row, 1);
     }
-    if (f == 1) {
-        *w = iw;
-        *h = ih;
-        return px;
+    jpeg_finish_decompress(&jpeg);
+    jpeg_destroy_decompress(&jpeg);
+    return true;
+}
+}  // namespace
+
+Picture decode_image(const std::string &bytes, int maxSide) {
+    Picture image;
+    const bool jpeg = bytes.size() > 2 && bytes[0] == '\xff' && bytes[1] == '\xd8';
+    if (!jpeg || !decodeJpeg(bytes, maxSide, &image)) {
+        image = {};
+        std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+            stbi_load_from_memory(reinterpret_cast<const stbi_uc *>(bytes.data()), static_cast<int>(bytes.size()),
+                                  &image.w, &image.h, nullptr, STBI_rgb_alpha), stbi_image_free);
+        if (!pixels) return {};
+        image.rgba.assign(pixels.get(), pixels.get() + static_cast<size_t>(image.w) * image.h * 4);
     }
-    // Box filter: a 640 px cover drawn at 190 px wastes VRAM and upload time.
-    int ow = iw / f, oh = ih / f;
-    uint8_t *out = static_cast<uint8_t *>(malloc(static_cast<size_t>(ow) * oh * 4));
-    if (out == NULL) {
-        stbi_image_free(px);
-        return NULL;
+    return shrink(image, maxSide);
+}
+
+bool read_file(const std::string &path, std::string *out) {
+    out->clear();
+    FILE *file = fopen(path.c_str(), "rb");
+    if (!file) return false;
+    if (fseek(file, 0, SEEK_END) == 0) {
+        const long size = ftell(file);
+        rewind(file);
+        if (size > 0) out->resize(static_cast<size_t>(size));
+        if (size > 0 && fread(&(*out)[0], 1, out->size(), file) != out->size()) out->clear();
     }
-    for (int y = 0; y < oh; y++) {
-        for (int x = 0; x < ow; x++) {
-            unsigned acc[4] = {0, 0, 0, 0};
-            for (int dy = 0; dy < f; dy++) {
-                const uint8_t *src = px + (static_cast<size_t>(y * f + dy) * iw + x * f) * 4;
-                for (int dx = 0; dx < f; dx++) {
-                    for (int c = 0; c < 4; c++) acc[c] += src[dx * 4 + c];
-                }
-            }
-            uint8_t *dst = out + (static_cast<size_t>(y) * ow + x) * 4;
-            for (int c = 0; c < 4; c++) dst[c] = static_cast<uint8_t>(acc[c] / (f * f));
-        }
+    fclose(file);
+    return !out->empty();
+}
+
+void prune_dir(const char *dir, size_t keep) {
+    SceUID d = sceIoDopen(dir);
+    if (d < 0) return;
+    using Age = std::tuple<int, int, int, int, int, int>;
+    std::vector<std::pair<Age, std::string>> files;
+    SceIoDirent e;
+    while (memset(&e, 0, sizeof(e)), sceIoDread(d, &e) > 0) {
+        const SceDateTime &t = e.d_stat.st_mtime;
+        if (SCE_S_ISDIR(e.d_stat.st_mode)) continue;
+        files.push_back({Age(t.year, t.month, t.day, t.hour, t.minute, t.second), e.d_name});
     }
-    stbi_image_free(px);
-    *w = ow;
-    *h = oh;
-    return out;
+    sceIoDclose(d);
+    if (files.size() <= keep) return;
+    std::sort(files.begin(), files.end());
+    // Half of them at once, so that this does not run at every start.
+    files.resize(files.size() - keep / 2);
+    for (const auto &file : files) sceIoRemove((std::string(dir) + "/" + file.second).c_str());
+    CSPOT_LOG(info, "%s: %d old files removed", dir, static_cast<int>(files.size()));
 }
 
 bool start_pthread(void *(*fn)(void *), void *arg, size_t stack_size) {

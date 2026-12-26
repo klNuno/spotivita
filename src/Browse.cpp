@@ -468,7 +468,7 @@ bool PlaybackScreen::drawItem(const CatalogItem &it, const std::string &id, floa
     ImTextureID thumb = nullptr;
     // Only rows on screen fetch their cover.
     if (isTrack && current && !remoteMode) {
-        thumb = Render::tex_id(cover_art_tex);
+        thumb = Render::tex_id((coverLoaded ? cover : placeholder).mini);
     } else if (!it.imageUrl.empty() && ImGui::IsRectVisible(ImVec2(rowW, LIST_ROW_H))) {
         vita2d_texture *t = thumbs.get(it.imageUrl, 96);
         if (t != nullptr) thumb = Render::tex_id(t);
@@ -507,7 +507,7 @@ void PlaybackScreen::drawListHeader(const Playlist &pl, float avail) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     vita2d_texture *tex = pl.uri == nowLinks.album.uri && pl.imageUrl.empty()
-                           ? cover_art_tex : thumbs.get(pl.imageUrl, 160);
+                           ? (coverLoaded ? cover : placeholder).pane : thumbs.get(pl.imageUrl, 160);
     if (tex != nullptr) {
         dl->AddImageRounded(Render::tex_id(tex), p, ImVec2(p.x + side, p.y + side), ImVec2(0, 0), ImVec2(1, 1),
                             COL_WHITE, 6.0f);

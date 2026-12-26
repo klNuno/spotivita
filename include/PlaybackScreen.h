@@ -9,12 +9,15 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "Frames.h"
 #include "Screen.h"
 #include "PlayerModel.h"
 #include "Lyrics.h"
+#include "Picture.h"
 #include "ConnectWatch.h"
 #include "Catalog.h"
 #include "Thumbs.h"
+#include "Widgets.h"
 
 enum class LoadState { NONE, LOADING, LOADED, FAILED };
 
@@ -125,7 +128,7 @@ class PlaybackScreen: public Screen {
     void showExtra(Tab next);
     bool isSaved(const std::string &uri) const;
     void toggleSaved(const TrackRow &row);
-    void drawTimedLyrics(int ms, float width);
+    void drawTimedLyrics(const PlayerModel::Snapshot &snap, float width);
     void loadLyrics(const std::string &uri);
     std::vector<TrackRow> saved;
     struct SongInfo {
@@ -258,11 +261,47 @@ class PlaybackScreen: public Screen {
     void sendRepeat(int mode);
     void reportPlayerError(long status);
 
-    // Cover art. placeholder_tex is the bundled default; cover_art_tex points at
-    // it until a real cover loads, and the old texture is freed on each change.
-    vita2d_texture *placeholder_tex = nullptr;
-    vita2d_texture *cover_art_tex = nullptr;
+    // Cover art, one texture per size it is drawn at: the expanded player, the
+    // now-playing pane or the Aero disc, and the mini player or a row.
+    static constexpr int COVER_LARGE = 378, COVER_PANE = 214, COVER_MINI = 58;
+    struct Cover {
+        vita2d_texture *large = nullptr, *pane = nullptr, *mini = nullptr;
+        ImU32 tint = 0;            // behind the expanded player and the lyrics
+    };
+    struct CoverImages {
+        Picture large, pane, mini;
+        Color tint;
+    };
+    static CoverImages coverImages(const std::string &file);
+    static Cover upload(const CoverImages &images);
+    static void release(Cover *old);
+    void dropCover();
+    // The cover of the track shown, or the bundled art while it loads.
+    const Cover &coverOf(const PlayerModel::Snapshot &snap) const;
+    ImU32 coverColor(ImU32 color) const;   // faded in after a change
+    // Colour of the cover of the track shown; the last one while it loads.
+    ImU32 pageTint(const PlayerModel::Snapshot &snap) const;
+    // Colour at the top of the page shown, COL_DARK for none.
+    ImU32 headerTint(const PlayerModel::Snapshot &snap);
+    Cover placeholder, cover;
+    bool coverLoaded = false;
     std::string coverUrl;          // url of the cover shown or being fetched
+    ImU32 lastTint = 0;
+    Frames::Transition coverIn{260};
+
+    // Changes of view fade in and rise a little, without delaying a tap: the
+    // touch targets are in place from the first frame.
+    Frames::Transition viewIn{180}, pageIn{140};
+    bool viewExpanded = false;
+    FadingColor headerColor, expandedColor;
+    float pageScroll = 0.0f;       // of the page shown, in the last frame
+
+    // Timed lyrics: the line sung glides to the middle from where it was.
+    Frames::Transition lyricMove{280};
+    int lyricLine = -1;            // active line, and the one before it
+    int lyricBefore = -1;
+    float lyricFrom = 0.0f;        // how far above or below it came from
+    std::vector<float> lyricY;     // top of each line in the last frame
 
     // Library. playlists[0] is always Liked Songs; external lists follow the
     // library's.
@@ -310,6 +349,8 @@ class PlaybackScreen: public Screen {
     // until the next one) and the metadata of the track it names.
     ConnectState remote;
     unsigned connectVersion = 0;
+    // This Vita's player, brought up to date before each frame.
+    PlayerModel::Snapshot local;
     RemoteTrack remoteTrack;
     bool remoteMode = false;       // the pane shows the other device this frame
     // Who started playing last, in process time: another device (a cluster

@@ -1,25 +1,21 @@
 #ifndef CHUNKEDAUDIOSTREAM_H
 #define CHUNKEDAUDIOSTREAM_H
 
-#include <iostream>
-#include <vector>
-#include <fstream>
-#include <array>
-#include <unistd.h>
 #include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
 #include "ivorbisfile.h"
 #include "MercuryManager.h"
-#include "AudioSink.h"
-#include "AudioChunk.h"
-#include "platform/WrappedMutex.h"
+#include "platform/WrappedSemaphore.h"
 #include "ChunkedByteStream.h"
 
 #define SPOTIFY_HEADER_SIZE 167
-#define BUFFER_SIZE 0x20000 * 1.5
 typedef std::function<void(uint8_t *, size_t)> pcmDataCallback;
 
-// Spotivita: why startPlaybackLoop returned. None: cancelled (isRunning
-// cleared), the player moves to the track that replaced it.
+// Spotivita: why startPlaybackLoop returned. None: cancelled, the player moves
+// to the track that replaced it.
 enum class StreamEnd : uint8_t
 {
     None,
@@ -35,43 +31,41 @@ enum class Whence
     END
 };
 
+// One Vorbis stream. Only the player thread touches the decoder: the other
+// threads leave a request (pause, seek, cancel) and wake it.
 class ChunkedAudioStream
 {
 private:
     // Vorbis related
     OggVorbis_File vorbisFile;
     ov_callbacks vorbisCallbacks;
-    int currentSection;
+    int currentSection = 0;
 
-    // Audio data
-    uint32_t duration;
-
-    bool loadingChunks = false;
-    uint16_t lastSequenceId = 0;
-
-    std::shared_ptr<MercuryManager> manager;
-    std::vector<uint8_t> fileId;
     uint32_t startPositionMs;
+    std::atomic<bool> paused{false};
+    std::atomic<bool> cancelled{false};
+    std::atomic<int64_t> seekTargetMs{-1};
+    WrappedSemaphore wake;
+
+    void runSeek(int64_t positionMs);
 
 public:
-    ChunkedAudioStream(std::vector<uint8_t> fileId, std::vector<uint8_t> audioKey, uint32_t duration, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused);
+    // Asks for the start of the file and returns: see ChunkedByteStream::open.
+    ChunkedAudioStream(std::vector<uint8_t> fileId, std::vector<uint8_t> audioKey, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused);
     ~ChunkedAudioStream();
     std::shared_ptr<ChunkedByteStream> byteStream;
 
-    // Called when the stream ends by itself (any StreamEnd but None), if set.
-    std::function<void()> streamFinishedCallback;
-    std::atomic<StreamEnd> endReason{StreamEnd::None};
-    std::atomic<bool> isPaused = false;
-    std::atomic<bool> isRunning = false;
-    std::atomic<bool> finished = false;
+    // Player thread: each decoded block, and right before a seek runs.
     pcmDataCallback pcmCallback;
-    std::shared_ptr<AudioSink> audioSink;
-    WrappedMutex seekMutex;
+    std::function<void(uint32_t)> seekCallback;
 
-    std::vector<uint8_t> read(size_t bytes);
+    // Any thread.
+    void setPaused(bool paused);
     void seekMs(uint32_t positionMs);
-    void seek(size_t pos, Whence whence);
-    void startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len);
+    void cancel();
+
+    void seek(int64_t offset, Whence whence);
+    StreamEnd startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len);
 };
 
 #endif

@@ -28,8 +28,16 @@ void end_frame(bool dialog);
 
 // GUI thread. RGBA8 pixels to a new texture (nullptr on failure).
 vita2d_texture *texture_from_rgba(const uint8_t *rgba, int w, int h);
-// GUI thread. Waits for the GPU first: a frame in flight may still sample it.
+// GUI thread. The memory comes back at the next frame, once the GPU is done
+// with this one.
 void free_texture(vita2d_texture *tex);
+
+struct Stats {
+    uint32_t frames = 0;     // since boot
+    uint32_t draws = 0;      // draw calls and vertices of the last frame
+    uint32_t vertices = 0;
+};
+const Stats &stats();
 
 inline ImTextureID tex_id(vita2d_texture *tex) { return reinterpret_cast<ImTextureID>(tex); }
 

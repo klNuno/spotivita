@@ -38,6 +38,7 @@ class ConnectWatch {
     explicit ConnectWatch(API *api) : api_(api) {}
     void start();
     ConnectState snapshot() const;
+    unsigned version() const;      // of the snapshot, without the copy
     std::string debugJson() const;
 
     // Asks device targetId to pause, resume, skip_next, skip_prev or seek_to

@@ -1,6 +1,9 @@
 #include "ChunkedAudioStream.h"
+#include <array>
 #include "Logger.h"
-#include "BellUtils.h"
+
+// Decode errors in a row before the stream counts as broken.
+#define MAX_DECODE_ERRORS 50
 
 static size_t vorbisReadCb(void *ptr, size_t size, size_t nmemb, ChunkedAudioStream *self)
 {
@@ -42,24 +45,13 @@ ChunkedAudioStream::~ChunkedAudioStream()
 {
 }
 
-ChunkedAudioStream::ChunkedAudioStream(std::vector<uint8_t> fileId, std::vector<uint8_t> audioKey, uint32_t duration, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused)
+ChunkedAudioStream::ChunkedAudioStream(std::vector<uint8_t> fileId, std::vector<uint8_t> audioKey, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused)
 {
-    this->duration = duration;
     this->startPositionMs = startPositionMs;
-    this->isPaused = isPaused;
-
-//    auto beginChunk = manager->fetchAudioChunk(fileId, audioKey, 0, 0x4000);
-//    beginChunk->keepInMemory = true;
-//    while(beginChunk->isHeaderFileSizeLoadedSemaphore->twait() != 0);
-//    this->fileSize = beginChunk->headerFileSize;
-//    chunks.push_back(beginChunk);
-//
-//    // File size is required for this packet to be downloaded
-//    this->fetchTraillingPacket();
-
+    this->paused = isPaused;
     this->byteStream = std::make_shared<ChunkedByteStream>(manager);
     this->byteStream->setFileInfo(fileId, audioKey);
-    this->byteStream->fetchFileInformation();
+    this->byteStream->open();
     vorbisFile = { };
     vorbisCallbacks =
         {
@@ -70,132 +62,105 @@ ChunkedAudioStream::ChunkedAudioStream(std::vector<uint8_t> fileId, std::vector<
         };
 }
 
-void ChunkedAudioStream::seekMs(uint32_t positionMs)
+void ChunkedAudioStream::setPaused(bool paused)
 {
-    byteStream->setEnableLoadAhead(false);
-    this->seekMutex.lock();
-    ov_time_seek(&vorbisFile, positionMs);
-    this->seekMutex.unlock();
-    byteStream->setEnableLoadAhead(true);
-
-    CSPOT_LOG(debug, "--- Finished seeking!");
+    this->paused = paused;
+    wake.give();
 }
 
-void ChunkedAudioStream::startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len)
+// Upstream ran the seek here, on the caller's thread: the cspot thread then
+// waited for the decoder and for the download, and every control with it.
+void ChunkedAudioStream::seekMs(uint32_t positionMs)
 {
+    seekTargetMs = positionMs;
+    wake.give();
+}
 
-    isRunning = true;
-    endReason = StreamEnd::None;
-    StreamEnd end = StreamEnd::None;
+void ChunkedAudioStream::cancel()
+{
+    cancelled = true;
+    byteStream->abort();
+    wake.give();
+}
 
+void ChunkedAudioStream::runSeek(int64_t positionMs)
+{
+    if (seekCallback != nullptr) seekCallback(static_cast<uint32_t>(positionMs));
+    byteStream->setEnableLoadAhead(false);
+    int r = ov_time_seek(&vorbisFile, positionMs);
+    byteStream->setEnableLoadAhead(true);
+    if (r != 0 && !cancelled) CSPOT_LOG(error, "Seek to %d ms failed (%d)", static_cast<int>(positionMs), r);
+}
+
+StreamEnd ChunkedAudioStream::startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len)
+{
     byteStream->setEnableLoadAhead(false);
     // A header chunk that kept failing leaves no file size: nothing to open.
-    int32_t r = byteStream->size() == 0 ? OV_EREAD
-                                        : ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks);
-    bool eof = false;
+    int r = byteStream->waitReady() ? ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks) : OV_EREAD;
     if (r != 0)
     {
+        if (cancelled) return StreamEnd::None;
         // Unreadable stream: end it instead of looping on ov_read errors
         // forever. The player reports it; spirc skips it or stops.
         CSPOT_LOG(error, "Could not open the stream (%d)", r);
-        eof = true;
-        end = StreamEnd::OpenFailed;
+        return StreamEnd::OpenFailed;
     }
-    else
+    if (this->startPositionMs != 0 && seekTargetMs < 0)
     {
-        CSPOT_LOG(debug, "--- Loaded file");
-        if (this->startPositionMs != 0)
-        {
-             ov_time_seek(&vorbisFile, startPositionMs);
-        }
+        ov_time_seek(&vorbisFile, startPositionMs);
     }
-    int errors = 0;
     byteStream->setEnableLoadAhead(true);
 
-    while (!eof && isRunning)
+    StreamEnd end = StreamEnd::None;
+    int errors = 0;
+    while (end == StreamEnd::None && !cancelled)
     {
-        if (!isPaused)
+        const int64_t target = seekTargetMs.exchange(-1);
+        if (target >= 0)
         {
+            runSeek(target);
+            continue;
+        }
+        if (paused)
+        {
+            wake.twait(1000);
+            continue;
+        }
 
-            this->seekMutex.lock();
-            long ret = ov_read(&vorbisFile, (char *)&pcmOut[0], pcmOut_len, &currentSection);
-            this->seekMutex.unlock();
-            if (ret == 0)
-            {
-                CSPOT_LOG(info, "EOL");
-                // and done :)
-                eof = true;
-                end = StreamEnd::Finished;
-            }
-            else if (ret < 0)
-            {
-                // A hole after a lost chunk is recoverable; a stream that
-                // only errors is not, so give up on it after a while.
-                CSPOT_LOG(error, "An error has occured in the stream (%ld)", ret);
-                if (++errors >= 50)
-                {
-                    eof = true;
-                    end = StreamEnd::DecodeFailed;
-                }
-            }
-            else
-            {
-                errors = 0;
-                // Write the actual data
-                pcmCallback(pcmOut, ret);
-                // audioSink->feedPCMFrames(data);
-            }
+        long ret = ov_read(&vorbisFile, (char *)&pcmOut[0], pcmOut_len, &currentSection);
+        // Asked meanwhile: this block belongs to what the user just left.
+        if (cancelled || seekTargetMs >= 0) continue;
+        if (byteStream->lost())
+        {
+            CSPOT_LOG(error, "The stream lost a part of the file");
+            end = StreamEnd::DecodeFailed;
+        }
+        else if (ret == 0)
+        {
+            CSPOT_LOG(info, "EOL");
+            end = StreamEnd::Finished;
+        }
+        else if (ret < 0)
+        {
+            // A hole after a lost chunk is recoverable; a stream that only
+            // errors is not, so give up on it after a while.
+            CSPOT_LOG(error, "An error has occured in the stream (%ld)", ret);
+            if (++errors >= MAX_DECODE_ERRORS) end = StreamEnd::DecodeFailed;
         }
         else
         {
-            BELL_SLEEP_MS(100);
+            errors = 0;
+            pcmCallback(pcmOut, ret);
         }
     }
-
-    if (r == 0)
-    {
-        ov_clear(&vorbisFile);
-    }
-    vorbisCallbacks = {};
+    ov_clear(&vorbisFile);
     CSPOT_LOG(debug, "Track finished");
-    endReason = end;
-    finished = true;
-
-    if (eof && this->streamFinishedCallback != nullptr)
-    {
-        this->streamFinishedCallback();
-    }
+    return end;
 }
-//
-//void ChunkedAudioStream::fetchTraillingPacket()
-//{
-//    auto startPosition = (this->fileSize / 4) - 0x1000;
-//
-//    // AES block size is 16, so the index must be divisible by it
-//    while ((startPosition * 4) % 16 != 0)
-//        startPosition++; // ik, ugly lol
-//
-//    auto endChunk = manager->fetchAudioChunk(fileId, audioKey, startPosition, fileSize / 4);
-//    endChunk->keepInMemory = true;
-//
-//    chunks.push_back(endChunk);
-//    while (endChunk->isLoadedSemaphore->twait() != 0);
-//}
 
-void ChunkedAudioStream::seek(size_t dpos, Whence whence)
+void ChunkedAudioStream::seek(int64_t offset, Whence whence)
 {
-    auto seekPos = 0;
-    switch (whence)
-    {
-    case Whence::START:
-        seekPos = dpos;
-        break;
-    case Whence::CURRENT:
-        seekPos = byteStream->position() + dpos;
-        break;
-    case Whence::END:
-        seekPos = byteStream->size() + dpos;
-        break;
-    }
-    byteStream->seek(seekPos);
+    if (whence == Whence::CURRENT) offset += byteStream->position();
+    if (whence == Whence::END) offset += byteStream->size();
+    byteStream->seek(static_cast<size_t>(offset));
 }

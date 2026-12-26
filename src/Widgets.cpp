@@ -1,5 +1,6 @@
 #include "Widgets.h"
 #include "Font.h"
+#include "Frames.h"
 #include "SystemGlyphs.h"
 #include <imgui_vita2d/imgui_internal.h>
 #include <cfloat>
@@ -11,18 +12,31 @@
 // '?' boxes, and the spaces left around them. A name made only of such
 // characters stays "?".
 std::string displayable(ImFont *font, const std::string &text) {
+    const char *start = text.c_str(), *end = start + text.size();
+    auto next = [&](const char *p, unsigned int *c) {
+        *c = static_cast<unsigned char>(*p);
+        return *c < 0x80 ? 1 : ImTextCharFromUtf8(c, p, end);
+    };
+    auto drawn = [font](unsigned int c) {
+        return c < 0x80 || (c <= 0xFFFF && font->FindGlyphNoFallback(static_cast<ImWchar>(c)) != nullptr);
+    };
+    // Nearly every name passes whole: look before copying anything.
+    const char *p = start;
+    unsigned int c = 0;
+    while (p < end) {
+        int len = next(p, &c);
+        if (len <= 0 || !drawn(c)) break;
+        p += len;
+    }
+    if (p >= end) return text;
+
     std::string out;
     bool dropped = false;
-    const char *p = text.c_str(), *end = p + text.size();
-    while (p < end) {
-        unsigned int c = 0;
-        int len = ImTextCharFromUtf8(&c, p, end);
+    for (p = start; p < end;) {
+        int len = next(p, &c);
         if (len <= 0) break;
-        bool keep = c < 0x80 || (c <= 0xFFFF &&
-                    font->FindGlyphNoFallback(static_cast<ImWchar>(c)) != nullptr);
-        if (keep && !(c == ' ' && (out.empty() || out.back() == ' '))) {
-            out.append(p, len);
-        }
+        const bool keep = drawn(c);
+        if (keep && !(c == ' ' && (out.empty() || out.back() == ' '))) out.append(p, len);
         if (!keep) SystemGlyphs::request(c);
         dropped |= !keep;
         p += len;
@@ -35,19 +49,25 @@ std::string displayable(ImFont *font, const std::string &text) {
 // Cuts text to maxW pixels with a trailing "...", on UTF-8 boundaries.
 std::string fitText(ImFont *font, const std::string &raw, float maxW) {
     std::string text = displayable(font, raw);
-    float size = font->FontSize;
-    if (font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x <= maxW) return text;
-    const float dots = font->CalcTextSizeA(size, FLT_MAX, 0.0f, "...").x;
-    size_t end = text.size();
-    while (end > 0) {
-        do {
-            end--;
-        } while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80);
-        float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str(), text.c_str() + end).x;
-        if (w + dots <= maxW) break;
+    // One pass over the advances, which is what CalcTextSizeA adds up at the
+    // font's own size.
+    const float dots = 3.0f * font->GetCharAdvance('.');
+    const char *start = text.c_str(), *end = start + text.size();
+    const char *cut = start;   // the last place that leaves room for the dots
+    float width = 0.0f;
+    for (const char *p = start; p < end;) {
+        unsigned int c = static_cast<unsigned char>(*p);
+        int len = c < 0x80 ? 1 : ImTextCharFromUtf8(&c, p, end);
+        if (len <= 0) break;
+        p += len;
+        if (c != '\r' && c != '\n') width += font->GetCharAdvance(static_cast<ImWchar>(c));
+        if (width > maxW) {
+            while (cut > start && cut[-1] == ' ') cut--;
+            return std::string(start, cut) + "...";
+        }
+        if (width + dots <= maxW) cut = p;
     }
-    while (end > 0 && text[end - 1] == ' ') end--;
-    return text.substr(0, end) + "...";
+    return text;
 }
 
 // Flat icon button with explicit glyph/background colors.
@@ -159,6 +179,29 @@ bool pillButton(const char *label, ImVec2 size, ImU32 bg, ImU32 fg) {
     return r;
 }
 
+ImU32 fade(ImU32 color, float alpha) {
+    const float a = static_cast<float>(color >> IM_COL32_A_SHIFT) * alpha + 0.5f;
+    return (color & ~IM_COL32_A_MASK) | static_cast<ImU32>(a) << IM_COL32_A_SHIFT;
+}
+
+ImU32 mixColors(ImU32 from, ImU32 to, float t) {
+    ImU32 out = 0;
+    for (int shift = 0; shift < 32; shift += 8) {
+        const float a = static_cast<float>((from >> shift) & 0xFF), b = static_cast<float>((to >> shift) & 0xFF);
+        out |= static_cast<ImU32>(a + (b - a) * t + 0.5f) << shift;
+    }
+    return out;
+}
+
+void enter(ImDrawList *dl, int first, float t, float rise) {
+    if (t >= 1.0f) return;
+    for (int i = first; i < dl->VtxBuffer.Size; i++) {
+        ImDrawVert &v = dl->VtxBuffer[i];
+        v.pos.y += (1.0f - t) * rise;
+        v.col = fade(v.col, t);
+    }
+}
+
 std::string fmtTime(int ms) {
     if (ms < 0) ms = 0;
     int s = ms / 1000;
@@ -171,6 +214,7 @@ std::string fmtTime(int ms) {
 
 // Spinning arc + label, drawn inline.
 void Spinner(const char* label) {
+    Frames::within(Frames::ANIMATION_MS);
     ImVec2 p = ImGui::GetCursorScreenPos();
     float r = 9.0f;
     float cx = p.x + r, cy = p.y + r + 4.0f;

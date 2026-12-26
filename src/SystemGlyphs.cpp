@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "Frames.h"
 #include "Render.h"
 #include <Logger.h>
 #include <bitset>
@@ -108,8 +109,10 @@ void reserve() {
 void request(unsigned int c) {
     if (!((c >= 0x3000 && c <= 0x318f) || (c >= 0x3400 && c <= 0x9fff) ||
           (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff01 && c <= 0xffef))) return;
-    if (!missing[c] && pending.size() < slots && std::find(pending.begin(), pending.end(), c) == pending.end())
+    if (!missing[c] && pending.size() < slots && std::find(pending.begin(), pending.end(), c) == pending.end()) {
         pending.push_back(static_cast<ImWchar>(c));
+        Frames::within(0);
+    }
 }
 
 void update() {
@@ -135,14 +138,10 @@ void update() {
         int y = rect->Y + cell * (slot / columns);
         const auto &bm = glyph->bitmap;
         for (int row = 0; row < cell; ++row) {
-            uint8_t *dst = pixels + (y + row) * stride + x * 4;
-            memset(dst, 0, cell * 4);
+            uint8_t *dst = pixels + (y + row) * stride + x;
+            memset(dst, 0, cell);
             if (row == 0 || row > static_cast<int>(bm.rows)) continue;
-            for (unsigned col = 0; col < bm.width; ++col) {
-                auto *px = dst + (col + 1) * 4;
-                px[0] = px[1] = px[2] = 255;
-                px[3] = bm.buffer[(row - 1) * bm.pitch + col];
-            }
+            memcpy(dst + 1, bm.buffer + (row - 1) * bm.pitch, bm.width);
         }
         // Regular, small and bold share the same pixels at their own scale.
         for (int i = 0; i < 3; ++i) {
@@ -174,6 +173,7 @@ void update() {
         font->BuildLookupTable();
     }
     pending.erase(pending.begin(), pending.begin() + count);
+    if (!pending.empty()) Frames::within(0);
 }
 
 void shutdown() {

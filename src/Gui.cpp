@@ -5,12 +5,15 @@
 #include <psp2/touch.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
+#include <algorithm>
 #include <cstdint>
 #include <cfloat>
 #include <cstdio>
 #include <string>
+#include <tuple>
 #include <Logger.h>
 #include "DevKit.h"
+#include "Frames.h"
 #include "GuiUtils.h"
 #include "Input.h"
 #include "Keyboard.h"
@@ -22,13 +25,15 @@
 
 namespace {
 
-// Dear ImGui 1.79 has no idle-frame helper, so frame-gate by hand. After the last input event, keep rendering a few
-// frames (popups/combos take ~4 to settle), then stop building until something
-// changes. This -- not a lighter toolkit or a slower clock -- is what makes the
-// app sip power: a static UI does ~no CPU build and ~no GPU work.
+// Dear ImGui 1.79 has no idle-frame helper, so frame-gate by hand: draw while
+// the user acts, a few frames more (popups take ~4 to settle), then only when
+// something on screen changes (Frames.h). This, not a slower clock, is what
+// makes the app sip power.
 const int WAKE_FRAMES = 4;
-const uint64_t IDLE_FRAME_US = 100000;    // ~10 fps full rebuild when static
-const uint64_t MAX_NAP_US = 33000;        // re-probe input at >= 30 Hz
+// Between frames, look at the pad and the panel as often as the screen could
+// show the answer.
+const uint64_t INPUT_POLL_US = 16000;
+const uint64_t TOAST_US = 3500000;
 
 struct InputSnapshot {
     uint32_t buttons = 0;
@@ -178,13 +183,18 @@ void GUI::init() {
 
 void GUI::toast(const std::string &msg) {
     toastText = msg;
-    toastUntilUs = sceKernelGetProcessTimeWide() + 3500000;
+    toastUntilUs = sceKernelGetProcessTimeWide() + TOAST_US;
+    Frames::within(0);
 }
 
 void GUI::drawToast() {
-    if (toastText.empty() || sceKernelGetProcessTimeWide() >= toastUntilUs) {
-        return;
-    }
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (toastText.empty() || now >= toastUntilUs) return;
+    // Fades in and out over an eighth of a second.
+    const uint64_t left = toastUntilUs - now;
+    const float shade = std::min(1.0f, static_cast<float>(std::min(left, TOAST_US - left)) / 125000.0f);
+    if (shade < 1.0f) Frames::within(0);
+    else Frames::within(static_cast<int64_t>(left / 1000) - 125);
     const float wrap = 760.0f;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImVec2 ts = font->CalcTextSizeA(font->FontSize, FLT_MAX, wrap, toastText.c_str());
@@ -196,9 +206,10 @@ void GUI::drawToast() {
     if (x + size.x > 944.0f) x = 944.0f - size.x;
     if (x < 16.0f) x = 16.0f;
     ImVec2 p0(x, 544.0f - size.y - 96.0f);
-    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(48, 48, 48, 245), 10.0f);
+    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                      IM_COL32(48, 48, 48, static_cast<int>(245 * shade)), 10.0f);
     dl->AddText(font, font->FontSize, ImVec2(p0.x + pad.x, p0.y + pad.y),
-                IM_COL32(255, 255, 255, 255), toastText.c_str(), NULL, wrap);
+                IM_COL32(255, 255, 255, static_cast<int>(255 * shade)), toastText.c_str(), NULL, wrap);
 }
 
 std::string GUI::debugState() {
@@ -208,6 +219,7 @@ std::string GUI::debugState() {
                      : current == playback_screen ? "playback" : "other";
     PlayerModel::Snapshot snap = player.snapshot();
     std::string toastNow = sceKernelGetProcessTimeWide() < toastUntilUs ? toastText : "";
+    const Render::Stats &drawn = Render::stats();
     std::string out = "{\"screen\":" + json_quote(name) +
         ",\"app_paused\":" + (paused ? "true" : "false") +
         ",\"cspot\":" + (cspot_started ? "true" : "false") +
@@ -222,6 +234,11 @@ std::string GUI::debugState() {
         ",\"duration_ms\":" + std::to_string(snap.durationMs) +
         ",\"paused\":" + (snap.paused ? "true" : "false") +
         ",\"volume\":" + std::to_string(snap.volume) + "}" +
+        ",\"render\":{\"frames\":" + std::to_string(drawn.frames) +
+        ",\"draws\":" + std::to_string(drawn.draws) +
+        ",\"vertices\":" + std::to_string(drawn.vertices) +
+        ",\"build_us\":" + std::to_string(buildUs) +
+        ",\"submit_us\":" + std::to_string(submitUs) + "}" +
         ",\"connect\":" + connect.debugJson() +
         ",\"view\":" + (current ? current->debugState() : std::string("{}")) + "}";
     return out;
@@ -249,7 +266,11 @@ bool GUI::debugCommand(const std::string &cmd, const std::string &arg) {
 void GUI::start() {
     InputSnapshot prev = sampleInput();
     int wake = WAKE_FRAMES;
-    uint64_t last_present = 0;
+    // What other threads change on screen.
+    auto shared = [this] {
+        return std::make_tuple(player.version(), connect.version(), screen.load(), cspot_started.load());
+    };
+    auto shown = shared();
 
     while (isRunning) {
         // Debug server requests are answered even while backgrounded.
@@ -261,6 +282,7 @@ void GUI::start() {
         if (paused) {
             static_cast<PlaybackScreen*>(playback_screen)->tickPlayback();
             sceKernelDelayThread(100000);
+            wake = WAKE_FRAMES;
             continue;
         }
 
@@ -270,19 +292,20 @@ void GUI::start() {
         changed |= devkit;
         static_cast<PlaybackScreen*>(playback_screen)->tick();
 
-        uint64_t now = sceKernelGetProcessTimeWide();
         InputSnapshot cur = sampleInput();
         bool dialog = Keyboard::Active();
-        if (cur != prev || inputActive(cur) || changed || dialog || Input::animating()) {
+        auto current_shared = shared();
+        if (cur != prev || inputActive(cur) || changed || dialog || current_shared != shown || Input::animating()) {
             wake = WAKE_FRAMES;
         }
         prev = cur;
+        shown = current_shared;
 
-        // Interaction: render every vsync'd frame (60 fps). Static UI: drop to
-        // ~10 fps full rebuilds (spinners and the scrubber still move).
-        if (wake > 0 || (now - last_present) >= IDLE_FRAME_US) {
-            // While the IME is up it owns the touch screen and the buttons.
+        const uint64_t now = sceKernelGetProcessTimeWide();
+        if (wake > 0 || now >= Frames::due()) {
+            Frames::begin();
             SystemGlyphs::update();
+            // While the IME is up it owns the touch screen and the buttons.
             Input::new_frame(!dialog);
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
             ImGui::SetNextWindowSize(ImVec2(960.0f, 544.0f), ImGuiCond_Always);
@@ -301,19 +324,19 @@ void GUI::start() {
             if (player) ImGui::PopStyleVar();
             drawToast();
             ImGui::Render();
+            const uint64_t built = sceKernelGetProcessTimeWide();
             Render::begin_frame();
+            const uint64_t started = sceKernelGetProcessTimeWide();
             Render::draw(ImGui::GetDrawData());
+            buildUs += built - now;
+            submitUs += sceKernelGetProcessTimeWide() - started;
             Render::end_frame(dialog);
             if (dialog) {
                 Keyboard::Poll();
             }
-            last_present = now;
             if (wake > 0) wake--;
         } else {
-            uint64_t nap = MAX_NAP_US;
-            uint64_t until_frame = last_present + IDLE_FRAME_US - now;
-            if (until_frame < nap) nap = until_frame;
-            sceKernelDelayThread(static_cast<SceUInt32>(nap));
+            sceKernelDelayThread(static_cast<SceUInt32>(std::min(INPUT_POLL_US, Frames::due() - now)));
         }
     }
 

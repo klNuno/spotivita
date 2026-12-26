@@ -27,8 +27,8 @@ MercuryManager::MercuryManager(std::unique_ptr<Session> session): bell::Task("me
     this->audioChunkManager = std::make_unique<AudioChunkManager>();
     this->audioChunkSequence = 0;
     this->audioKeySequence = 0;
-    this->queue = std::vector<std::unique_ptr<Packet>>();
-    queueSemaphore = std::make_unique<WrappedSemaphore>(200);
+        queueSemaphore = std::make_unique<WrappedSemaphore>(200);
+    this->lastPingMs = monotonicMs();
 
     this->session->shanConn->conn->timeoutHandler = [this]() {
         return this->timeoutHandler();
@@ -44,15 +44,16 @@ bool MercuryManager::timeoutHandler()
 {
     if (!isRunning) return true;
         
-    auto currentTimestamp = timeProvider->getSyncedTimestamp();
+    const uint64_t now = monotonicMs();
+    const uint64_t request = this->lastRequestMs;
 
-    if (this->lastRequestTimestamp != -1 && currentTimestamp - this->lastRequestTimestamp > AUDIOCHUNK_TIMEOUT_MS)
+    if (request != kNoRequest && now > request + AUDIOCHUNK_TIMEOUT_MS)
     {
         CSPOT_LOG(debug, "Reconnection required, no mercury response");
         return true;
     }
 
-    if (currentTimestamp - this->lastPingTimestamp > PING_TIMEOUT_MS)
+    if (now > this->lastPingMs + PING_TIMEOUT_MS)
     {
         CSPOT_LOG(debug, "Reconnection required, no ping received");
         return true;
@@ -90,7 +91,7 @@ uint32_t MercuryManager::requestAudioKey(std::vector<uint8_t> trackId, std::vect
     this->audioKeySequence += 1;
 
     // Used for broken connection detection
-    this->lastRequestTimestamp = timeProvider->getSyncedTimestamp();
+    this->lastRequestMs = monotonicMs();
     this->session->shanConn->sendPacket(static_cast<uint8_t>(MercuryType::AUDIO_KEY_REQUEST_COMMAND), buffer);
     return sequence;
 }
@@ -118,6 +119,7 @@ void MercuryManager::runLater(uint32_t delayMs, std::function<void()> fn, const 
     // Only the deferred list's own lock: the player thread calls this and must
     // never wait for the cspot thread.
     this->deferredCalls.add(monotonicMs() + delayMs, std::move(fn), owner);
+    wake();
 }
 
 void MercuryManager::cancelRunLater(const void *owner)
@@ -188,20 +190,20 @@ std::shared_ptr<AudioChunk> MercuryManager::fetchAudioChunk(std::vector<uint8_t>
     buffer.insert(buffer.end(), sampleStartBytes.begin(), sampleStartBytes.end());
     buffer.insert(buffer.end(), sampleEndBytes.begin(), sampleEndBytes.end());
 
-    // Bump chunk sequence
+    // Registered and dated before the send: the answer comes in on another
+    // thread. Upstream did both after it, so a fast answer was dropped (the
+    // player waited for it forever) and its date outlived it (a reconnect).
+    auto chunk = this->audioChunkManager->registerNewChunk(this->audioChunkSequence, audioKey, startPos, endPos);
     this->audioChunkSequence += 1;
+    this->lastRequestMs = monotonicMs();
     this->session->shanConn->sendPacket(static_cast<uint8_t>(MercuryType::AUDIO_CHUNK_REQUEST_COMMAND), buffer);
-
-    // Used for broken connection detection
-    this->lastRequestTimestamp = this->timeProvider->getSyncedTimestamp();
-    return this->audioChunkManager->registerNewChunk(this->audioChunkSequence - 1, audioKey, startPos, endPos);
+    return chunk;
 }
 
 void MercuryManager::reconnect()
 {
     std::lock_guard<std::mutex> guard(this->reconnectionMutex);
-    this->lastPingTimestamp = -1;
-    this->lastRequestTimestamp = -1;
+    this->lastRequestMs = kNoRequest;
 RECONNECT:
     if (!isRunning) return;
     CSPOT_LOG(debug, "Trying to reconnect...");
@@ -219,6 +221,7 @@ RECONNECT:
         this->session = std::make_unique<Session>();
         this->session->connectWithRandomAp();
         this->session->authenticate(this->lastAuthBlob);
+        this->lastPingMs = monotonicMs();
         this->session->shanConn->conn->timeoutHandler = [this]() {
             return this->timeoutHandler();
         };
@@ -281,7 +284,7 @@ void MercuryManager::runTask()
         {
             this->timeProvider->syncWithPingPacket(packet->data);
 
-            this->lastPingTimestamp = this->timeProvider->getSyncedTimestamp();
+            this->lastPingMs = monotonicMs();
             this->session->shanConn->sendPacket(0x49, packet->data);
         }
         else if (static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_CHUNK_SUCCESS_RESPONSE ||
@@ -289,9 +292,9 @@ void MercuryManager::runTask()
         {
             // updateQueue can be waiting on this very header. A failure
             // must release the wait from the receive side too.
-            this->lastRequestTimestamp = -1;
+            this->lastRequestMs = kNoRequest;
             bool failed = static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_CHUNK_FAILURE_RESPONSE;
-            this->audioChunkManager->handleChunkData(packet->data, failed);
+            this->audioChunkManager->handleChunkData(std::move(packet->data), failed);
         }
         else
         {
@@ -313,90 +316,108 @@ void MercuryManager::stop() {
     CSPOT_LOG(debug, "mercury stopped");
 }
 
-void MercuryManager::updateQueue() {
-    // Spotivita: runs at least every ~10 ms (the semaphore wait below).
+void MercuryManager::wake() {
+    this->queueSemaphore->give();
+}
+
+// Upstream handled one packet per pass and slept 10 ms twice around it: up to
+// 100 wake-ups a second with nothing to do, and 20 ms per packet in a burst.
+void MercuryManager::updateQueue(uint32_t maxWaitMs) {
     runDeferredCalls();
     expireAudioKeys();
-    if (queueSemaphore->twait() == 0) {
-        std::unique_lock<std::mutex> lock(packetMutex);
-        if (this->queue.size() > 0)
+    bool pending;
+    {
+        std::lock_guard<std::mutex> lock(packetMutex);
+        pending = !this->queue.empty();
+    }
+    // A callback that threw leaves the packets after it for this pass.
+    if (!pending) {
+        if (queueSemaphore->twait(this->deferredCalls.dueInMs(monotonicMs(), maxWaitMs)) != 0) return;
+        // Every packet and wake-up counted: one pass answers them all.
+        while (queueSemaphore->twait(0) == 0) {}
+    }
+    while (std::unique_ptr<Packet> packet = nextPacket()) {
+        handlePacket(*packet);
+    }
+}
+
+std::unique_ptr<Packet> MercuryManager::nextPacket() {
+    std::lock_guard<std::mutex> lock(packetMutex);
+    if (this->queue.empty()) return nullptr;
+    std::unique_ptr<Packet> packet = std::move(this->queue.front());
+    this->queue.pop_front();
+    return packet;
+}
+
+void MercuryManager::handlePacket(Packet &packet) {
+    CSPOT_LOG(debug, "Received packet with code %d of length %d", packet.command, packet.data.size());
+    switch (static_cast<MercuryType>(packet.command))
+    {
+    case MercuryType::COUNTRY_CODE_RESPONSE:
+    {
+        if (packet.data.size() < 2) break;
+        memcpy(countryCode, packet.data.data(), 2);
+        CSPOT_LOG(debug, "Received country code: %.2s", countryCode);
+        break;
+    }
+    case MercuryType::AUDIO_KEY_FAILURE_RESPONSE:
+    case MercuryType::AUDIO_KEY_SUCCESS_RESPONSE:
+    {
+        this->lastRequestMs = kNoRequest;
+
+        if (packet.data.size() < 4)
         {
-            std::unique_ptr<Packet> packet = std::move(this->queue[0]);
-            this->queue.erase(this->queue.begin());
-            lock.unlock();  // callbacks can wait for more traffic
-            if(packet == nullptr){
-                return;
-            }
-            CSPOT_LOG(debug, "Received packet with code %d of length %d", packet->command, packet->data.size());
-            switch (static_cast<MercuryType>(packet->command))
-            {
-            case MercuryType::COUNTRY_CODE_RESPONSE:
-            {
-
-                memcpy(countryCode, packet->data.data(), 2);
-                CSPOT_LOG(debug, "Received country code: %.2s", countryCode);
-                break;
-            }
-            case MercuryType::AUDIO_KEY_FAILURE_RESPONSE:
-            case MercuryType::AUDIO_KEY_SUCCESS_RESPONSE:
-            {
-                this->lastRequestTimestamp = -1;
-
-                if (packet->data.size() < 4)
-                {
-                    break;
-                }
-                // First four bytes mark the sequence id
-                auto seqId = ntohl(extract<uint32_t>(packet->data, 0));
-                std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
-                auto success = static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_KEY_SUCCESS_RESPONSE;
-                // Moved out first: the callback may request another key.
-                spotivita::AudioKeyTable<audioKeyCallback>::Entry request;
-                if (this->keyRequests.take(seqId, &request) && request.callback != nullptr)
-                {
-                    request.callback(success, packet->data);
-                }
-                else
-                {
-                    CSPOT_LOG(debug, "Audio key answer %u: nobody waits for it", seqId);
-                }
-                break;
-            }
-            case MercuryType::SEND:
-            case MercuryType::SUB:
-            case MercuryType::UNSUB:
-            {
-                auto response = std::make_unique<MercuryResponse>(packet->data);
-                if (response->parts.size() > 0)
-                {
-                    CSPOT_LOG(debug, " MercuryType::UNSUB response->parts[0].size() = %d", response->parts[0].size());
-                }
-                std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
-                auto element = this->callbacks.find(response->sequenceId);
-                if (element != this->callbacks.end())
-                {
-                    mercuryCallback callback = std::move(element->second);
-                    this->callbacks.erase(element);
-                    callback(std::move(response));
-                }
-                break;
-            }
-            case MercuryType::SUBRES:
-            {
-                auto response = std::make_unique<MercuryResponse>(packet->data);
-
-                auto uri = std::string(response->mercuryHeader.uri);
-                if (this->subscriptions.count(uri) > 0)
-                {
-                    this->subscriptions[uri](std::move(response));
-                    //this->subscriptions.erase(std::string(response->mercuryHeader.uri));
-                }
-                break;
-            }
-            default:
-                break;
-            }
+            break;
         }
+        // First four bytes mark the sequence id
+        auto seqId = ntohl(extract<uint32_t>(packet.data, 0));
+        std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
+        auto success = static_cast<MercuryType>(packet.command) == MercuryType::AUDIO_KEY_SUCCESS_RESPONSE;
+        // Moved out first: the callback may request another key.
+        spotivita::AudioKeyTable<audioKeyCallback>::Entry request;
+        if (this->keyRequests.take(seqId, &request) && request.callback != nullptr)
+        {
+            request.callback(success, packet.data);
+        }
+        else
+        {
+            CSPOT_LOG(debug, "Audio key answer %u: nobody waits for it", seqId);
+        }
+        break;
+    }
+    case MercuryType::SEND:
+    case MercuryType::SUB:
+    case MercuryType::UNSUB:
+    {
+        auto response = std::make_unique<MercuryResponse>(packet.data);
+        if (response->parts.size() > 0)
+        {
+            CSPOT_LOG(debug, " MercuryType::UNSUB response->parts[0].size() = %d", response->parts[0].size());
+        }
+        std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
+        auto element = this->callbacks.find(response->sequenceId);
+        if (element != this->callbacks.end())
+        {
+            mercuryCallback callback = std::move(element->second);
+            this->callbacks.erase(element);
+            callback(std::move(response));
+        }
+        break;
+    }
+    case MercuryType::SUBRES:
+    {
+        auto response = std::make_unique<MercuryResponse>(packet.data);
+
+        auto uri = std::string(response->mercuryHeader.uri);
+        if (this->subscriptions.count(uri) > 0)
+        {
+            this->subscriptions[uri](std::move(response));
+            //this->subscriptions.erase(std::string(response->mercuryHeader.uri));
+        }
+        break;
+    }
+    default:
+        break;
     }
 }
 

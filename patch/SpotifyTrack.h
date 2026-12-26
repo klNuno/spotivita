@@ -41,8 +41,9 @@ private:
     std::shared_ptr<MercuryManager> manager;
     void trackInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
     void episodeInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
-    void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, int32_t trackDuration, uint32_t position_ms, bool isPaused);
+    void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused);
     void sendKeyRequest();
+    void openStream();
     void onAudioKey(bool success, const std::vector<uint8_t> &res);
     void fail(const spotivita::TrackFailure &failure);
     void publishInfo(const TrackInfo &simpleTrackInfo);
@@ -57,7 +58,6 @@ private:
 
     // Arguments of the key request, kept for its retries.
     std::vector<uint8_t> keyTrackId;
-    int32_t keyTrackDuration = 0;
     uint32_t keyPositionMs = 0;
     bool keyPaused = false;
     int keyAttempts = 0;

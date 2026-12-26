@@ -13,6 +13,12 @@ if(NOT CMAKE_TOOLCHAIN_FILE)
   message(FATAL_ERROR "Set VITASDK or use tools/linux-build.sh")
 endif()
 
+# CMake passes no -O flag without a build type: the Vorbis decoder, AES and the
+# UI ran unoptimized in every release up to 0.1.1.
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Release, Debug, RelWithDebInfo or MinSizeRel" FORCE)
+endif()
+
 project(spotivita C CXX)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
@@ -130,10 +136,27 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/SpotifyTrack.h
 # chunk in a busy loop (silence, controls starved); these re-request it, end an
 # unreadable stream like a finished track, and lock currentTrack, which the
 # player task deletes while the spirc thread pauses or cancels it.
+# A chunk that never came left the player and the controls waiting for good:
+# every wait is bounded and ends when the track is cancelled.
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedByteStream.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedAudioStream.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/patch/Player.cpp
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedByteStream.h
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+# Audio chunks: decrypting the end of a file wrote up to 15 bytes past its
+# buffer, both threads shared plain flags, and each packet was copied 3 times.
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunk.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunkManager.cpp
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunk.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunkManager.h
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+# Timed semaphore waits that end on time, and task threads that free their stack.
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/WrappedSemaphore.cpp
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src/platform/linux)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/Task.h
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include)
 
 # Surgical edit to the pinned cspot CMakeLists (bell is replaced wholesale above).
 #  1) CMake >= 3.27 hard-errors on cmake_minimum_required < 3.5.
@@ -186,6 +209,8 @@ add_executable(${PROJECT_NAME}
   src/GuiUtils.cpp
   src/Input.cpp
   src/Render.cpp
+  src/DrawClip.cpp
+  src/Picture.cpp
   src/NetWorker.cpp
   src/ConnectWatch.cpp
   src/DevKit.cpp
@@ -213,7 +238,7 @@ if(SPOTIVITA_PROBES)
 endif()
 
 target_link_libraries(${PROJECT_NAME}
-  freetype png bz2
+  freetype png bz2 jpeg
   SceBgAppUtil_stub
   SceNotificationUtil_stub
   pthread

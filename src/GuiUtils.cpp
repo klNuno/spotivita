@@ -15,10 +15,13 @@ static unsigned s_logVersion = 0;
 static FILE *logger_fp = NULL;
 static std::mutex log_mutex;
 
+// The file is written in blocks, not at each line: on a console a write wakes
+// the memory card. An error goes out at once, since it may be the last line
+// before a crash, and the event thread flushes the rest every two seconds.
 void init_logger() {
     std::lock_guard<std::mutex> guard(log_mutex);
     logger_fp = std::fopen("ux0:data/cspot/log.txt", "wb");
-    if (logger_fp) std::setvbuf(logger_fp, nullptr, _IOLBF, BUFSIZ);
+    if (logger_fp) std::setvbuf(logger_fp, nullptr, _IOFBF, 4096);
 }
 
 void flush_logger() {
@@ -46,6 +49,7 @@ static void appendLocked(const char *fmt, va_list args) {
     s_logVersion++;
     if (logger_fp != NULL) {
         fwrite(line, 1, len, logger_fp);
+        if (line[0] == 'E') fflush(logger_fp);
     }
 }
 

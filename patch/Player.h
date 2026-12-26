@@ -34,10 +34,13 @@ private:
     WrappedMutex currentTrackMutex;
     spotivita::TrackSlots<SpotifyTrack> slots;
     std::atomic<bool> paused{false};
+    // Given when a track may start or the player stops: the task sleeps on it.
+    WrappedSemaphore wake;
     void runTask();
     SpotifyTrack *playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcmOutLen);
     void wire(SpotifyTrack *track);
     void onPcm(SpotifyTrack *track, uint8_t *data, size_t len);
+    void onSeek(SpotifyTrack *track, uint32_t positionMs);
     void post(uint32_t loadId, std::function<void()> fn);
     void reportFailure(SpotifyTrack *track, const spotivita::TrackFailure &failure);
 
@@ -53,6 +56,10 @@ public:
     std::function<void(const std::vector<uint8_t> &, const TrackInfo &, bool)> trackAdvanced;
     // The loading or playing track failed, or its key request is retried.
     std::function<void(const spotivita::TrackFailure &)> trackFailed;
+    // Player thread: drops the PCM queued before a seek, and the position of
+    // the last decoded sample (the sink still has to play what is queued).
+    std::function<void()> flushOutput;
+    std::function<void(uint32_t)> positionDecoded;
     int volume = 255;
     uint32_t logVolume;
     std::atomic<bool> isRunning = false;

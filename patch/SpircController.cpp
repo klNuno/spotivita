@@ -24,6 +24,11 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
     };
     player->trackFailed = [this](const spotivita::TrackFailure &failure) { onTrackFailed(failure); };
 
+    player->flushOutput = [this]() { flushAudio(); };
+    player->positionDecoded = [this](uint32_t positionMs) {
+        if (!inTransition) positionDecoded(positionMs);
+    };
+
     player->setVolume(configMan->volume);
     subscribe();
 }
@@ -81,6 +86,7 @@ void SpircController::onGaplessAdvance(const std::vector<uint8_t> &gid, const Tr
 
     cancelTransition();
     pendingStart = PendingStart{info, hasInfo, outputLatencyMs ? outputLatencyMs() : 0};
+    inTransition = true;
     pauseTransition(wasPaused);
 }
 
@@ -88,6 +94,7 @@ void SpircController::cancelTransition() {
     if (!pendingStart) return;
     manager->cancelRunLater(&pendingStart);
     pendingStart.reset();
+    inTransition = false;
 }
 
 // Only time spent draining the previous track counts towards the change.
@@ -109,6 +116,7 @@ void SpircController::pauseTransition(bool paused) {
         if (pendingStart->hasInfo) sendEvent(CSpotEventType::TRACK_INFO, pendingStart->info);
         pendingStart.reset();
         sendEvent(CSpotEventType::PLAYBACK_START);
+        inTransition = false;
         notify();
     };
     if (start.remainingMs == 0) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <psp2/appmgr.h>
+#include "Picture.h"
 #include "Render.h"
 #include <string>
 #include <vector>
@@ -26,9 +27,13 @@ typedef std::vector<std::string> Headers;
 
 // GUI thread: PNG/JPEG file to a new texture.
 bool LoadTextureFromFile(const char* filename, vita2d_texture** out_texture, int* out_width, int* out_height);
-// Decode PNG/JPEG to RGBA8 on any thread, shrinking by an integer factor until
-// neither side exceeds max_side. Free the result with free().
-uint8_t *decode_image(const uint8_t *buf, size_t len, int max_side, int *w, int *h);
+// PNG or JPEG file contents, at most maxSide pixels a side (any thread). Empty
+// when they are neither.
+Picture decode_image(const std::string &bytes, int maxSide);
+// A whole file. False when it is missing, unreadable or empty.
+bool read_file(const std::string &path, std::string *out);
+// Past `keep` files, removes the oldest until half of that is left.
+void prune_dir(const char *dir, size_t keep);
 bool init_network();
 // Synchronous boot-stage marker: appends a line to ux0:data/cspot/stage.txt with
 // sceIo (open/write/close) so the trail survives a hang/GPU-wedge, unlike the

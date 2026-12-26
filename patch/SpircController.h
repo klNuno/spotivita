@@ -76,6 +76,8 @@ private:
         uint64_t dueMs = 0;
     };
     std::optional<PendingStart> pendingStart;
+    // pendingStart is set, for the player thread.
+    std::atomic<bool> inTransition{false};
     void pauseTransition(bool paused);
     void cancelTransition();
     bool advanceQueue();
@@ -93,6 +95,13 @@ public:
      * the old audio until the buffer drained.
      */
     std::function<void()> flushAudio = []() {};
+
+    /**
+     * @brief Position of the last sample decoded, in ms. Runs on the player
+     * thread after each block, so it must be cheap. Silent while the sink
+     * still plays the end of the previous track.
+     */
+    std::function<void(uint32_t)> positionDecoded = [](uint32_t) {};
 
     /**
      * @brief Runs on the cspot thread when a local queue window

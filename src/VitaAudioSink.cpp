@@ -4,8 +4,6 @@
 #include <psp2/audioout.h>
 #include <psp2/kernel/threadmgr.h>
 
-#include <vector>
-
 #include "Logger.h"
 #include "Utils.h"
 
@@ -58,8 +56,8 @@ VitaAudioSink::VitaAudioSink() : queue_(kRingBytes, kBlockBytes) {
 
 VitaAudioSink::~VitaAudioSink() {
     // The thread is detached: wait for it to leave before the port goes, or
-    // it would output to a released port. popBlock returns within 10 ms of
-    // close and an output call within one block.
+    // it would output to a released port. popBlock returns on close and an
+    // output call within one block.
     queue_.close();
     while (threadRunning_) {
         sceKernelDelayThread(5000);
@@ -76,14 +74,18 @@ void *VitaAudioSink::outputThread(void *self) {
 
 void VitaAudioSink::runOutput() {
     sceKernelChangeThreadPriority(SCE_KERNEL_THREAD_ID_SELF, kOutputPriority);
-    std::vector<uint8_t> block(kBlockBytes);
+    // The port may still read a block after sceAudioOutOutput returned: it only
+    // waits until the block is accepted. Fill the other one meanwhile.
+    alignas(64) static uint8_t blocks[2][kBlockBytes];
+    int turn = 0;
     int errors = 0;
-    while (queue_.popBlock(block.data())) {
+    while (queue_.popBlock(blocks[turn])) {
         if (port_ < 0) {
             sceKernelDelayThread(kBlockMicros);
             continue;
         }
-        int res = sceAudioOutOutput(port_, block.data());
+        int res = sceAudioOutOutput(port_, blocks[turn]);
+        turn ^= 1;
         if (res < 0 && errors++ < 8) {
             CSPOT_LOG(error, "sceAudioOutOutput failed (0x%X)", res);
         }

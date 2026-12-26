@@ -6,12 +6,15 @@
 // blocks (one hardware buffer each). Pause holds the queued audio, flush drops
 // it and frees a push that waits for room, close ends both sides.
 //
-// Waits poll every 10 ms on top of the condition variables: setPaused, flush
-// and close may run on the cspot thread, a raw kernel thread that must not
-// touch a condition variable, so they only change state under the lock.
-// push and popBlock themselves must run on pthreads (start_pthread).
+// Nothing polls: every change notifies the side that waits for it, so a paused
+// player costs no CPU. Every caller must be a pthread (start_pthread), since a
+// raw kernel thread may not touch a condition variable.
+//
+// A push that finds the ring full waits for a quarter of it, not for one block:
+// the decoder then works in bursts of about 0.4 s and sleeps in between,
+// instead of waking 43 times a second.
 
-#include <chrono>              // NOLINT
+#include <algorithm>
 #include <condition_variable>  // NOLINT
 #include <cstddef>
 #include <cstdint>
@@ -21,7 +24,8 @@
 
 class AudioOutputQueue {
  public:
-    AudioOutputQueue(size_t capacity, size_t blockBytes) : ring_(capacity), block_(blockBytes) {}
+    AudioOutputQueue(size_t capacity, size_t blockBytes)
+        : ring_(capacity), block_(blockBytes), refill_(std::max(blockBytes, capacity / 4)) {}
 
     // Copies `bytes`, waiting for room. Returns fewer when a flush or close
     // happened meanwhile: the rest belonged to the dropped audio.
@@ -32,11 +36,11 @@ class AudioOutputQueue {
         while (done < bytes && !closed_ && epoch == epoch_) {
             size_t n = ring_.write(data + done, bytes - done);
             done += n;
-            if (n > 0) {
-                data_.notify_one();
-            } else {
-                room_.wait_for(lock, kPoll);
-            }
+            if (n > 0) data_.notify_one();
+            if (done == bytes) break;
+            room_.wait(lock, [&] {
+                return closed_ || epoch != epoch_ || ring_.available() >= refill_;
+            });
         }
         return done;
     }
@@ -46,20 +50,17 @@ class AudioOutputQueue {
     // track, which keeps tracks back to back). False once closed.
     bool popBlock(uint8_t *out) {
         std::unique_lock<std::mutex> lock(mutex_);
-        while (!closed_) {
-            if (!paused_ && ring_.size() >= block_) {
-                ring_.read(out, block_);
-                room_.notify_one();
-                return true;
-            }
-            data_.wait_for(lock, kPoll);
-        }
-        return false;
+        data_.wait(lock, [&] { return closed_ || (!paused_ && ring_.size() >= block_); });
+        if (closed_) return false;
+        ring_.read(out, block_);
+        if (ring_.available() >= refill_) room_.notify_one();
+        return true;
     }
 
     void setPaused(bool paused) {
         std::lock_guard<std::mutex> guard(mutex_);
         paused_ = paused;
+        data_.notify_one();
     }
 
     bool paused() const {
@@ -71,11 +72,14 @@ class AudioOutputQueue {
         std::lock_guard<std::mutex> guard(mutex_);
         ring_.emptyBuffer();
         epoch_++;
+        room_.notify_one();
     }
 
     void close() {
         std::lock_guard<std::mutex> guard(mutex_);
         closed_ = true;
+        room_.notify_all();
+        data_.notify_all();
     }
 
     bool closed() const {
@@ -88,13 +92,12 @@ class AudioOutputQueue {
     size_t capacity() const { return ring_.capacity(); }
 
  private:
-    static constexpr std::chrono::milliseconds kPoll{10};
-
     mutable std::mutex mutex_;
     std::condition_variable room_;
     std::condition_variable data_;
     CircularBuffer ring_;
     const size_t block_;
+    const size_t refill_;   // free bytes that wake a push waiting for room
     bool paused_ = false;
     bool closed_ = false;
     uint64_t epoch_ = 0;   // bumped by flush

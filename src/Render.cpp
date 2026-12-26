@@ -1,8 +1,15 @@
 #include "Render.h"
 
 #include <psp2/gxm.h>
+#include <psp2/kernel/sysmem.h>
 #include <Logger.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <iterator>
+#include <memory>
+#include <vector>
+#include "DrawClip.h"
 
 // Shader blobs linked from libimgui_vita2d.a (only these two objects are pulled
 // in; its backend object is never referenced).
@@ -20,6 +27,8 @@ const int SCREEN_H = 544;
 // here every frame. A full library list is ~150 KB; the default 1 MB pool left
 // no margin for the log view.
 const unsigned int POOL_SIZE = 4 * 1024 * 1024;
+// Corners added by triangles cut at the edge of a pane, in one buffer.
+const size_t CUT_VERTICES = 4096;
 
 SceGxmShaderPatcherId g_vertexId;
 SceGxmShaderPatcherId g_fragmentId;
@@ -29,6 +38,97 @@ const SceGxmProgramParameter *g_wvp = nullptr;
 float g_ortho[16];
 vita2d_texture *g_font = nullptr;
 bool g_poolWarned = false;
+Stats g_stats;
+
+// ---- Textures --------------------------------------------------------------
+//
+// vita2d gives each texture its own memory block, and video memory comes in
+// blocks of 256 KB: a 36 KB thumbnail used 256, and each one that scrolled in
+// or out cost several system calls. Thumbnails take a slot of one shared block.
+
+struct Texture : vita2d_texture {
+    int slots = -1;   // index in g_slots, -1 for a block of its own
+    int slot = 0;
+};
+
+struct Slots {
+    int side;
+    int count;
+    uint8_t *base = nullptr;
+    std::vector<int> free{};
+    size_t bytes() const { return static_cast<size_t>(side) * side * 4; }
+};
+// Rows and tiles, then page headers. ThumbCache keeps 96 textures.
+Slots g_slots[] = {{96, 112}, {160, 23}};
+
+std::vector<Texture *> g_retired;   // freed once the GPU is done with them
+
+const size_t VRAM_PAGE = 256 * 1024;
+
+uint8_t *allocVram(size_t bytes, SceUID *uid) {
+    bytes = (bytes + VRAM_PAGE - 1) / VRAM_PAGE * VRAM_PAGE;
+    *uid = sceKernelAllocMemBlock("texture", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, bytes, nullptr);
+    if (*uid < 0) return nullptr;
+    void *base = nullptr;
+    if (sceKernelGetMemBlockBase(*uid, &base) < 0 || sceGxmMapMemory(base, bytes, SCE_GXM_MEMORY_ATTRIB_READ) < 0) {
+        sceKernelFreeMemBlock(*uid);
+        return nullptr;
+    }
+    return static_cast<uint8_t *>(base);
+}
+
+void initSlots() {
+    size_t bytes = 0;
+    for (const Slots &s : g_slots) bytes += s.bytes() * s.count;
+    SceUID uid;
+    uint8_t *base = allocVram(bytes, &uid);
+    if (base == nullptr) return;   // each texture then takes its own block
+    for (Slots &s : g_slots) {
+        s.base = base;
+        base += s.bytes() * s.count;
+        for (int i = s.count; i-- > 0;) s.free.push_back(i);
+    }
+}
+
+Texture *create(const uint8_t *pixels, int w, int h, SceGxmTextureFormat format, int texel) {
+    if (pixels == nullptr || w <= 0 || h <= 0) return nullptr;
+    const size_t stride = static_cast<size_t>((w + 7) & ~7) * texel;   // linear textures: 8 texels
+    auto tex = std::make_unique<Texture>();
+    tex->data_UID = -1;
+    uint8_t *data = nullptr;
+    for (int i = 0; i < static_cast<int>(std::size(g_slots)) && data == nullptr; i++) {
+        Slots &s = g_slots[i];
+        if (stride * h > s.bytes() || stride * h * 4 < s.bytes() || s.free.empty()) continue;
+        tex->slots = i;
+        tex->slot = s.free.back();
+        s.free.pop_back();
+        data = s.base + s.bytes() * tex->slot;
+    }
+    if (data == nullptr) data = allocVram(stride * h, &tex->data_UID);
+    if (data == nullptr) return nullptr;
+    for (int y = 0; y < h; y++) {
+        memcpy(data + y * stride, pixels + static_cast<size_t>(y) * w * texel, static_cast<size_t>(w) * texel);
+    }
+    sceGxmTextureInitLinear(&tex->gxm_tex, data, format, w, h, 0);
+    sceGxmTextureSetMinFilter(&tex->gxm_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(&tex->gxm_tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    // Clamp, or linear filtering blends the opposite edge into the border.
+    sceGxmTextureSetUAddrMode(&tex->gxm_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&tex->gxm_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    return tex.release();
+}
+
+void destroy(Texture *tex) {
+    if (tex->slots >= 0) {
+        g_slots[tex->slots].free.push_back(tex->slot);
+    } else {
+        sceGxmUnmapMemory(sceGxmTextureGetData(&tex->gxm_tex));
+        sceKernelFreeMemBlock(tex->data_UID);
+    }
+    delete tex;
+}
+
+// ---- Drawing ---------------------------------------------------------------
 
 const SceGxmProgram *vertexProgram() { return &_binary_assets_imgui_v_cg_gxp_start; }
 const SceGxmProgram *fragmentProgram() { return &_binary_assets_imgui_f_cg_gxp_start; }
@@ -62,7 +162,10 @@ bool createPrograms() {
     }
 
     // ImDrawVert: float pos[2], float uv[2], uint32 col (RGBA bytes).
-    static_assert(sizeof(ImDrawVert) == 20, "ImDrawVert layout");
+    static_assert(sizeof(ImDrawVert) == 20 && sizeof(DrawClip::Vertex) == 20 &&
+                      offsetof(ImDrawVert, uv) == offsetof(DrawClip::Vertex, u) &&
+                      offsetof(ImDrawVert, col) == offsetof(DrawClip::Vertex, color),
+                  "ImDrawVert layout");
     static_assert(sizeof(ImDrawIdx) == 2, "16-bit indices");
     SceGxmVertexAttribute attrs[3];
     memset(attrs, 0, sizeof(attrs));
@@ -101,6 +204,74 @@ bool createPrograms() {
                                                     vertexProgram(), &g_fragment) >= 0;
 }
 
+// Draws the lists [first, last) out of one vertex and one index buffer.
+// Clipping happens on the way in (DrawClip.h), so consecutive commands with
+// the same texture become one draw call.
+bool drawLists(SceGxmContext *ctx, const ImDrawData *data, int first, int last, size_t vertices, size_t indices) {
+    if (vertices == 0 || indices == 0) return true;
+    DrawClip::Output out;
+    out.vertexCount = vertices;
+    out.vertexRoom = std::min<size_t>(vertices + CUT_VERTICES, 0xFFFF);
+    out.indexCount = 0;
+    out.indexRoom = indices + 3 * CUT_VERTICES;
+    out.vertices = static_cast<DrawClip::Vertex *>(
+        vita2d_pool_memalign(out.vertexRoom * sizeof(DrawClip::Vertex), sizeof(DrawClip::Vertex)));
+    out.indices = static_cast<uint16_t *>(vita2d_pool_memalign(out.indexRoom * sizeof(uint16_t), sizeof(void *)));
+    if (out.vertices == nullptr || out.indices == nullptr) return false;
+    sceGxmSetVertexStream(ctx, 0, out.vertices);
+
+    vita2d_texture *texture = nullptr;
+    size_t start = 0;
+    auto submit = [&] {
+        if (out.indexCount == start) return;
+        sceGxmSetFragmentTexture(ctx, 0, &texture->gxm_tex);
+        sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, out.indices + start,
+                   out.indexCount - start);
+        g_stats.draws++;
+        start = out.indexCount;
+    };
+
+    bool complete = true;
+    const ImVec2 off = data->DisplayPos;
+    size_t base = 0;
+    for (int n = first; n < last; n++) {
+        const ImDrawList *list = data->CmdLists[n];
+        const size_t count = static_cast<size_t>(list->VtxBuffer.Size);
+        memcpy(out.vertices + base, list->VtxBuffer.Data, count * sizeof(ImDrawVert));
+        for (int i = 0; i < list->CmdBuffer.Size; i++) {
+            const ImDrawCmd &cmd = list->CmdBuffer[i];
+            if (cmd.UserCallback != nullptr) {
+                submit();
+                cmd.UserCallback(list, &cmd);
+                continue;
+            }
+            // Whole pixels, as the stencil clip had them.
+            DrawClip::Rect clip = {
+                floorf(std::max(cmd.ClipRect.x - off.x, 0.0f)),
+                floorf(std::max(cmd.ClipRect.y - off.y, 0.0f)),
+                floorf(std::min(cmd.ClipRect.z - off.x, static_cast<float>(SCREEN_W)) + 0.5f),
+                floorf(std::min(cmd.ClipRect.w - off.y, static_cast<float>(SCREEN_H)) + 0.5f),
+            };
+            if (clip.x1 <= clip.x0 || clip.y1 <= clip.y0 || cmd.ElemCount == 0 || cmd.TextureId == nullptr) {
+                continue;
+            }
+            auto *next = static_cast<vita2d_texture *>(cmd.TextureId);
+            if (next != texture) {
+                submit();
+                texture = next;
+            }
+            complete &= DrawClip::append(
+                reinterpret_cast<const DrawClip::Vertex *>(list->VtxBuffer.Data) + cmd.VtxOffset,
+                list->IdxBuffer.Data + cmd.IdxOffset, cmd.ElemCount, clip,
+                static_cast<uint16_t>(base + cmd.VtxOffset), &out);
+        }
+        base += count;
+    }
+    submit();
+    g_stats.vertices += out.vertexCount;
+    return complete;
+}
+
 }  // namespace
 
 void init() {
@@ -110,17 +281,21 @@ void init() {
         CSPOT_LOG(error, "render: ImGui shader setup failed");
     }
     orthographic(g_ortho, 0.0f, SCREEN_W, SCREEN_H, 0.0f);
+    initSlots();
 }
 
 void upload_fonts() {
     ImGuiIO &io = ImGui::GetIO();
     unsigned char *pixels = nullptr;
     int w = 0, h = 0;
-    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
-    if (g_font != nullptr) {
-        free_texture(g_font);
+    io.Fonts->GetTexDataAsAlpha8(&pixels, &w, &h);
+    free_texture(g_font);
+    // One byte per texel, read as white with that alpha: a quarter of the RGBA
+    // atlas, for the memory and for the GPU's texture cache.
+    g_font = create(pixels, w, h, SCE_GXM_TEXTURE_FORMAT_U8_R111, 1);
+    if (g_font == nullptr) {
+        CSPOT_LOG(error, "render: no memory for the %dx%d font atlas", w, h);
     }
-    g_font = texture_from_rgba(pixels, w, h);
     io.Fonts->TexID = tex_id(g_font);
     // The GPU copy is all ImGui needs from here on; drop the CPU one.
     io.Fonts->ClearTexData();
@@ -130,6 +305,8 @@ void begin_frame() {
     // The pool is single-buffered: the previous frame must be off the GPU
     // before its vertices are overwritten.
     vita2d_wait_rendering_done();
+    for (Texture *tex : g_retired) destroy(tex);
+    g_retired.clear();
     vita2d_pool_reset();
     vita2d_start_drawing();
     vita2d_clear_screen();
@@ -140,66 +317,34 @@ void draw(ImDrawData *data) {
         return;
     }
     SceGxmContext *ctx = vita2d_get_context();
-    const ImVec2 off = data->DisplayPos;
-    int clip[4] = {-1, -1, -1, -1};
+    // Every draw below shares the programs and the projection.
+    sceGxmSetVertexProgram(ctx, g_vertex);
+    sceGxmSetFragmentProgram(ctx, g_fragment);
+    void *uniforms = nullptr;
+    sceGxmReserveVertexDefaultUniformBuffer(ctx, &uniforms);
+    sceGxmSetUniformDataF(uniforms, g_wvp, 0, 16, g_ortho);
 
-    vita2d_enable_clipping();
-    for (int n = 0; n < data->CmdListsCount; n++) {
-        const ImDrawList *list = data->CmdLists[n];
-        size_t vtxBytes = static_cast<size_t>(list->VtxBuffer.Size) * sizeof(ImDrawVert);
-        size_t idxBytes = static_cast<size_t>(list->IdxBuffer.Size) * sizeof(ImDrawIdx);
-        if (vtxBytes == 0 || idxBytes == 0) {
-            continue;
+    g_stats.frames++;
+    g_stats.draws = g_stats.vertices = 0;
+    bool complete = true;
+    for (int first = 0; first < data->CmdListsCount;) {
+        // As many lists as 16-bit indices reach share one buffer.
+        size_t vertices = 0, indices = 0;
+        int last = first;
+        for (; last < data->CmdListsCount; last++) {
+            const ImDrawList *list = data->CmdLists[last];
+            size_t more = static_cast<size_t>(list->VtxBuffer.Size);
+            if (last > first && vertices + more + CUT_VERTICES > 0xFFFF) break;
+            vertices += more;
+            indices += static_cast<size_t>(list->IdxBuffer.Size);
         }
-        void *vertices = vita2d_pool_memalign(vtxBytes, sizeof(ImDrawVert));
-        uint16_t *indices = static_cast<uint16_t *>(vita2d_pool_memalign(idxBytes, sizeof(void *)));
-        if (vertices == nullptr || indices == nullptr) {
-            if (!g_poolWarned) {
-                CSPOT_LOG(error, "render: frame pool exhausted, dropping draw lists");
-                g_poolWarned = true;
-            }
-            break;
-        }
-        memcpy(vertices, list->VtxBuffer.Data, vtxBytes);
-        memcpy(indices, list->IdxBuffer.Data, idxBytes);
-
-        for (int i = 0; i < list->CmdBuffer.Size; i++) {
-            const ImDrawCmd &cmd = list->CmdBuffer[i];
-            if (cmd.UserCallback != nullptr) {
-                cmd.UserCallback(list, &cmd);
-                continue;
-            }
-            int x0 = static_cast<int>(cmd.ClipRect.x - off.x);
-            int y0 = static_cast<int>(cmd.ClipRect.y - off.y);
-            int x1 = static_cast<int>(cmd.ClipRect.z - off.x + 0.5f);
-            int y1 = static_cast<int>(cmd.ClipRect.w - off.y + 0.5f);
-            if (x0 < 0) x0 = 0;
-            if (y0 < 0) y0 = 0;
-            if (x1 > SCREEN_W) x1 = SCREEN_W;
-            if (y1 > SCREEN_H) y1 = SCREEN_H;
-            if (x1 <= x0 || y1 <= y0 || cmd.ElemCount == 0 || cmd.TextureId == nullptr) {
-                continue;
-            }
-            // vita2d clips through the stencil buffer and each change costs two
-            // full draws, so only touch it when the rectangle really moves.
-            if (x0 != clip[0] || y0 != clip[1] || x1 != clip[2] || y1 != clip[3]) {
-                vita2d_set_clip_rectangle(x0, y0, x1, y1);
-                clip[0] = x0; clip[1] = y0; clip[2] = x1; clip[3] = y1;
-            }
-            // The clip draws switch programs, so set ours for every command.
-            sceGxmSetVertexProgram(ctx, g_vertex);
-            sceGxmSetFragmentProgram(ctx, g_fragment);
-            void *uniforms = nullptr;
-            sceGxmReserveVertexDefaultUniformBuffer(ctx, &uniforms);
-            sceGxmSetUniformDataF(uniforms, g_wvp, 0, 16, g_ortho);
-            sceGxmSetVertexStream(ctx, 0, vertices);
-            vita2d_texture *tex = static_cast<vita2d_texture *>(cmd.TextureId);
-            sceGxmSetFragmentTexture(ctx, 0, &tex->gxm_tex);
-            sceGxmDraw(ctx, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                       indices + cmd.IdxOffset, cmd.ElemCount);
-        }
+        complete &= drawLists(ctx, data, first, last, vertices, indices);
+        first = last;
     }
-    vita2d_disable_clipping();
+    if (!complete && !g_poolWarned) {
+        CSPOT_LOG(error, "render: frame pool exhausted, dropping triangles");
+        g_poolWarned = true;
+    }
 }
 
 void end_frame(bool dialog) {
@@ -211,33 +356,16 @@ void end_frame(bool dialog) {
 }
 
 vita2d_texture *texture_from_rgba(const uint8_t *rgba, int w, int h) {
-    if (rgba == nullptr || w <= 0 || h <= 0) {
-        return nullptr;
-    }
-    // Default format is U8U8U8U8_ABGR: bytes R, G, B, A in memory, as decoded.
-    vita2d_texture *tex = vita2d_create_empty_texture(static_cast<unsigned>(w), static_cast<unsigned>(h));
-    if (tex == nullptr) {
-        return nullptr;
-    }
-    uint8_t *dst = static_cast<uint8_t *>(vita2d_texture_get_datap(tex));
-    const unsigned stride = vita2d_texture_get_stride(tex);
-    const size_t row = static_cast<size_t>(w) * 4;
-    for (int y = 0; y < h; y++) {
-        memcpy(dst + static_cast<size_t>(y) * stride, rgba + static_cast<size_t>(y) * row, row);
-    }
-    vita2d_texture_set_filters(tex, SCE_GXM_TEXTURE_FILTER_LINEAR, SCE_GXM_TEXTURE_FILTER_LINEAR);
-    // Clamp, or linear filtering blends the opposite edge into the border.
-    sceGxmTextureSetUAddrMode(&tex->gxm_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
-    sceGxmTextureSetVAddrMode(&tex->gxm_tex, SCE_GXM_TEXTURE_ADDR_CLAMP);
-    return tex;
+    // Bytes R, G, B, A in memory, as decoded.
+    return create(rgba, w, h, SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, 4);
 }
 
 void free_texture(vita2d_texture *tex) {
-    if (tex == nullptr) {
-        return;
-    }
-    vita2d_wait_rendering_done();
-    vita2d_free_texture(tex);
+    // A frame in flight may still sample it: begin_frame waits for the GPU, so
+    // it goes there.
+    if (tex != nullptr) g_retired.push_back(static_cast<Texture *>(tex));
 }
+
+const Stats &stats() { return g_stats; }
 
 }  // namespace Render

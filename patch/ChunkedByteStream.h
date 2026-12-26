@@ -1,0 +1,97 @@
+#ifndef CSPOT_CHUNKEDBYTESTREAM_H
+#define CSPOT_CHUNKEDBYTESTREAM_H
+
+#include "ByteStream.h"
+#include "BellLogger.h"
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+#include "MercuryManager.h"
+#include "stdint.h"
+
+// The encrypted audio file as a stream of bytes, downloaded in ranges.
+//
+// Threads: open() and poll() run on the cspot thread, everything else on the
+// player thread, abort() anywhere. No wait is unbounded: a range that stays
+// unanswered is asked again, and abort() ends every wait.
+class ChunkedByteStream : public bell::ByteStream {
+private:
+    enum class State : uint8_t { Pending, Ready, Failed };
+
+    // AES key used for data decryption
+    std::vector<uint8_t> audioKey;
+
+    // Spotify internal fileId
+    std::vector<uint8_t> fileId;
+
+    // Ranges loaded or asked for (readMutex)
+    std::vector<std::shared_ptr<AudioChunk>> chunks;
+
+    // The first range, until its answer brought the file size (readMutex)
+    std::shared_ptr<AudioChunk> header;
+    uint64_t headerAskedMs = 0;
+    int headerAttempts = 0;
+
+    // Current position of the read pointer
+    size_t pos = 0;
+
+    size_t fileSize = 0;
+
+    std::mutex readMutex;
+
+    std::atomic<State> state{State::Pending};
+    std::atomic<bool> aborted = false;
+    std::atomic<bool> lostChunk = false;
+    std::atomic<bool> loadAheadEnabled = false;
+
+    // Load-ahead tops up in bursts: see loadAhead().
+    bool filling = false;
+
+    std::shared_ptr<MercuryManager> mercuryManager;
+
+    void askHeader();
+    void advanceOpen();
+    // Waits until `chunk` loaded or failed. False on a timeout or an abort.
+    bool waitForChunk(const std::shared_ptr<AudioChunk> &chunk);
+    // The chunk that holds `position`, or nullptr. Failed chunks hold nothing.
+    std::shared_ptr<AudioChunk> getChunkForPosition(size_t position);
+    // Asks for the AUDIO_CHUNK_SIZE range number `index`.
+    std::shared_ptr<AudioChunk> requestChunk(size_t index);
+    void drop(const std::shared_ptr<AudioChunk> &chunk);
+    void dropFarChunks();
+    void loadAhead();
+
+public:
+    ChunkedByteStream(std::shared_ptr<MercuryManager> manager);
+    ~ChunkedByteStream() {};
+
+    void setFileInfo(std::vector<uint8_t>& fileId, std::vector<uint8_t>& audioKey);
+
+    // Asks for the first range and returns at once.
+    void open();
+    // Moves the opening on without waiting. True once it is over.
+    bool poll();
+    // Waits for the opening. False when the file is unreadable or on an abort.
+    bool waitReady();
+
+    // Ends pending and future reads: the track was cancelled.
+    void abort();
+    // A range kept failing: the bytes read so far are not the whole file.
+    bool lost() const { return lostChunk; }
+
+    void setEnableLoadAhead(bool loadAhead);
+
+    // ---- ByteStream methods ----
+    // Bytes read, fewer than asked at the end of a chunk; 0 at the end of the
+    // file, after abort() or once lost().
+    size_t read(uint8_t *buf, size_t nbytes);
+    void seek(size_t pos);
+    size_t skip(size_t nbytes);
+    size_t position();
+    // Bytes in the file, 0 until it is open.
+    size_t size();
+    void close();
+};
+
+#endif //CSPOT_CHUNKEDBYTESTREAM_H

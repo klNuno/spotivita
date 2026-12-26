@@ -52,8 +52,9 @@ void ShannonConnection::sendPacket(uint8_t cmd, std::vector<uint8_t> &data)
 
     try
     {
+        // One write: with TCP_NODELAY each one leaves as its own packet.
+        rawPacket.insert(rawPacket.end(), mac.begin(), mac.end());
         this->conn->writeBlock(rawPacket);
-        this->conn->writeBlock(mac);
     }
     catch (const std::exception &e)
     {

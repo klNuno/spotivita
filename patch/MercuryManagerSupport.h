@@ -121,6 +121,15 @@ class DeferredCalls {
         return false;
     }
 
+    // Milliseconds until the earliest call is due, `maxMs` at most.
+    uint32_t dueInMs(uint64_t nowMs, uint32_t maxMs) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (items_.empty()) return maxMs;
+        const uint64_t due = items_.begin()->first;
+        if (due <= nowMs) return 0;
+        return due - nowMs < maxMs ? static_cast<uint32_t>(due - nowMs) : maxMs;
+    }
+
     size_t size() {
         std::lock_guard<std::mutex> guard(mutex_);
         return items_.size();

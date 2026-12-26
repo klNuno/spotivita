@@ -261,7 +261,11 @@ void ConnectWatch::applyCluster(cJSON *cluster) {
     }
     s.devices = list;
 
+#ifdef SPOTIVITA_DEVKIT
     char *printed = cJSON_PrintUnformatted(cluster);
+#else
+    char *printed = NULL;
+#endif
     std::lock_guard<std::mutex> g(mutex_);
     clusters_++;
     if (s.activeId != state_.activeId || s.playing != state_.playing || s.trackUri != state_.trackUri) {
@@ -281,6 +285,11 @@ void ConnectWatch::applyCluster(cJSON *cluster) {
 ConnectState ConnectWatch::snapshot() const {
     std::lock_guard<std::mutex> g(mutex_);
     return state_;
+}
+
+unsigned ConnectWatch::version() const {
+    std::lock_guard<std::mutex> g(mutex_);
+    return state_.version;
 }
 
 std::string ConnectWatch::debugJson() const {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Offline checks for login, device id and lyrics. Builds with the
-# host compiler in a temp dir, no vitasdk, no network.
+# Offline checks for login, device id, lyrics, clipping and covers. Builds with
+# the host compiler in a temp dir, no vitasdk, no network.
 #   bash tests/run.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,14 +8,24 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cxx=${CXX:-g++}
 cc=${CC:-gcc}
-flags=(-std=c++20 -Wall -Wextra -Werror -g -fsanitize=address,undefined -Iinclude -Icspot/cspot/bell/cJSON)
+flags=(-std=c++20 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -Iinclude -Icspot/cspot/bell/cJSON)
 
 "$cc" -c -O1 -g -fsanitize=address,undefined cspot/cspot/bell/cJSON/cJSON.c -o "$out/cJSON.o"
-"$cxx" "${flags[@]}" tests/pairing_test.cpp src/Pairing.cpp "$out/cJSON.o" -o "$out/pairing_test"
-"$cxx" "${flags[@]}" tests/device_id_test.cpp src/DeviceId.cpp -o "$out/device_id_test"
 
-"$out/pairing_test"
-"$out/device_id_test"
-"$cxx" "${flags[@]}" tests/lyrics_test.cpp src/Lyrics.cpp "$out/cJSON.o" -o "$out/lyrics_test"
-"$out/lyrics_test"
-python3 tests/check_tls.py
+# name, then what it links with.
+check() {
+    local name=$1
+    shift
+    "$cxx" "${flags[@]}" "tests/$name.cpp" "$@" -o "$out/$name" && "$out/$name"
+}
+
+jobs=()
+check pairing_test src/Pairing.cpp "$out/cJSON.o" & jobs+=($!)
+check device_id_test src/DeviceId.cpp & jobs+=($!)
+check lyrics_test src/Lyrics.cpp "$out/cJSON.o" & jobs+=($!)
+check draw_clip_test src/DrawClip.cpp & jobs+=($!)
+check picture_test src/Picture.cpp & jobs+=($!)
+failed=0
+for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+python3 tests/check_tls.py || failed=1
+exit $failed

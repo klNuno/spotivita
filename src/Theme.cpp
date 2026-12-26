@@ -1,6 +1,7 @@
 #include "Theme.h"
 #include <cstdio>
 #include <cmath>
+#include "Frames.h"
 #include "Utils.h"
 #include "Widgets.h"
 
@@ -91,7 +92,8 @@ void backdrop(bool player) {
     auto *dl = ImGui::GetWindowDrawList();
     dl->PushClipRectFullScreen();
     dl->AddImage(Render::tex_id(wallpaper), {0, 0}, {960, 544});
-    // A few suspended droplets. Use elapsed time even at the idle refresh rate.
+    // A few suspended droplets, 12 px a second at the fastest.
+    Frames::within(2 * Frames::ANIMATION_MS);
     const float t = static_cast<float>(ImGui::GetTime());
     for (int i = 0; i < 7; ++i) {
         float x = 26 + (i * 193) % 924 + 11 * sinf(t * 0.4f + i);
@@ -106,7 +108,7 @@ void backdrop(bool player) {
     if (!player) glass({28, 158}, {932, 502});
 }
 
-void record(ImVec2 center, float radius, ImTextureID cover, int positionMs) {
+void record(ImVec2 center, float radius, ImTextureID cover, ImU32 coverColor, int positionMs) {
     auto *dl = ImGui::GetWindowDrawList();
     dl->AddCircleFilled({center.x, center.y + 6}, radius + 1, IM_COL32(0, 8, 41, 136), 80);
     const float angle = (positionMs % 24000) * (6.2831853f / 24000);
@@ -118,7 +120,7 @@ void record(ImVec2 center, float radius, ImTextureID cover, int positionMs) {
     float r = radius * 0.717f;
     if (cover) {
         dl->AddImageRounded(cover, {center.x - r, center.y - r}, {center.x + r, center.y + r},
-                            {0, 0}, {1, 1}, COL_WHITE, r);
+                            {0, 0}, {1, 1}, coverColor, r);
         dl->AddCircle(center, r, IM_COL32(210, 253, 255, 200), 80, 2);
     }
 }

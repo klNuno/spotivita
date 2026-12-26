@@ -117,7 +117,7 @@ void queuePauseHolds() {
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
     CHECK_EQ(popped.load(), 0);          // nothing plays while paused
     CHECK_EQ(q.queuedBytes(), 32u);      // and nothing is lost
-    q.setPaused(false);                  // no notify: the 10 ms poll wakes it
+    q.setPaused(false);
     for (int i = 0; i < 100 && popped.load() < 2; i++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }

@@ -1,0 +1,110 @@
+// Test double for the access point: serves ranges of a file in memory through
+// the real AudioChunkManager, with lost answers, failures and delays on demand.
+#pragma once
+
+#include <arpa/inet.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>  // NOLINT
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>  // NOLINT
+#include <thread>  // NOLINT
+#include <utility>
+#include <vector>
+
+#include "AudioChunk.h"
+#include "AudioChunkManager.h"
+#include "Crypto.h"
+
+#define AUDIO_CHUNK_SIZE 0x20000
+
+class MercuryManager {
+ public:
+    enum class Answer { Serve, Lose, Fail };
+    struct Request {
+        size_t number;   // from 0, in the order asked
+        size_t start;    // bytes
+        size_t end;
+    };
+
+    explicit MercuryManager(std::vector<uint8_t> plain) : plain_(std::move(plain)) {}
+    ~MercuryManager() {
+        for (auto &t : servers_) t.join();
+        chunkManager_.close();
+    }
+
+    // A hundred times faster than real time, so a 10 s timeout takes 100 ms.
+    static uint64_t monotonicMs() {
+        using std::chrono::steady_clock;
+        static const auto start = steady_clock::now();
+        return std::chrono::duration_cast<std::chrono::microseconds>(steady_clock::now() - start).count() / 10;
+    }
+
+    std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t> file, std::vector<uint8_t> &key, uint16_t index) {
+        return fetchAudioChunk(file, key, index * (AUDIO_CHUNK_SIZE / 4u), (index + 1) * (AUDIO_CHUNK_SIZE / 4u));
+    }
+
+    std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t>, std::vector<uint8_t> &key, uint32_t start,
+                                                uint32_t end) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        Request request{requests_.size(), start * size_t{4}, end * size_t{4}};
+        requests_.push_back(request);
+        const uint16_t seq = sequence_++;
+        auto chunk = chunkManager_.registerNewChunk(seq, key, start, end);
+        Answer how = answer ? answer(request) : Answer::Serve;
+        if (how != Answer::Lose) {
+            servers_.emplace_back([this, request, seq, key, how] { serve(request, seq, key, how); });
+        }
+        return chunk;
+    }
+
+    std::vector<Request> requests() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return requests_;
+    }
+
+    std::function<Answer(const Request &)> answer;
+    std::atomic<int> delayMs{0};
+
+ private:
+    void serve(Request request, uint16_t seq, std::vector<uint8_t> key, Answer how) {
+        if (delayMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delayMs.load()));
+        auto packet = [seq](size_t extra) {
+            std::vector<uint8_t> data(2 + extra);
+            data[0] = static_cast<uint8_t>(seq >> 8);
+            data[1] = static_cast<uint8_t>(seq);
+            return data;
+        };
+        if (how == Answer::Fail) {
+            chunkManager_.handleChunkData(packet(2), true);
+            return;
+        }
+        auto header = packet(22);
+        const uint32_t words = htonl(static_cast<uint32_t>(plain_.size() / 4));
+        memcpy(header.data() + 5, &words, 4);
+        chunkManager_.handleChunkData(std::move(header));
+        const size_t end = std::min(request.end, plain_.size());
+        for (size_t at = request.start; at < end;) {
+            const size_t n = std::min<size_t>(end - at, 4096);
+            auto data = packet(n);
+            for (size_t i = 0; i < n; i++) {
+                const size_t p = at + i;
+                const uint32_t block = 0x3f630d93u + static_cast<uint32_t>(p / 16);
+                data[2 + i] = plain_[p] ^ Crypto::keystream(key, block, p % 16);
+            }
+            chunkManager_.handleChunkData(std::move(data));
+            at += n;
+        }
+        chunkManager_.handleChunkData(packet(0));
+    }
+
+    std::vector<uint8_t> plain_;
+    AudioChunkManager chunkManager_;
+    std::mutex mutex_;
+    std::vector<Request> requests_;
+    std::vector<std::thread> servers_;
+    uint16_t sequence_ = 0;
+};

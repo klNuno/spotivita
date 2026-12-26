@@ -78,10 +78,14 @@ std::mutex cspot_cmd_mutex;
 std::deque<std::function<void()>> cspot_cmds;
 
 void queue_cspot(std::function<void()> fn) {
-    std::lock_guard<std::mutex> g(cspot_cmd_mutex);
-    if (cspot_cmds.size() < 32) {
+    {
+        std::lock_guard<std::mutex> g(cspot_cmd_mutex);
+        if (cspot_cmds.size() >= 32) return;
         cspot_cmds.push_back(std::move(fn));
     }
+    // The cspot thread sleeps in updateQueue: a tap must not wait for it.
+    std::shared_ptr<MercuryManager> m = mercuryManager;
+    if (m != nullptr) m->wake();
 }
 
 void run_cspot_cmds() {
@@ -99,10 +103,19 @@ void run_cspot_cmds() {
 // System events
 // ---------------------------------------------------------------------------
 
+// sceAppMgrReceiveEvent does not wait. This often, the app draws again as soon
+// as it comes back to the front.
+constexpr SceUInt APP_EVENT_POLL_US = 200 * 1000;
+// Auto suspend starts at one minute at the shortest.
+constexpr uint64_t POWER_TICK_US = 10 * 1000 * 1000;
+constexpr uint64_t LOG_FLUSH_US = 2 * 1000 * 1000;
+
 // Quit ends the GUI loop; leaving and coming back to the app pauses and
-// resumes drawing. The power tick keeps the console awake while it plays.
+// resumes drawing. The power tick keeps the console awake while it plays and
+// while a login code waits for the phone. Paused, the console may sleep.
 int app_events_main(SceSize, void *argp) {
     GUI *gui = *static_cast<GUI **>(argp);
+    uint64_t tickAt = 0, flushAt = 0;
     while (gui->isRunning) {
         SceAppMgrEvent ev;
         // No pending event leaves ev untouched: only act on a real one.
@@ -118,8 +131,16 @@ int app_events_main(SceSize, void *argp) {
                 gui->paused = false;
             }
         }
-        sceKernelDelayThread(1000 * 1000);
-        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+        uint64_t now = sceKernelGetProcessTimeWide();
+        if (now >= tickAt && (gui->player.playing() || !gui->cspot_started)) {
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+            tickAt = now + POWER_TICK_US;
+        }
+        if (now >= flushAt) {
+            flush_logger();   // writes nothing when nothing was logged
+            flushAt = now + LOG_FLUSH_US;
+        }
+        sceKernelDelayThread(APP_EVENT_POLL_US);
     }
     return 0;
 }
@@ -158,22 +179,23 @@ bool begin_login(GUI *gui, std::shared_ptr<LoginBlob> credentials, bool fromCode
 // Zeroconf login: the Vita answers mDNS and serves /spotify_info; a phone that
 // picks "Spotivita" posts an encrypted blob of stored credentials (authType
 // STORED_SPOTIFY_CREDENTIALS, still accepted by the access point).
-int zeroconf_main(SceSize, void *argp) {
-    GUI *gui = *static_cast<GUI **>(argp);
+void *zeroconf_main(void *arg) {
+    GUI *gui = static_cast<GUI *>(arg);
     httpServer = std::make_shared<bell::HTTPServer>(2137);
     zeroconfAuth = std::make_shared<ZeroconfAuthenticator>(
         [gui](std::shared_ptr<LoginBlob> b) { begin_login(gui, std::move(b), false); }, httpServer);
     zeroconfAuth->registerHandlers();
     httpServer->listen();  // blocks, serving HTTP until the process exits
-    return 0;
+    return nullptr;
 }
 
 void start_zeroconf_thread(GUI *gui) {
     if (zeroconf_started.exchange(true)) return;
     // 128 KB: the Zeroconf handshake runs a DH exchange and AES on this stack.
-    int id = sceKernelCreateThread("zeroconf", (SceKernelThreadEntry)zeroconf_main, 0x10000100, 0x20000, 0, 0,
-                                   NULL);
-    sceKernelStartThread(id, sizeof(GUI *), &gui);
+    if (!start_pthread(zeroconf_main, gui, 0x20000)) {
+        CSPOT_LOG(error, "Could not start the Zeroconf thread");
+        zeroconf_started = false;
+    }
 }
 
 // spotify.com/pair over curl, with the bundled CA store (download()).
@@ -297,6 +319,10 @@ void wire_player_events(GUI *gui, const std::shared_ptr<VitaAudioSink> &audioSin
     // drop it on skip or seek, or the old audio keeps playing that long.
     spircController->flushAudio = [audioSink]() { audioSink->flush(); };
     spircController->outputLatencyMs = [audioSink]() { return audioSink->bufferedMs(); };
+    spircController->positionDecoded = [gui, audioSink](uint32_t ms) {
+        gui->player.syncPosition(static_cast<int>(ms), static_cast<int>(audioSink->bufferedMs()));
+    };
+    gui->player.setDecoderClock(true);
 
     spircController->playbackIssue = [gui](const spotivita::PlaybackIssue &issue) {
         gui->player.setIssue(issue.message, issue.stopped);
@@ -384,6 +410,8 @@ void start_web_api(GUI *gui) {
     }
 }
 
+constexpr uint32_t CSPOT_MAX_WAIT_MS = 250;
+
 // Runs cspot until the app quits.
 void run_player(GUI *gui, std::unique_ptr<Session> session) {
     // The credentials work: keep them for the next boots. A pairing token was
@@ -426,20 +454,21 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
         // session on its own, so here we just drop the failed dispatch.
         try {
             run_cspot_cmds();
-            mercuryManager->updateQueue();
+            // Sleeps until a packet, a GUI command (queue_cspot) or a runLater
+            // call is due; the limit only bounds the wait for isRunning.
+            mercuryManager->updateQueue(CSPOT_MAX_WAIT_MS);
         } catch (const std::exception &e) {
             CSPOT_LOG(error, "updateQueue exception contained: %s", e.what());
         } catch (...) {
             CSPOT_LOG(error, "updateQueue exception contained (unknown)");
         }
-        sceKernelDelayThread(10000);
     }
 
     spircController->disconnect();
 }
 
-int cspot_main(SceSize, void *argp) {
-    GUI *gui = *static_cast<GUI **>(argp);
+void *cspot_main(void *arg) {
+    GUI *gui = static_cast<GUI *>(arg);
     CSPOT_LOG(info, "Creating player");
 
     std::unique_ptr<Session> session = connect_and_login(gui);
@@ -461,15 +490,18 @@ int cspot_main(SceSize, void *argp) {
             start_zeroconf_thread(gui);
         }
     }
-    return 0;
+    return nullptr;
 }
 
 void start_cspot_thread(GUI *gui) {
     // 256 KB: session auth (DH, Shannon), login5 over curl/mbed TLS and the
     // hashcash solver all run on this thread; 64 KB was one deep call away
-    // from a silent stack overflow.
-    int id = sceKernelCreateThread("cspot", (SceKernelThreadEntry)cspot_main, 0x10000100, 0x40000, 0, 0, NULL);
-    sceKernelStartThread(id, sizeof(GUI *), &gui);
+    // from a silent stack overflow. A pthread, because pause and flush notify
+    // the condition variables of the audio queue from here.
+    if (!start_pthread(cspot_main, gui, 0x40000)) {
+        CSPOT_LOG(error, "Could not start the cspot thread");
+        login_running = false;
+    }
 }
 
 // ---------------------------------------------------------------------------

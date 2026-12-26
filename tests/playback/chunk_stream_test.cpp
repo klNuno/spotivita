@@ -1,0 +1,325 @@
+// Host tests for the download side of playback: audio chunks, their manager,
+// the timed semaphore and the byte stream the Vorbis decoder reads.
+// The access point is a stub (stubs/MercuryManager.h).
+#include <algorithm>
+#include <chrono>  // NOLINT
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <thread>  // NOLINT
+#include <vector>
+
+#include "../check.h"
+#include "ChunkedByteStream.h"
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using Answer = MercuryManager::Answer;
+using Request = MercuryManager::Request;
+
+constexpr size_t kChunk = AUDIO_CHUNK_SIZE;
+
+long elapsedMs(Clock::time_point since) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - since).count();
+}
+
+std::vector<uint8_t> song(size_t bytes) {
+    std::vector<uint8_t> data(bytes);
+    uint32_t x = 12345;
+    for (auto &b : data) {
+        x = x * 1664525u + 1013904223u;
+        b = static_cast<uint8_t>(x >> 24);
+    }
+    return data;
+}
+
+std::vector<uint8_t> key() {
+    std::vector<uint8_t> k(16);
+    for (size_t i = 0; i < k.size(); i++) k[i] = static_cast<uint8_t>(i * 7 + 1);
+    return k;
+}
+
+std::unique_ptr<ChunkedByteStream> openStream(const std::shared_ptr<MercuryManager> &ap) {
+    auto stream = std::make_unique<ChunkedByteStream>(ap);
+    std::vector<uint8_t> file(20, 1);
+    auto k = key();
+    stream->setFileInfo(file, k);
+    stream->open();
+    return stream;
+}
+
+// Reads to the end as the Vorbis reader does, 1 KB at a time.
+std::vector<uint8_t> readAll(ChunkedByteStream *stream) {
+    std::vector<uint8_t> out;
+    uint8_t buf[1024];
+    while (size_t n = stream->read(buf, sizeof(buf))) out.insert(out.end(), buf, buf + n);
+    return out;
+}
+
+bool matches(const std::vector<uint8_t> &got, const std::vector<uint8_t> &plain, size_t from) {
+    return got.size() == plain.size() - from && memcmp(got.data(), plain.data() + from, got.size()) == 0;
+}
+
+// ---- AudioChunk ------------------------------------------------------------
+
+void chunkEndsInsideAnAesBlock() {
+    // 36 bytes: two AES blocks and a quarter. ASan sees a write past the end.
+    auto plain = song(36);
+    auto k = key();
+    AudioChunk chunk(1, k, 0, 36);
+    std::vector<uint8_t> sealed(plain);
+    for (size_t i = 0; i < sealed.size(); i++) sealed[i] ^= Crypto::keystream(k, 0x3f630d93u + i / 16, i % 16);
+    chunk.appendData(sealed.data(), sealed.size());
+    chunk.finalize();
+    CHECK_EQ(chunk.decryptedData.capacity(), 36u);   // one allocation, exact
+    std::vector<uint8_t> got(36);
+    chunk.readData(got.data(), 0, 17);
+    chunk.readData(got.data() + 17, 17, 19);
+    CHECK(got == plain);
+    bool thrown = false;
+    try {
+        chunk.readData(got.data(), 30, 7);
+    } catch (const std::out_of_range &) {
+        thrown = true;
+    }
+    CHECK(thrown);
+}
+
+void managerReadsPackets() {
+    AudioChunkManager manager;
+    auto k = key();
+    auto chunk = manager.registerNewChunk(0x0102, k, 0, 1024);
+    std::vector<uint8_t> header(24);
+    header[0] = 1;
+    header[1] = 2;
+    header[8] = 25;   // file size in words: 100 bytes
+    manager.processPacket(header, false);
+    CHECK_EQ(chunk->headerFileSize.load(), 100u);
+    manager.processPacket({9}, false);                 // too short: ignored
+    manager.processPacket(std::vector<uint8_t>(24), false);   // sequence 0: nobody
+    std::vector<uint8_t> data(2 + 78, 0x55);
+    data[0] = 1;
+    data[1] = 2;
+    manager.processPacket(data, false);
+    // Audio data of the size of a header is still audio data.
+    std::vector<uint8_t> tail(24, 0x66);
+    tail[0] = 1;
+    tail[1] = 2;
+    manager.processPacket(tail, false);
+    CHECK_EQ(chunk->headerFileSize.load(), 100u);
+    CHECK(!chunk->isLoaded);
+    manager.processPacket({1, 2}, false);
+    CHECK(chunk->isLoaded);
+    CHECK_EQ(chunk->decryptedData.size(), 100u);
+    CHECK_EQ(chunk->startPosition.load(), 0u);
+    CHECK_EQ(chunk->endPosition.load(), 100u);
+
+    auto refused = manager.registerNewChunk(7, k, 0, 1024);
+    manager.processPacket({0, 7, 0, 1}, true);
+    CHECK(refused->isFailed);
+    CHECK_EQ(refused->isLoadedSemaphore->twait(0), 0);
+    auto pending = manager.registerNewChunk(8, k, 0, 1024);
+    manager.failAllChunks();
+    CHECK(pending->isFailed);
+    CHECK(!chunk->isFailed);   // already complete
+    manager.close();
+}
+
+void semaphoreWaitsTheWholeTime() {
+    // Upstream dropped the carry: the wait ended at once when it crossed a
+    // second, and lasted 0 ms for 1000. Fifty waits cover the second.
+    WrappedSemaphore semaphore(1);
+    for (int i = 0; i < 50; i++) {
+        auto start = Clock::now();
+        CHECK(semaphore.twait(25) != 0);
+        CHECK(elapsedMs(start) >= 23);
+    }
+    auto start = Clock::now();
+    CHECK(semaphore.twait(1000) != 0);
+    CHECK(elapsedMs(start) >= 990);
+    semaphore.give();
+    CHECK_EQ(semaphore.twait(1000), 0);
+}
+
+// ---- ChunkedByteStream -----------------------------------------------------
+
+void readsAWholeFile() {
+    // Not a multiple of anything but the 4-byte words Spotify counts in.
+    auto plain = song(5 * kChunk + 12340);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    CHECK_EQ(stream->size(), plain.size());
+    stream->setEnableLoadAhead(true);
+    CHECK(matches(readAll(stream.get()), plain, 167));
+    CHECK(!stream->lost());
+    // Header, end, rest of the first chunk, then chunks 1 to 4 once: the 12 KB
+    // of chunk 5 came with the end.
+    auto requests = ap->requests();
+    CHECK_EQ(requests.size(), 3u + 4u);
+    size_t asked = 0;
+    for (const auto &r : requests) asked += std::min(r.end, plain.size()) - r.start;
+    CHECK(asked <= plain.size() + 0x4000 + 16);
+}
+
+void readsShortFiles() {
+    for (size_t bytes : {400u, 0x4000u, 0x10000u, 0x10010u, 0x12344u}) {
+        auto plain = song(bytes);
+        auto ap = std::make_shared<MercuryManager>(plain);
+        auto stream = openStream(ap);
+        CHECK(stream->waitReady());
+        stream->setEnableLoadAhead(true);
+        CHECK(matches(readAll(stream.get()), plain, 167));
+        CHECK(!stream->lost());
+    }
+}
+
+void openingDoesNotWait() {
+    auto plain = song(3 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->delayMs = 60;
+    auto start = Clock::now();
+    auto stream = openStream(ap);
+    CHECK(!stream->poll());
+    CHECK(elapsedMs(start) < 50);
+    // Polled from the cspot thread, the opening goes through by itself.
+    while (!stream->poll() && elapsedMs(start) < 2000) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK_EQ(ap->requests().size(), 3u);
+    CHECK(stream->waitReady());
+    CHECK_EQ(stream->size(), plain.size());
+}
+
+void seeksStayInsideTheFile() {
+    auto plain = song(9 * kChunk + 400);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    // The second half of the first chunk is gone once the reader is far away.
+    stream->setEnableLoadAhead(true);
+    uint8_t buf[1024];
+    for (size_t to : {8 * kChunk + 5, size_t{100000}, 4 * kChunk, 4 * kChunk - 1024, plain.size() - 3, size_t{167}}) {
+        stream->seek(to);
+        size_t n = stream->read(buf, sizeof(buf));
+        CHECK(n > 0);
+        CHECK(memcmp(buf, plain.data() + to, n) == 0);
+        CHECK_EQ(stream->position(), to + n);
+    }
+    const size_t before = ap->requests().size();
+    stream->seek(plain.size());   // the Vorbis reader asks where the file ends
+    CHECK_EQ(stream->read(buf, sizeof(buf)), 0u);
+    CHECK_EQ(ap->requests().size(), before);
+    for (const auto &r : ap->requests()) CHECK(r.start < plain.size());
+    CHECK(!stream->lost());
+}
+
+void loadsAheadInBursts() {
+    auto plain = song(40 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    stream->setEnableLoadAhead(true);
+    // At the pace of the speaker: 1 KB per ms, the answers are immediate.
+    size_t requests = ap->requests().size();
+    int bursts = 0;
+    size_t lastRequestAt = 0;
+    uint8_t buf[1024];
+    for (size_t at = 167; at < 30 * kChunk;) {
+        size_t n = stream->read(buf, sizeof(buf));
+        CHECK(n > 0);
+        at += n;
+        if (at % (16 * 1024) < 1024) std::this_thread::sleep_for(std::chrono::microseconds(300));
+        const size_t now = ap->requests().size();
+        if (now != requests) {
+            if (at - lastRequestAt > kChunk) bursts++;
+            lastRequestAt = at;
+            requests = now;
+        }
+        for (const auto &r : ap->requests()) {
+            if (r.start < 30 * kChunk) CHECK(r.start <= at + 6 * kChunk);
+        }
+    }
+    CHECK(bursts >= 5 && bursts <= 10);   // 30 chunks, about 4 at a time
+}
+
+void lostAnswersAreAskedAgain() {
+    auto plain = song(6 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    // Lost: the first header answer, then the first answer for each chunk.
+    std::vector<size_t> seen;
+    ap->answer = [&seen](const Request &r) {
+        bool first = std::find(seen.begin(), seen.end(), r.start) == seen.end();
+        seen.push_back(r.start);
+        return first ? Answer::Lose : Answer::Serve;
+    };
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    stream->setEnableLoadAhead(true);
+    CHECK(matches(readAll(stream.get()), plain, 167));
+    CHECK(!stream->lost());
+}
+
+void failuresAreAskedAgainThenGiveUp() {
+    auto plain = song(4 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->answer = [](const Request &r) { return r.number % 2 == 0 ? Answer::Fail : Answer::Serve; };
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    CHECK(matches(readAll(stream.get()), plain, 167));
+
+    // One chunk never comes: the stream ends early and says so.
+    auto gone = std::make_shared<MercuryManager>(plain);
+    gone->answer = [](const Request &r) { return r.start == 2 * kChunk ? Answer::Fail : Answer::Serve; };
+    stream = openStream(gone);
+    CHECK(stream->waitReady());
+    CHECK_EQ(readAll(stream.get()).size(), 2 * kChunk - 167);
+    CHECK(stream->lost());
+
+    // No header at all: the open fails after four requests.
+    auto dead = std::make_shared<MercuryManager>(plain);
+    dead->answer = [](const Request &) { return Answer::Lose; };
+    stream = openStream(dead);
+    CHECK(!stream->waitReady());
+    CHECK_EQ(stream->size(), 0u);
+    CHECK_EQ(dead->requests().size(), 4u);
+}
+
+void abortEndsEveryWait() {
+    auto plain = song(4 * kChunk);
+    // While the header is awaited, then while a chunk is.
+    for (size_t losesFrom : {size_t{0}, size_t{0x10000}}) {
+        auto ap = std::make_shared<MercuryManager>(plain);
+        ap->answer = [losesFrom](const Request &r) {
+            return r.start >= losesFrom && r.start < 3 * kChunk ? Answer::Lose : Answer::Serve;
+        };
+        auto stream = openStream(ap);
+        std::thread cancel([&stream] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            stream->abort();
+        });
+        auto start = Clock::now();
+        if (stream->waitReady()) readAll(stream.get());
+        CHECK(elapsedMs(start) < 100);   // one timeout alone takes 100 ms here
+        cancel.join();
+        CHECK(!stream->lost());
+        CHECK(stream->poll());
+    }
+}
+
+}  // namespace
+
+int main() {
+    chunkEndsInsideAnAesBlock();
+    managerReadsPackets();
+    semaphoreWaitsTheWholeTime();
+    readsAWholeFile();
+    readsShortFiles();
+    openingDoesNotWait();
+    seeksStayInsideTheFile();
+    loadsAheadInBursts();
+    lostAnswersAreAskedAgain();
+    failuresAreAskedAgainThenGiveUp();
+    abortEndsEveryWait();
+    return check_report("chunk stream", 11);
+}

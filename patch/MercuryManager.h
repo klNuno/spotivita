@@ -14,6 +14,7 @@
 #include "AudioChunk.h"
 #include "AudioChunkManager.h"
 #include <atomic>
+#include <deque>
 #include "Task.h"
 #include "platform/WrappedSemaphore.h"
 #include "TimeProvider.h"
@@ -69,11 +70,15 @@ private:
   std::unique_ptr<Session> session;
   std::shared_ptr<LoginBlob> lastAuthBlob; 
   std::unique_ptr<AudioChunkManager> audioChunkManager;
-  std::vector<std::unique_ptr<Packet>> queue;
+  std::deque<std::unique_ptr<Packet>> queue;
   std::mutex packetMutex;
   std::unique_ptr<WrappedSemaphore> queueSemaphore;
-  unsigned long long lastRequestTimestamp = -1;
-  unsigned long long lastPingTimestamp = -1;
+  // monotonicMs() of the last request (kNoRequest once answered) and of the
+  // last ping. The server-synced clock jumped at the first ping when the
+  // console's was off, which read as a dead link.
+  static constexpr uint64_t kNoRequest = UINT64_MAX;
+  std::atomic<uint64_t> lastRequestMs{kNoRequest};
+  std::atomic<uint64_t> lastPingMs{0};
   uint64_t sequenceId;
   uint32_t audioKeySequence;
   // Spotivita: one entry per pending key request, answered by sequence id.
@@ -87,6 +92,8 @@ private:
   void runDeferredCalls();
   void expireAudioKeys();
 
+  std::unique_ptr<Packet> nextPacket();
+  void handlePacket(Packet &packet);
   void runTask();
 public:
   MercuryManager(std::unique_ptr<Session> session);
@@ -102,7 +109,11 @@ public:
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryCallback &subscription);
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryParts &payload);
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback);
-  void updateQueue();
+  // One pass of the cspot thread: calls that are due, then every packet that
+  // arrived. Sleeps up to maxWaitMs when there is nothing to do.
+  void updateQueue(uint32_t maxWaitMs = 10);
+  // Ends the sleep of updateQueue (any thread).
+  void wake();
   void stop();
   void handleQueue();
   // Returns the request's sequence id. The callback runs once on the cspot

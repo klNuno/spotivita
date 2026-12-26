@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include "Frames.h"
 #include "Gui.h"
 #include "Theme.h"
 #include "Input.h"
@@ -64,6 +65,7 @@ LoginScreen::~LoginScreen() {
 }
 
 void LoginScreen::draw() {
+    Frames::within(250);   // the login runs on other threads, and a code counts down
     auto *dl = ImGui::GetWindowDrawList();
     const bool aqua = Theme::aero();
     if (aqua) {
