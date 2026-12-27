@@ -198,6 +198,14 @@ void queueStartsAgainWithAReserve() {
     q.push(a.data(), 16);
     CHECK(reaches(7));
     CHECK(since(pushed) < std::chrono::milliseconds(300));
+    // A thumb on pause does not put off the end of the song.
+    q.push(a.data(), 16);
+    pushed = std::chrono::steady_clock::now();
+    for (bool paused = true; popped.load() < 8 && since(pushed) < std::chrono::seconds(2); paused = !paused) {
+        q.setPaused(paused);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+    CHECK_EQ(popped.load(), 8);
     q.close();
     consumer.join();
 }

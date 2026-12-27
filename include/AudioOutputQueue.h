@@ -41,8 +41,10 @@ class AudioOutputQueue {
         while (done < bytes && !closed_ && epoch == epoch_) {
             size_t n = ring_.write(data + done, bytes - done);
             done += n;
-            pushed_ += n;
-            if (n > 0) data_.notify_one();
+            if (n > 0) {
+                pushedAt_ = Clock::now();
+                data_.notify_one();
+            }
             if (done == bytes) break;
             room_.wait(lock, [&] {
                 return closed_ || epoch != epoch_ || ring_.available() >= refill_;
@@ -66,11 +68,9 @@ class AudioOutputQueue {
             if (closed_) return false;
             if (!dry_ || ring_.size() >= resume_) break;
             // Nothing more for a while: the end of a song, or all there is.
-            const uint64_t pushed = pushed_;
-            const bool moved = data_.wait_for(lock, std::chrono::milliseconds(kQuietMs), [&] {
-                return closed_ || paused_ || !dry_ || pushed != pushed_;
-            });
-            if (!moved) break;
+            const auto quiet = pushedAt_ + std::chrono::milliseconds(kQuietMs);
+            if (Clock::now() >= quiet) break;
+            data_.wait_until(lock, quiet);
         }
         dry_ = false;
         flowing_ = true;
@@ -123,6 +123,7 @@ class AudioOutputQueue {
     size_t capacity() const { return ring_.capacity(); }
 
  private:
+    using Clock = std::chrono::steady_clock;
     static constexpr int kQuietMs = 500;
 
     mutable std::mutex mutex_;
@@ -136,7 +137,7 @@ class AudioOutputQueue {
     bool closed_ = false;
     bool flowing_ = false;   // a block left since the last flush
     bool dry_ = false;       // cut, and not started again yet
-    uint64_t pushed_ = 0;    // bytes ever queued
+    Clock::time_point pushedAt_{};   // when bytes last came in
     uint32_t cuts_ = 0;
     uint64_t epoch_ = 0;   // bumped by flush
 };
