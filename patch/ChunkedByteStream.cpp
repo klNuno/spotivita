@@ -7,8 +7,8 @@
 // range must not keep the console signing in.
 #define CHUNK_RETRIES 4
 #define CHUNK_LINK_LOSSES 8
-// A request can stay unanswered. MercuryManager notices a dead link within 8 s
-// and fails its chunks, so this only covers an answer lost on a live link: it
+// A request can stay unanswered. MercuryManager notices a dead link and fails
+// its chunks, so this only covers an answer lost on a live link: it
 // counts from the last audio packet for any range, even of the song before. A
 // slow link has those to send first.
 #define CHUNK_TIMEOUT_MS 10000
@@ -149,7 +149,8 @@ bool ChunkedByteStream::poll(bool prefetch) {
     if (state == State::Pending) return false;
     // The reader loads its own way once it runs.
     if (!prefetch || loadAheadEnabled) return true;
-    if (lock.owns_lock()) loadAhead(PREFETCH_CHUNKS);
+    if (!lock.owns_lock()) return false;
+    loadAhead(PREFETCH_CHUNKS);
     return aheadFrom > std::min<size_t>((fileSize - 1) / AUDIO_CHUNK_SIZE, PREFETCH_CHUNKS);
 }
 

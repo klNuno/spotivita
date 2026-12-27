@@ -95,6 +95,9 @@ private:
     void showIssue(const spotivita::PlaybackIssue &issue);
     void clearIssue();
 public:
+    // The next song was prepared with settings that just changed: again.
+    void prepareNextAgain() { player->dropPreload(); }
+
     /**
      * @brief Drops the PCM already queued in the sink
      *

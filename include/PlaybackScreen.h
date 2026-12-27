@@ -60,6 +60,7 @@ struct Playlist {
     struct {
         bool known = false, own = false, asking = false;
         uint64_t askedAtUs = 0, retryAtUs = 0;
+        int failures = 0;
         int waitedMs = 0;     // until it was known
     } picture;
 };
@@ -84,6 +85,8 @@ struct RemoteTrack {
     std::string uri, name, artist, album, imageUrl;
     int durationMs = 0;
     bool settled = false;    // the answer came, whatever it says
+    int failures = 0;
+    uint64_t retryAtUs = 0;  // 0: not after a failure
 };
 
 // A page opened over the library or the search results; back pops it.

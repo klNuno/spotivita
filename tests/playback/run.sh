@@ -57,7 +57,7 @@ cp "$src"/{AudioChunk,AudioChunkManager,Utils}.* "$src"/{Task,ByteStream,BellLog
    cspot/cspot/include/Packet.h cspot/cspot/src/Packet.cpp "$link/"
 cp "$src/platform/WrappedSemaphore.h" "$link/platform/"
 cp -r tests/playback/link/* "$link/"
-timeouts=(-DAUDIOCHUNK_TIMEOUT_MS=1000 -DRECONNECTION_RETRY_MS=50 -DAUDIO_KEY_TIMEOUT_MS=300)
+timeouts=(-DAUDIOCHUNK_TIMEOUT_MS=1000 -DLINK_SILENCE_MS=3000 -DRECONNECTION_RETRY_MS=50 -DAUDIO_KEY_TIMEOUT_MS=300)
 build_and_run link_test "${timeouts[@]}" -I"$link" -include cstdint -include cstring tests/playback/link_test.cpp "$link"/*.cpp
 
 # And the real SpircController, between a player and a link that the test holds.

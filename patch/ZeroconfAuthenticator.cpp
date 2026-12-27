@@ -19,6 +19,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <vector>
 #include <sys/socket.h>
@@ -188,6 +189,8 @@ void serve_mdns(int s, const uint8_t ip[4]) {
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
         struct sockaddr_in from; socklen_t length = sizeof from;
         const int n = recvfrom(s, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &length);
+        // Not a wait that ended: a socket that lost its network fails at once.
+        if (n < 0 && errno != EAGAIN && errno != ETIMEDOUT) sceKernelDelayThread(200000);
         if (n > 0 && mdns::asks_for(buf, static_cast<size_t>(n), SERVICE) &&
             pace.answer(sceKernelGetProcessTimeWide())) {
             send();

@@ -23,6 +23,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
 #include <psp2/power.h>
 #include <psp2/registrymgr.h>
@@ -242,6 +243,22 @@ std::string wifi(const std::string &sub, int value) {
     return out + "\"using\":" + std::to_string(scePowerGetUsingWireless()) + "}\n";
 }
 
+// dns NAME [TIMEOUT RETRY]: what a lookup says and how long it takes, with the
+// limits the console's resolver gets (0 0: its own, those of gethostbyname).
+std::string dns(const std::string &name, int timeout, int retry) {
+    const int id = sceNetResolverCreate("devkit", nullptr, 0);
+    if (id < 0) return "ERR " + std::to_string(id) + "\n";
+    SceNetInAddr address{};
+    const uint64_t from = sceKernelGetProcessTimeWide();
+    const int found = sceNetResolverStartNtoa(id, name.c_str(), &address, timeout, retry, 0);
+    const uint64_t took = sceKernelGetProcessTimeWide() - from;
+    sceNetResolverDestroy(id);
+    struct in_addr ip;
+    ip.s_addr = address.s_addr;
+    return "OK {\"found\":" + std::to_string(found) + ",\"ms\":" + std::to_string(took / 1000) +
+           ",\"address\":\"" + inet_ntoa(ip) + "\"}\n";
+}
+
 // One client connection: commands until it closes. Returns false to stop.
 void serve(int fd) {
     std::string line;
@@ -262,6 +279,11 @@ void serve(int fd) {
         } else if (cmd == "perf") {
             std::string s = callOnGui([] { return Perf::report(); });
             sendText(fd, "OK " + s + "\n");
+        } else if (cmd == "dns") {
+            std::string name;
+            int timeout = 0, retry = 0;
+            in >> name >> timeout >> retry;
+            sendText(fd, dns(name, timeout, retry));
         } else if (cmd == "wifi") {
             std::string sub;
             int value = 0;

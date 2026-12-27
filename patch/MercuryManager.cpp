@@ -14,7 +14,12 @@
 // How often the console is asked whether it has a network again.
 #define NETWORK_POLL_MS 200
 
-void spotivita_fail_next_write();   // PlainConnection.cpp
+// PlainConnection.cpp
+void spotivita_fail_next_write();
+// Whether a second connection to the access point gets through (asked again
+// about every second), and the end of that question.
+bool spotivita_network_answers();
+void spotivita_end_probe();
 
 std::map<MercuryType, std::string> MercuryTypeMap({
     {MercuryType::GET, "GET"},
@@ -35,7 +40,7 @@ MercuryManager::MercuryManager(std::unique_ptr<Session> session): bell::Task("me
     this->audioChunkSequence = 0;
     this->audioKeySequence = 0;
         queueSemaphore = std::make_unique<WrappedSemaphore>(200);
-    this->lastPingMs = monotonicMs();
+    this->lastPingMs = this->lastHeardMs = monotonicMs();
 
     this->session->shanConn->conn->timeoutHandler = [this]() {
         return this->timeoutHandler();
@@ -52,29 +57,44 @@ bool MercuryManager::timeoutHandler()
     if (!isRunning) return true;
         
     const uint64_t now = monotonicMs();
-    const uint64_t request = this->lastRequestMs;
-
-    if (request != kNoRequest && now > request + AUDIOCHUNK_TIMEOUT_MS)
-    {
-        CSPOT_LOG(debug, "Reconnection required, no mercury response");
-        return true;
-    }
-
-    // The first packet of a range answers the request above. A link that dies
-    // after it left a song waiting for the rest, 15 s on a Vita.
-    const uint64_t audio = this->audioChunkManager->silentSinceMs();
-    if (audio != 0 && now > audio + AUDIOCHUNK_TIMEOUT_MS)
-    {
-        CSPOT_LOG(debug, "Reconnection required, the audio stopped halfway");
-        return true;
-    }
-
     if (now > this->lastPingMs + PING_TIMEOUT_MS)
     {
         CSPOT_LOG(debug, "Reconnection required, no ping received");
         return true;
     }
-    return false;
+
+    // Half a range counts too. Upstream took its first packet for the answer: a
+    // link that died after it left a song waiting, 15 s on a Vita.
+    if (!this->answerOwed && !this->audioChunkManager->waiting())
+    {
+        this->owedSinceMs = 0;
+        spotivita_end_probe();
+        return false;
+    }
+    if (this->owedSinceMs == 0) this->owedSinceMs = now;
+    const uint64_t since = std::max<uint64_t>(this->owedSinceMs, this->lastHeardMs);
+    const uint64_t silence = now > since ? now - since : 0;
+    if (silence <= (AUDIOCHUNK_TIMEOUT_MS) / 2)
+    {
+        spotivita_end_probe();
+        return false;
+    }
+    // The console's Wi-Fi goes silent for up to 12 s, then delivers everything
+    // at once: a link made meanwhile would only answer later than this one. It
+    // is dead when the network answers and it does not.
+    const bool network = spotivita_network_answers();
+    if (silence <= AUDIOCHUNK_TIMEOUT_MS || (!network && silence <= LINK_SILENCE_MS)) return false;
+    CSPOT_LOG(debug, "Reconnection required, no answer for %d ms", static_cast<int>(silence));
+    spotivita_end_probe();
+    return true;
+}
+
+void MercuryManager::noteRequest()
+{
+    // A request asked again does not make the silence younger.
+    uint64_t none = 0;
+    this->owedSinceMs.compare_exchange_strong(none, monotonicMs());
+    this->answerOwed = true;
 }
 
 void MercuryManager::unregisterMercuryCallback(uint64_t seqId)
@@ -108,7 +128,7 @@ uint32_t MercuryManager::requestAudioKey(std::vector<uint8_t> trackId, std::vect
     this->audioKeySequence += 1;
 
     // Used for broken connection detection
-    this->lastRequestMs = monotonicMs();
+    noteRequest();
     this->session->shanConn->sendPacket(static_cast<uint8_t>(MercuryType::AUDIO_KEY_REQUEST_COMMAND), buffer);
     return sequence;
 }
@@ -218,7 +238,7 @@ std::shared_ptr<AudioChunk> MercuryManager::fetchAudioChunk(std::vector<uint8_t>
     // player waited for it forever) and its date outlived it (a reconnect).
     auto chunk = this->audioChunkManager->registerNewChunk(this->audioChunkSequence, audioKey, startPos, endPos);
     this->audioChunkSequence += 1;
-    this->lastRequestMs = monotonicMs();
+    noteRequest();
     this->session->shanConn->sendPacket(static_cast<uint8_t>(MercuryType::AUDIO_CHUNK_REQUEST_COMMAND), buffer);
     return chunk;
 }
@@ -239,7 +259,8 @@ void MercuryManager::reconnect()
     {
         std::lock_guard<std::mutex> guard(this->sessionMutex);
         this->connected = false;
-        this->lastRequestMs = kNoRequest;
+        this->answerOwed = false;
+        this->owedSinceMs = 0;
         lost = std::move(this->session);
     }
     // Every range asked before `connected` changed is registered by now.
@@ -266,7 +287,7 @@ void MercuryManager::reconnect()
             // came back without a pause.
             refused = fresh->authenticate(this->lastAuthBlob).empty();
             if (refused) throw std::runtime_error("Login refused");
-            this->lastPingMs = monotonicMs();
+            this->lastPingMs = this->lastHeardMs = monotonicMs();
             fresh->shanConn->conn->timeoutHandler = [this]() {
                 return this->timeoutHandler();
             };
@@ -322,6 +343,7 @@ void MercuryManager::runTask()
         try
         {
             packet = this->session->shanConn->recvPacket();
+            this->lastHeardMs = monotonicMs();
         }
         catch (...)
         {
@@ -348,7 +370,7 @@ void MercuryManager::runTask()
         {
             // updateQueue can be waiting on this very header. A failure
             // must release the wait from the receive side too.
-            this->lastRequestMs = kNoRequest;
+            this->answerOwed = false;
             bool failed = static_cast<MercuryType>(packet->command) == MercuryType::AUDIO_CHUNK_FAILURE_RESPONSE;
             this->audioChunkManager->handleChunkData(std::move(packet->data), failed);
         }
@@ -419,7 +441,7 @@ void MercuryManager::handlePacket(Packet &packet) {
     case MercuryType::AUDIO_KEY_FAILURE_RESPONSE:
     case MercuryType::AUDIO_KEY_SUCCESS_RESPONSE:
     {
-        this->lastRequestMs = kNoRequest;
+        this->answerOwed = false;
 
         if (packet.data.size() < 4)
         {
@@ -445,7 +467,7 @@ void MercuryManager::handlePacket(Packet &packet) {
     case MercuryType::SUB:
     case MercuryType::UNSUB:
     {
-        this->lastRequestMs = kNoRequest;
+        this->answerOwed = false;
         auto response = std::make_unique<MercuryResponse>(packet.data);
         if (response->parts.size() > 0)
         {
@@ -510,7 +532,7 @@ uint64_t MercuryManager::execute(MercuryType method, std::string uri, mercuryCal
         method = MercuryType::SEND;
         // A song waits for this answer. Upstream dated the key and the audio
         // only: next on a silent link loaded until the ping was late, 2 min.
-        this->lastRequestMs = monotonicMs();
+        noteRequest();
     }
 
     auto headerBytes = pbEncode(Header_fields, &tempMercuryHeader);

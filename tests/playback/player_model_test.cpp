@@ -155,6 +155,9 @@ void tellsHowLongItWaits() {
     m.setLoading(true);
     after(700);
     NEAR(m.snapshot().waitedMs, 700);
+    m.setLoading(true);
+    after(300);
+    NEAR(m.snapshot().waitedMs, 1000);
     m.setLoading(false);
     CHECK_EQ(m.snapshot().waitedMs, 0);
 }

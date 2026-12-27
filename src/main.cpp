@@ -586,7 +586,10 @@ void load_config(GUI *gui) {
             configMan->save();
         };
         if (gui->cspot_started) {
-            queue_cspot(apply);
+            queue_cspot([apply] {
+                apply();
+                spircController->prepareNextAgain();
+            });
         } else {
             apply();
         }

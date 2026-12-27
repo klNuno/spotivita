@@ -27,6 +27,7 @@ check draw_clip_test src/DrawClip.cpp & jobs+=($!)
 check picture_test src/Picture.cpp & jobs+=($!)
 check mosaic_test & jobs+=($!)
 check mdns_test -Ipatch & jobs+=($!)
+check cli_file_test src/CliFile.cpp -Icspot/cspot/include -Icspot/cspot/bell/include -Wl,--wrap=rename -pthread & jobs+=($!)
 failed=0
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
 python3 tests/check_tls.py || failed=1

@@ -13,6 +13,17 @@
 void spotivita_fail_next_write() {}
 
 namespace {
+// Whether a second connection gets through, and what it was asked.
+std::atomic<bool> networkAnswers{true};
+std::atomic<int> looks{0};
+}  // namespace
+bool spotivita_network_answers() {
+    looks++;
+    return networkAnswers;
+}
+void spotivita_end_probe() { looks = 0; }
+
+namespace {
 
 template <class Ready>
 bool within(int ms, Ready ready) {
@@ -94,7 +105,7 @@ int main() {
     CHECK(within(3000, [] { return reconnected == 2; }));
 
     // The same for a song's page, which next asks for.
-    mercuryCallback page = [](std::unique_ptr<MercuryResponse>) {};
+    static mercuryCallback page = [](std::unique_ptr<MercuryResponse>) {};
     manager->execute(MercuryType::GET, "hm://metadata/3/track/00", page);
     CHECK(within(3000, [] { return reconnected == 3; }));
     manager->execute(MercuryType::GET, "hm://metadata/3/track/00", page);
@@ -141,6 +152,28 @@ int main() {
     Server::noWifi = false;
     CHECK(within(1000, [] { return reconnected == 6; }));
 
+    // The whole network is silent, as a Vita's Wi-Fi is for up to 12 s, and
+    // then delivers what it held: the same link goes on.
+    manager->updateQueue(100);
+    networkAnswers = false;
+    manager->execute(MercuryType::GET, "hm://metadata/3/track/00", page);
+    sleepMs(2 * AUDIOCHUNK_TIMEOUT_MS);
+    CHECK(looks > 0);
+    CHECK_EQ(reconnected.load(), 6);
+    Server::answers = true;
+    CHECK(within(1000, [] { return looks == 0; }));
+    sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
+    CHECK_EQ(reconnected.load(), 6);
+    // It never comes back, and what is asked again meanwhile changes nothing.
+    std::thread again([] {
+        for (int i = 0; i < 20; i++) {
+            manager->execute(MercuryType::GET, "hm://metadata/3/track/00", page);
+            sleepMs(200);
+        }
+    });
+    CHECK(within(LINK_SILENCE_MS + 500, [] { return reconnected == 7; }));
+    again.join();
+
     manager->stop();
-    return check_report("link", 1);
+    return check_report("link", 2);
 }

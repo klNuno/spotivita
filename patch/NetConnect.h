@@ -54,4 +54,45 @@ inline int connectWithin(const struct sockaddr *address, socklen_t length, int c
     return fd;
 }
 
+// Whether the network still answers while a link says nothing: a second
+// connection to the same address, of which nothing is sent.
+class Probe {
+ public:
+    ~Probe() { end(); }
+    void end() {
+        if (fd_ >= 0) close(fd_);
+        fd_ = -1;
+        answered_ = false;
+    }
+    // Asked every second or so. True from the second look that finds it
+    // connected: what the silent link holds comes in at the same moment, and
+    // has that second to be read.
+    bool answers(const struct sockaddr *address, socklen_t length) {
+        if (answered_) return true;
+        if (fd_ < 0) {
+            fd_ = socket(address->sa_family, SOCK_STREAM, 0);
+            if (fd_ < 0) return false;
+            setBlocking(fd_, false);
+            if (connect(fd_, address, length) != 0 && errno != EINPROGRESS && errno != EWOULDBLOCK && errno != EAGAIN) {
+                end();
+            }
+            return false;
+        }
+        struct pollfd wait = {fd_, POLLOUT, 0};
+        if (poll(&wait, 1, 0) <= 0) return false;
+        int error = 0;
+        socklen_t size = sizeof error;
+        if (getsockopt(fd_, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&error), &size) != 0 || error != 0) {
+            end();   // refused by the console itself when it has no Wi-Fi: again
+            return false;
+        }
+        answered_ = true;
+        return false;
+    }
+
+ private:
+    int fd_ = -1;
+    bool answered_ = false;
+};
+
 }  // namespace spotivita

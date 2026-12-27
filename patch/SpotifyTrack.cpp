@@ -8,6 +8,8 @@
 
 // Between two looks at the file header of a track that opens.
 #define STREAM_POLL_MS 20
+// The same while there is no link to move it on.
+#define STREAM_AWAY_MS 250
 
 // Metadata fields are optional: nanopb leaves a missing one NULL.
 static std::vector<uint8_t> bytesOf(const pb_bytes_array_t *array)
@@ -312,7 +314,7 @@ void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint
 void SpotifyTrack::openStream()
 {
     if (this->failed || this->audioStream->byteStream->poll(this->positionBaseMs == 0)) return;
-    this->manager->runLater(STREAM_POLL_MS, [this]() { this->openStream(); }, this);
+    this->manager->runLater(this->manager->isConnected() ? STREAM_POLL_MS : STREAM_AWAY_MS, [this]() { this->openStream(); }, this);
 }
 
 void SpotifyTrack::sendKeyRequest()

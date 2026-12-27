@@ -4,6 +4,7 @@
 #include <netinet/tcp.h>
 #include <errno.h>
 #include <atomic>
+#include <mutex>
 #include <stdexcept>
 #include "Logger.h"
 #include "NetConnect.h"
@@ -47,6 +48,20 @@ PlainConnection::~PlainConnection()
 // time: the app's first, then MercuryManager's.
 static std::string lastAp;
 static struct sockaddr_in lastAddress;
+
+// For MercuryManager's timeout handler, which a write calls as well as a read.
+static std::mutex probeMutex;
+static spotivita::Probe probe;
+bool spotivita_network_answers()
+{
+    std::lock_guard<std::mutex> guard(probeMutex);
+    return !lastAp.empty() && probe.answers((struct sockaddr *)&lastAddress, sizeof(lastAddress));
+}
+void spotivita_end_probe()
+{
+    std::lock_guard<std::mutex> guard(probeMutex);
+    probe.end();
+}
 
 void PlainConnection::connectToAp(std::string apAddress)
 {

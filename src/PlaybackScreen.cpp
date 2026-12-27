@@ -107,6 +107,10 @@ const ImU32 BLANK_TINT = IM_COL32(83, 83, 83, 255);
 // a failure.
 const size_t PICTURE_SONGS = 100;
 const uint64_t PICTURE_RETRY_US = 10000000ULL;
+// The same for the song of another device.
+const uint64_t REMOTE_RETRY_US = 2000000ULL;
+// Waits double after each failure, this many times.
+const int RETRY_DOUBLINGS = 5;
 // Consecutive spclient failures before a name/metadata burst gives up: past
 // that the network is down and grinding on only starves Mercury.
 const int MAX_FAIL_STREAK = 5;
@@ -888,9 +892,11 @@ void PlaybackScreen::askPicture(Playlist *list) {
         std::vector<std::string> uris = songs, covers;
         std::string url;
         bool ok = true, own = false;
+        long status = 0;
         if (uris.empty()) {
             const ApiResult answer = g->api.get_playlist(idFromUri(uri, SPOTIFY_PLAYLIST_HEADER), PICTURE_SONGS);
             ok = answer.ok();
+            status = answer.status;
             if (ok) {
                 url = parseListHeader(answer.body).picture;
                 own = !url.empty();
@@ -905,20 +911,28 @@ void PlaybackScreen::askPicture(Playlist *list) {
             const std::vector<std::string> batch(uris.begin() + at, uris.begin() + std::min(uris.size(), at + count));
             const ApiResult answer = g->api.get_tracks_metadata(batch);
             ok = answer.ok();
+            status = answer.status;
             if (!ok) break;
             std::map<std::string, TrackMeta> metas;
             parseExtendedMetadata(answer.body, &metas);
             for (const auto &song : batch) addCover(&covers, metas[song].coverUrl);
         }
         if (ok && !own) url = playlistMosaic(covers);
-        g->net.deliver([this, uri, url, ok, own] {
+        // Private, deleted: Spotify will not say more later.
+        const bool refused = status >= 400 && status < 500 && status != 401 && status != 408 && status != 429;
+        g->net.deliver([this, uri, url, ok, own, refused] {
             const int i = findPlaylist(playlists, uri);
             if (i < 0) return;
             auto &found = playlists[i].picture;
             const uint64_t now = sceKernelGetProcessTimeWide();
             found.asking = false;
+            if (refused) {
+                found.known = true;
+                return;
+            }
             if (!ok) {
-                found.retryAtUs = now + PICTURE_RETRY_US;
+                found.retryAtUs = now + (PICTURE_RETRY_US << found.failures);
+                if (found.failures < RETRY_DOUBLINGS) found.failures++;
                 return;
             }
             found.known = true;
@@ -1001,7 +1015,7 @@ void PlaybackScreen::fetchCover(const std::string &url) {
         });
         // On screen first.
         if (!file.empty()) CliFile().writeFile(file, bytes);
-    });
+    }, true);   // before the thumbnails
 }
 
 void PlaybackScreen::loadLibrary() {
@@ -1382,7 +1396,8 @@ void PlaybackScreen::setSort(int mode) {
     } else {
         sortPrefs[pl.uri] = {pl.sort, pl.sortDesc};
     }
-    save(SORT_PREFS_PATH, sortPrefsJson(sortPrefs));
+    // At once: a few hundred bytes, for a choice somebody just made.
+    CliFile().writeFile(SORT_PREFS_PATH, sortPrefsJson(sortPrefs));
     viewDirty = true;
     scrollToRow = 0;
 }
@@ -1531,6 +1546,10 @@ void PlaybackScreen::tickConnect(const PlayerModel::Snapshot& local) {
             fetchRemoteTrack(s.trackUri);
         }
     }
+    if (remoteTrack.retryAtUs != 0 && now >= remoteTrack.retryAtUs && remoteTrack.uri == remote.trackUri &&
+        otherActive()) {
+        fetchRemoteTrack(remote.trackUri);
+    }
     if (!localPlaying || !otherActive() || !remote.playing) return;
     if (remoteStartUs > localStartUs) {
         // The other device started last: this one steps aside, like Spotify.
@@ -1568,16 +1587,23 @@ PlayerModel::Snapshot PlaybackScreen::remoteSnapshot() const {
 }
 
 void PlaybackScreen::fetchRemoteTrack(const std::string &uri) {
+    const int failures = remoteTrack.uri == uri ? remoteTrack.failures : 0;
     remoteTrack = RemoteTrack();
     remoteTrack.uri = uri;
+    remoteTrack.failures = failures;
     GUI *g = gui;
     gui->net.post([this, g, uri] {
         ApiResult m = g->api.get_tracks_metadata({uri});
         std::map<std::string, TrackMeta> metas;
         if (m.ok()) parseExtendedMetadata(m.body, &metas);
         const TrackMeta t = metas[uri];
-        g->net.deliver([this, uri, t] {
+        g->net.deliver([this, uri, t, ok = m.ok()] {
             if (remoteTrack.uri != uri) return;
+            if (!ok) {
+                remoteTrack.retryAtUs = sceKernelGetProcessTimeWide() + (REMOTE_RETRY_US << remoteTrack.failures);
+                if (remoteTrack.failures < RETRY_DOUBLINGS) remoteTrack.failures++;
+                return;
+            }
             remoteTrack.settled = true;
             remoteTrack.name = t.name;
             remoteTrack.artist = t.artist;

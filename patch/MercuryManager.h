@@ -30,6 +30,8 @@
 #define AUDIOCHUNK_TIMEOUT_MS 5 * 1000
 // Pause after a first failure. The next ones wait longer, up to five times this.
 #define RECONNECTION_RETRY_MS 1000
+// The longest silence of a link that may still live, see timeoutHandler().
+#define LINK_SILENCE_MS 15 * 1000
 // Spotivita: a key request with no answer by then fails with kKeyTimeoutCode
 // and its track retries.
 #define AUDIO_KEY_TIMEOUT_MS 8 * 1000
@@ -79,12 +81,14 @@ private:
   std::deque<std::unique_ptr<Packet>> queue;
   std::mutex packetMutex;
   std::unique_ptr<WrappedSemaphore> queueSemaphore;
-  // monotonicMs() of the last request (kNoRequest once answered) and of the
-  // last ping. The server-synced clock jumped at the first ping when the
-  // console's was off, which read as a dead link.
-  static constexpr uint64_t kNoRequest = UINT64_MAX;
-  std::atomic<uint64_t> lastRequestMs{kNoRequest};
+  // A link that owes an answer and says nothing. All in monotonicMs(): the
+  // server-synced clock jumped at the first ping when the console's was off,
+  // which read as a dead link.
+  std::atomic<bool> answerOwed{false};
+  std::atomic<uint64_t> owedSinceMs{0};   // 0: nothing is
+  std::atomic<uint64_t> lastHeardMs{0};
   std::atomic<uint64_t> lastPingMs{0};
+  void noteRequest();
   uint64_t sequenceId;
   uint32_t audioKeySequence;
   // Spotivita: one entry per pending key request, answered by sequence id.

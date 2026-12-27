@@ -36,9 +36,8 @@ public:
     // One packet, on the manager's thread. Public for tests/playback.
     void processPacket(const std::vector<uint8_t> &data, bool failed);
 
-    // Last sign of a link that owes us audio: the newest request or packet of the
-    // ranges somebody still waits for. 0 when nobody does.
-    uint64_t silentSinceMs();
+    // Whether somebody waits for a range, asked or half received.
+    bool waiting();
 
     // Fails every chunk still waiting for data: the link is gone.
     void failAllChunks();
