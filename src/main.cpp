@@ -19,7 +19,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>  // NOLINT
@@ -669,8 +668,11 @@ class MenuLogger : public bell::AbstractLogger {
 std::string spotivita_ap_override() {
     std::string ap;
 #ifdef SPOTIVITA_DEVKIT
-    std::ifstream in("ux0:data/cspot/ap_override");
-    std::getline(in, ap);
+    if (std::FILE *in = std::fopen("ux0:data/cspot/ap_override", "r")) {
+        char line[128];
+        if (std::fgets(line, sizeof line, in) != nullptr) ap = line;
+        std::fclose(in);
+    }
     while (!ap.empty() && isspace(static_cast<unsigned char>(ap.back()))) ap.pop_back();
 #endif
     return ap;
@@ -683,6 +685,10 @@ bool devkit_drop_link(bool writeOnly) {
     return m != nullptr && m->isRunning && m->dropLink(writeOnly);
 }
 #endif
+
+// The library's own prints the exception, in a mangler of 100 KB, to a console
+// that shows nothing. The crash dump names the place all the same.
+void __gnu_cxx::__verbose_terminate_handler() { abort(); }
 
 int main(void) {
     // Create the data dir before opening the log file, otherwise init_logger's

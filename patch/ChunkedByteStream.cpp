@@ -20,7 +20,7 @@
 #define CHUNK_WAIT_SLICE_MS 50
 
 // First range: 64 KB start the music sooner than a whole chunk. Last range:
-// the Vorbis reader looks for the end of the file before it plays.
+// a Vorbis reader that does not know how long the song is looks for it there.
 #define HEADER_BYTES 0x10000
 #define TAIL_BYTES 0x4000
 
@@ -106,11 +106,11 @@ void ChunkedByteStream::advanceOpen() {
         fileSize = announced;
         chunks.push_back(header);
         if (fileSize > HEADER_BYTES) {
-            // On an AES block boundary. Kept for the whole track, like the
-            // first range: every seek reads the end of the file again.
+            // On an AES block boundary, and kept for the whole track like the
+            // first range.
             size_t tail = fileSize > TAIL_BYTES ? fileSize - TAIL_BYTES : 0;
             tail = std::max<size_t>(HEADER_BYTES, (tail + 15) / 16 * 16);
-            if (tail < fileSize) {
+            if (readsEnd && tail < fileSize) {
                 auto end = mercuryManager->fetchAudioChunk(fileId, audioKey, tail / 4, fileSize / 4);
                 end->keepInMemory = true;
                 chunks.push_back(end);

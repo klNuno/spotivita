@@ -159,6 +159,49 @@ void queueCountsCuts() {
     consumer.join();
 }
 
+// After a cut the sound waits for half the ring, or for all there is; a flush
+// ends that wait.
+void queueStartsAgainWithAReserve() {
+    AudioOutputQueue q(128, 16);
+    std::atomic<int> popped{0};
+    std::thread consumer([&] {
+        uint8_t block[16];
+        while (q.popBlock(block)) popped++;
+    });
+    auto a = pattern(64, 0);
+    const auto reaches = [&](int blocks) {
+        for (int i = 0; i < 400 && popped.load() < blocks; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return popped.load() == blocks;
+    };
+    const auto since = [](std::chrono::steady_clock::time_point from) { return std::chrono::steady_clock::now() - from; };
+    q.push(a.data(), 16);
+    CHECK(reaches(1));   // the start waits for nothing
+    // Dry now. Three blocks one by one are not enough, the fourth is.
+    for (int i = 0; i < 3; i++) {
+        q.push(a.data(), 16);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        CHECK_EQ(popped.load(), 1);
+    }
+    auto pushed = std::chrono::steady_clock::now();
+    q.push(a.data(), 16);
+    CHECK(reaches(5));
+    CHECK(since(pushed) < std::chrono::milliseconds(300));
+    // The last block of a song comes out without more behind it.
+    q.push(a.data(), 16);
+    CHECK(reaches(6));
+    // A skip meanwhile: the next song starts at once.
+    q.push(a.data(), 16);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    q.flush();
+    pushed = std::chrono::steady_clock::now();
+    q.push(a.data(), 16);
+    CHECK(reaches(7));
+    CHECK(since(pushed) < std::chrono::milliseconds(300));
+    q.close();
+    consumer.join();
+}
+
 void queueFlushFreesPush() {
     AudioOutputQueue q(32, 16);
     q.setPaused(true);
@@ -249,8 +292,9 @@ int main() {
     queueBlocks();
     queuePauseHolds();
     queueCountsCuts();
+    queueStartsAgainWithAReserve();
     queueFlushFreesPush();
     queueCloseEndsBoth();
     queueStreamsInOrder();
-    return check_report("audio_queue", 9);
+    return check_report("audio_queue", 10);
 }

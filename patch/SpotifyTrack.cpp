@@ -304,7 +304,7 @@ void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint
     sendKeyRequest();
     // The start of the file travels with the key instead of after it: a song
     // starts one round trip sooner.
-    this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, this->manager, position_ms, isPaused);
+    this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, this->manager, position_ms, this->durationMs, isPaused);
     openStream();
 }
 

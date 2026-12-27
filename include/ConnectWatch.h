@@ -38,7 +38,9 @@ class ConnectWatch {
     explicit ConnectWatch(API *api) : api_(api) {}
     void start();
     ConnectState snapshot() const;
-    unsigned version() const;      // of the snapshot, without the copy
+    // Of the snapshot, without the copy. GUI thread, all the time: it drops a
+    // state that nothing confirms any more.
+    unsigned version();
     std::string debugJson() const;
 
     // Asks device targetId to pause, resume, skip_next, skip_prev or seek_to
@@ -64,6 +66,7 @@ class ConnectWatch {
     std::atomic<bool> started_{false};
     mutable std::mutex mutex_;
     ConnectState state_;
+    uint64_t lostAtUs_ = 0;        // when the last session ended, 0 while one listens
     std::string status_ = "idle";
     std::string connectionId_;
     std::string hobsId_;

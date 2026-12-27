@@ -14,7 +14,11 @@
 // the decoder then works in bursts of about 0.4 s and sleeps in between,
 // instead of waking 43 times a second.
 
+// After a cut, the sound starts again with half a ring: a block at a time, as
+// they came in, was a rattle.
+
 #include <algorithm>
+#include <chrono>              // NOLINT
 #include <condition_variable>  // NOLINT
 #include <cstddef>
 #include <cstdint>
@@ -25,7 +29,8 @@
 class AudioOutputQueue {
  public:
     AudioOutputQueue(size_t capacity, size_t blockBytes)
-        : ring_(capacity), block_(blockBytes), refill_(std::max(blockBytes, capacity / 4)) {}
+        : ring_(capacity), block_(blockBytes), refill_(std::max(blockBytes, capacity / 4)),
+          resume_(std::max(blockBytes, capacity / 2)) {}
 
     // Copies `bytes`, waiting for room. Returns fewer when a flush or close
     // happened meanwhile: the rest belonged to the dropped audio.
@@ -36,6 +41,7 @@ class AudioOutputQueue {
         while (done < bytes && !closed_ && epoch == epoch_) {
             size_t n = ring_.write(data + done, bytes - done);
             done += n;
+            pushed_ += n;
             if (n > 0) data_.notify_one();
             if (done == bytes) break;
             room_.wait(lock, [&] {
@@ -51,9 +57,22 @@ class AudioOutputQueue {
     bool popBlock(uint8_t *out) {
         std::unique_lock<std::mutex> lock(mutex_);
         // Running dry while it plays is a cut in the sound.
-        if (flowing_ && !paused_ && ring_.size() < block_) cuts_++;
-        data_.wait(lock, [&] { return closed_ || (!paused_ && ring_.size() >= block_); });
-        if (closed_) return false;
+        if (flowing_ && !paused_ && ring_.size() < block_) {
+            cuts_++;
+            dry_ = true;
+        }
+        while (true) {
+            data_.wait(lock, [&] { return closed_ || (!paused_ && ring_.size() >= block_); });
+            if (closed_) return false;
+            if (!dry_ || ring_.size() >= resume_) break;
+            // Nothing more for a while: the end of a song, or all there is.
+            const uint64_t pushed = pushed_;
+            const bool moved = data_.wait_for(lock, std::chrono::milliseconds(kQuietMs), [&] {
+                return closed_ || paused_ || !dry_ || pushed != pushed_;
+            });
+            if (!moved) break;
+        }
+        dry_ = false;
         flowing_ = true;
         ring_.read(out, block_);
         if (ring_.available() >= refill_) room_.notify_one();
@@ -75,8 +94,10 @@ class AudioOutputQueue {
         std::lock_guard<std::mutex> guard(mutex_);
         ring_.emptyBuffer();
         flowing_ = false;
+        dry_ = false;
         epoch_++;
         room_.notify_one();
+        data_.notify_one();
     }
 
     void close() {
@@ -102,15 +123,20 @@ class AudioOutputQueue {
     size_t capacity() const { return ring_.capacity(); }
 
  private:
+    static constexpr int kQuietMs = 500;
+
     mutable std::mutex mutex_;
     std::condition_variable room_;
     std::condition_variable data_;
     CircularBuffer ring_;
     const size_t block_;
     const size_t refill_;   // free bytes that wake a push waiting for room
+    const size_t resume_;   // queued bytes that end a cut
     bool paused_ = false;
     bool closed_ = false;
     bool flowing_ = false;   // a block left since the last flush
+    bool dry_ = false;       // cut, and not started again yet
+    uint64_t pushed_ = 0;    // bytes ever queued
     uint32_t cuts_ = 0;
     uint64_t epoch_ = 0;   // bumped by flush
 };

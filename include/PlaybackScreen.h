@@ -15,6 +15,7 @@
 #include "Lyrics.h"
 #include "Picture.h"
 #include "ConnectWatch.h"
+#include "RemotePresses.h"
 #include "Catalog.h"
 #include "Thumbs.h"
 #include "SongCovers.h"
@@ -385,6 +386,7 @@ class PlaybackScreen: public Screen {
     // This Vita's player, brought up to date before each frame.
     PlayerModel::Snapshot local;
     RemoteTrack remoteTrack;
+    RemotePresses presses;         // for the other device, on their way
     bool remoteMode = false;       // the pane shows the other device this frame
     // Who started playing last, in process time: another device (a cluster
     // named it active and playing) or this Vita (its player left pause).

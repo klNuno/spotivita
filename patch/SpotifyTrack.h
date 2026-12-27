@@ -3,11 +3,9 @@
 
 #include <memory>
 #include <vector>
-#include <iostream>
 #include "MercuryManager.h"
 #include "Utils.h"
 #include "MercuryResponse.h"
-#include <fstream>
 #include "Crypto.h"
 #include <functional>
 #include "ChunkedAudioStream.h"

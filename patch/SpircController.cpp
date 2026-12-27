@@ -4,6 +4,13 @@
 #include "SpotifyTrack.h"
 #include <cstring>
 
+// The account is told the whole queue, about 10 KB for a hundred songs.
+#define TELL_EVERY_MS 250
+// The same while the network takes nothing.
+#define TELL_AGAIN_MS 50
+// A song that is still silent after this can be asked for again.
+#define LOAD_PATIENCE_MS 15000
+
 SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
                                  std::string username,
                                  std::shared_ptr<AudioSink> audioSink) {
@@ -26,6 +33,7 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
 
     player->flushOutput = [this]() { flushAudio(); };
     player->positionDecoded = [this](uint32_t positionMs) {
+        if (!loading) starting = false;   // else the end of the song before
         if (!inTransition) positionDecoded(positionMs);
     };
 
@@ -35,6 +43,7 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
 
 SpircController::~SpircController() {
     cancelTransition();
+    manager->cancelRunLater(&untold);
     manager->cancelRunLater(this);
 }
 
@@ -249,7 +258,9 @@ void SpircController::disconnect(void) {
     skipTo();
     player->dropPreload();
     state->setActive(false);
-    notify();
+    // Now: no pass of this thread follows it.
+    manager->cancelRunLater(&untold);
+    sendCmd(MessageType_kMessageTypeNotify);
     // Send the event at the end at it might be a last gasp
     sendEvent(CSpotEventType::DISC);
 }
@@ -292,12 +303,24 @@ void SpircController::setRemoteVolume(int volume) {
 // The end of a track takes endOfFileCallback instead and stays gapless.
 void SpircController::skipTo() {
     cancelTransition();
+    starting = false;
     // Nothing decodes between a natural end and the next load: the sink then
     // holds the end of the last track, which plays out (the app's next part
     // of a long list starts this way).
     bool playing = !player->isIdle();
     player->cancelCurrentTrack();
     if (playing) flushAudio();
+}
+
+// Pressed again, a song that takes a few seconds to come started over each time,
+// from its first request.
+bool SpircController::aboutToPlay(const pb_bytes_array_t *gid) const {
+    const State &queue = state->innerFrame.state;
+    if (!starting || reloadOnPlay || issueShown || loadPositionMs != 0) return false;
+    if (MercuryManager::monotonicMs() - loadedAtMs > LOAD_PATIENCE_MS) return false;
+    if (gid == NULL || queue.playing_track_index >= queue.track_count) return false;
+    const pb_bytes_array_t *own = queue.track[queue.playing_track_index].gid;
+    return own != NULL && own->size == gid->size && memcmp(own->bytes, gid->bytes, gid->size) == 0;
 }
 
 // Next and previous count from the song on screen. False without a queue.
@@ -323,6 +346,12 @@ void SpircController::nextSong() {
 }
 
 void SpircController::prevSong() {
+    const State &queue = state->innerFrame.state;
+    // Nothing comes before the first song.
+    if (queue.track_count != 0 && queue.playing_track_index == 0 && !queue.repeat && aboutToPlay(queue.track[0].gid)) {
+        if (isPaused()) setPause(false);
+        return;
+    }
     if (!leaveSong()) return;
     state->prevTrack();
     loadTrack();
@@ -536,14 +565,14 @@ void SpircController::playTracks(const std::vector<std::string> &uris,
 
     // The local list is already in play order. Reordering it must not
     // restart the decoder or shuffle its window a second time.
-    if (reorder) player->dropPreload();
-    else {
-        state->setActive(true);
-        skipTo();
-    }
+    const bool goesOn = !reorder && aboutToPlay(rs.track[start].gid);
+    if (!reorder) state->setActive(true);
+    if (reorder || goesOn) player->dropPreload();
+    else skipTo();
     replaceQueue();
     state->innerFrame.state.shuffle = shuffled;
-    if (reorder) {
+    if (reorder || goesOn) {
+        if (goesOn && isPaused()) setPause(false);
         notify();
         return;
     }
@@ -572,6 +601,7 @@ void SpircController::seek(uint32_t positionMs) {
     // In this order: the decoder flushes again right before it moves, and what
     // it pushes after that is the new position.
     flushAudio();
+    if (!loading) starting = false;   // pressed again, the song starts over
     player->seekMs(positionMs);
     notify();
 }
@@ -607,8 +637,9 @@ void SpircController::loadTrack(uint32_t position_ms, bool isPaused, bool again)
     reloadOnPlay = queueOver = false;
     state->setPlaybackState(PlaybackState::Loading);
     pausedWhileLoading = isPaused;
-    loading = true;
+    loading = starting = true;
     loadPositionMs = position_ms;
+    loadedAtMs = MercuryManager::monotonicMs();
     std::function<void()> loadedLambda = [this, position_ms]() {
         // Loading finished, notify that playback started. The last pause or
         // play asked while it loaded (a tap, the sleep timer) holds.
@@ -624,8 +655,27 @@ void SpircController::loadTrack(uint32_t position_ms, bool isPaused, bool again)
                        isPaused);
 }
 
+// Upstream sent the queue at each press, twice when a song started, on the
+// thread that answers the next press. Only the last word counts.
 void SpircController::notify() {
-    this->sendCmd(MessageType_kMessageTypeNotify);
+    if (untold) return;
+    untold = true;
+    const uint64_t now = MercuryManager::monotonicMs();
+    const uint64_t due = toldAtMs + TELL_EVERY_MS;
+    tellIn(due > now ? due - now : 0);
+}
+
+void SpircController::tellIn(uint32_t delayMs) {
+    manager->runLater(delayMs, [this]() {
+        // Behind a frame that has not left the console, this one waits too.
+        if (!manager->flush()) {
+            tellIn(TELL_AGAIN_MS);
+            return;
+        }
+        untold = false;
+        toldAtMs = MercuryManager::monotonicMs();
+        sendCmd(MessageType_kMessageTypeNotify);
+    }, &untold);
 }
 
 void SpircController::sendEvent(CSpotEventType eventType, std::variant<TrackInfo, int, bool> data) {

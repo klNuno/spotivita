@@ -1,6 +1,7 @@
 #include "Login5.h"
 
 #include "Utils.h"
+#include <mbedtls/sha1.h>
 #include <psp2/kernel/processmgr.h>
 #include <cstdlib>
 
@@ -9,7 +10,6 @@
 #include <vector>
 
 #include <Logger.h>
-#include "Crypto.h"
 
 // Hand-rolled minimal protobuf + the login5/clienttoken request flow. The
 // messages involved are tiny and fixed-shape, so a full nanopb wiring would be
@@ -136,13 +136,6 @@ bool httpPost(const std::string &url, const std::string &body, const Headers &he
 // Hashcash proof of work (matches go-librespot / librespot)
 // ----------------------------------------------------------------------------
 
-void sha1(Crypto &c, const uint8_t *d, size_t n, uint8_t out[20]) {
-    c.sha1Init();
-    c.sha1Update(std::vector<uint8_t>(d, d + n));
-    std::vector<uint8_t> v = c.sha1FinalBytes();
-    memcpy(out, v.data(), 20);
-}
-
 int trailingZeros8(uint8_t b) {
     if (b == 0) return 8;
     int n = 0;
@@ -172,11 +165,10 @@ void increment8(uint8_t *d, int idx) {
     if (d[idx] == 0 && idx > 0) increment8(d, idx - 1);
 }
 
-void solveHashcash(Crypto &c, const std::vector<uint8_t> &loginCtx,
-                   const uint8_t *prefix, size_t prefixLen, int length,
-                   uint8_t suffix[16], int64_t *durSec, int32_t *durNanos) {
+void solveHashcash(const std::vector<uint8_t> &loginCtx, const uint8_t *prefix, size_t prefixLen,
+                   int length, uint8_t suffix[16], int64_t *durSec, int32_t *durNanos) {
     uint8_t ctxSum[20];
-    sha1(c, loginCtx.data(), loginCtx.size(), ctxSum);
+    mbedtls_sha1(loginCtx.data(), loginCtx.size(), ctxSum);
 
     memset(suffix, 0, 16);
     memcpy(suffix, ctxSum + 12, 8);  // seed suffix[0:8] from sha1(login_context)[12:20]
@@ -188,7 +180,7 @@ void solveHashcash(Crypto &c, const std::vector<uint8_t> &loginCtx,
     uint8_t sum[20];
     for (;;) {
         memcpy(buf.data() + prefixLen, suffix, 16);
-        sha1(c, buf.data(), buf.size(), sum);
+        mbedtls_sha1(buf.data(), buf.size(), sum);
         if (checkHashcash(sum, 20, length)) break;
         increment8(suffix, 7);
         increment8(suffix + 8, 7);
@@ -321,7 +313,6 @@ std::string login5_get_access_token(const std::string &clientId, const std::stri
     std::string clientToken = getClientToken(clientId, deviceId, ua);
     if (clientToken.empty()) return "";
 
-    Crypto crypto;
 
     std::vector<std::string> headers = {
         "Accept: application/x-protobuf",
@@ -415,7 +406,7 @@ std::string login5_get_access_token(const std::string &clientId, const std::stri
                     uint8_t suffix[16];
                     int64_t sec = 0;
                     int32_t nanos = 0;
-                    solveHashcash(crypto, loginContext, prefix, prefixLen, length, suffix, &sec, &nanos);
+                    solveHashcash(loginContext, prefix, prefixLen, length, suffix, &sec, &nanos);
                     CSPOT_LOG(info, "login5: solved hashcash (len=%d) in %llds %dns", length,
                               (long long)sec, nanos);  // NOLINT(runtime/int): printf %lld cast
 

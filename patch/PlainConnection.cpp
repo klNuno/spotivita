@@ -3,7 +3,7 @@
 #include <cstring>
 #include <netinet/tcp.h>
 #include <errno.h>
-#include <atomic>
+#include <algorithm>
 #include <mutex>
 #include <stdexcept>
 #include "Logger.h"
@@ -13,8 +13,11 @@
 // walked an uninitialised addrinfo list after a failed getaddrinfo (crash on
 // every reconnect attempt and at boot), spun on a closed socket (recv returns
 // 0 at once, errno kept a stale EAGAIN), and added a -1 read count to the
-// unsigned index. Every failure now throws, which MercuryManager::reconnect and
-// start_cspot turn into a retry after a pause.
+// unsigned index. Every failure to read now throws, which MercuryManager's
+// reconnect and the login turn into a retry after a pause.
+//
+// A write never waits for the network. Upstream's held the thread of the
+// buttons for as long as the Wi-Fi took nothing.
 
 // A packet bigger than this is a desynced stream, not a real packet.
 #define MAX_PACKET_SIZE (4 * 1024 * 1024)
@@ -24,6 +27,9 @@
 // Without a timeout handler (handshake, login), give up after this many
 // socket timeouts.
 #define MAX_BARE_TIMEOUTS 12
+// What a link that takes nothing may hold before it counts as dead: a dozen
+// queues of a hundred songs, on top of the console's own buffer.
+#define MAX_LEFT (128 * 1024)
 
 // Spotivita devkit ("netdrop write"): the next write fails, as a send on a
 // dead Wi-Fi link does.
@@ -65,7 +71,7 @@ void spotivita_end_probe()
 
 void PlainConnection::connectToAp(std::string apAddress)
 {
-    this->apSock = -1;
+    closeSocket();
     if (apAddress == lastAp)
     {
         this->apSock = spotivita::connectWithin((struct sockaddr *)&lastAddress, sizeof(lastAddress),
@@ -119,8 +125,8 @@ void PlainConnection::connectToAp(std::string apAddress)
                TCP_NODELAY,   /* name of option */
                (char *)&flag, /* the cast is historical cruft */
                sizeof(int));  /* length of option value */
-    // A full buffer holds the thread of the buttons: room for those pressed
-    // while the Wi-Fi is silent, a dozen queues.
+    // Room for what is pressed while the Wi-Fi is silent, a dozen queues: what
+    // does not fit waits for the next flush().
     int room = 64 * 1024;
     setsockopt(this->apSock, SOL_SOCKET, SO_SNDBUF, (char *)&room, sizeof(room));
     socklen_t length = sizeof(room);
@@ -174,20 +180,37 @@ static bool timedOut(const timeoutCallback &handler, int &bareTimeouts)
 std::vector<uint8_t> PlainConnection::readBlock(size_t size)
 {
     std::vector<uint8_t> buf(size);
-    size_t idx = 0;
+    readExact(buf.data(), size);
+    return buf;
+}
+
+// Out of a buffer: each packet of a song took three calls to the network.
+void PlainConnection::readExact(uint8_t *out, size_t size)
+{
     int retries = 0;
     int bareTimeouts = 0;
 
-    while (idx < size)
+    while (size > 0)
     {
+        if (this->rxPos < this->rxEnd)
+        {
+            const size_t count = std::min(size, this->rxEnd - this->rxPos);
+            memcpy(out, this->rx + this->rxPos, count);
+            this->rxPos += count;
+            out += count;
+            size -= count;
+            continue;
+        }
         if (this->apSock < 0)
         {
             throw std::runtime_error("Reconnection required");
         }
-        ssize_t n = recv(this->apSock, &buf[idx], size - idx, 0);
+        flush();
+        ssize_t n = recv(this->apSock, this->rx, sizeof(this->rx), 0);
         if (n > 0)
         {
-            idx += static_cast<size_t>(n);
+            this->rxPos = 0;
+            this->rxEnd = static_cast<size_t>(n);
             continue;
         }
         if (n == 0)
@@ -213,59 +236,76 @@ std::vector<uint8_t> PlainConnection::readBlock(size_t size)
             usleep(100 * 1000);
         }
     }
-    return buf;
 }
 
 size_t PlainConnection::writeBlock(const std::vector<uint8_t> &data)
 {
-    size_t idx = 0;
-    int retries = 0;
-    int bareTimeouts = 0;
-
+    std::lock_guard<std::mutex> guard(this->outMutex);
     if (failNextWrite.exchange(false))
     {
         throw std::runtime_error("Error in write (devkit)");
     }
-    while (idx < data.size())
+    if (this->left.size() + data.size() > MAX_LEFT)
+    {
+        throw std::runtime_error("Nothing goes out any more");
+    }
+    // In order: behind what is left from before.
+    const size_t sent = this->left.empty() ? push(data.data(), data.size()) : 0;
+    this->left.insert(this->left.end(), data.begin() + sent, data.end());
+    this->hasLeft = !this->left.empty();
+    return data.size();
+}
+
+bool PlainConnection::flush()
+{
+    if (!this->hasLeft) return true;
+    std::lock_guard<std::mutex> guard(this->outMutex);
+    try
+    {
+        this->left.erase(this->left.begin(), this->left.begin() + push(this->left.data(), this->left.size()));
+    }
+    catch (const std::exception &)
+    {
+        this->left.clear();
+        if (this->apSock >= 0) shutdown(this->apSock, SHUT_RDWR);
+    }
+    this->hasLeft = !this->left.empty();
+    return !this->hasLeft;
+}
+
+// Bytes the console takes right now (outMutex).
+size_t PlainConnection::push(const uint8_t *data, size_t size)
+{
+    size_t sent = 0;
+    while (sent < size)
     {
         if (this->apSock < 0)
         {
             throw std::runtime_error("Reconnection required");
         }
         // Upstream sent 64 bytes at a time, each its own Wi-Fi packet here.
-        ssize_t n = send(this->apSock, &data[idx], data.size() - idx, 0);
+        ssize_t n = send(this->apSock, data + sent, size - sent, MSG_DONTWAIT);
         if (n > 0)
         {
-            idx += static_cast<size_t>(n);
+            sent += static_cast<size_t>(n);
             continue;
         }
-        if (n == 0)
-        {
-            usleep(100 * 1000);   // nothing sent and no error: do not spin
-        }
-        switch (n == 0 ? EAGAIN : errno)
-        {
-        case EAGAIN:
-        case ETIMEDOUT:
-            if (timedOut(timeoutHandler, bareTimeouts))
-            {
-                throw std::runtime_error("Reconnection required");
-            }
-            break;
-        case EINTR:
-            break;
-        default:
-            CSPOT_LOG(error, "send failed, errno %d", errno);
-            if (retries++ > 4) throw std::runtime_error("Error in write");
-            usleep(100 * 1000);
-        }
+        if (n == 0 || errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT || errno == ENOBUFS) break;
+        if (errno == EINTR) continue;
+        CSPOT_LOG(error, "send failed, errno %d", errno);
+        throw std::runtime_error("Error in write");
     }
-
-    return data.size();
+    return sent;
 }
 
 void PlainConnection::closeSocket()
 {
+	this->rxPos = this->rxEnd = 0;
+	{
+		std::lock_guard<std::mutex> guard(this->outMutex);
+		this->left.clear();
+		this->hasLeft = false;
+	}
 	if (this->apSock < 0) return;
 
 	CSPOT_LOG(info, "Closing socket...");

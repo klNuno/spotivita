@@ -7,7 +7,6 @@
 
 #include "ZeroconfAuthenticator.h"
 #include "JSONObject.h"
-#include <sstream>
 #include <sys/select.h>
 #include <sys/types.h>
 #include <sys/stat.h>

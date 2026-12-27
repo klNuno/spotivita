@@ -123,6 +123,8 @@ const int PREV_RESTART_MS = 3000;
 // This Vita started playing last, yet the other device still plays after this
 // long: Spotify did not stop it, so the app asks it to pause.
 const uint64_t TAKEOVER_GRACE_US = 4000000ULL;
+// How long Spotify may take to learn that this Vita plays.
+const uint64_t OWN_START_US = 6000000ULL;
 
 const char *START_GROUP = "spotify:start-group:";
 const char *END_GROUP = "spotify:end-group:";
@@ -195,9 +197,8 @@ LibraryBuild loadPlaylistCache() {
     cJSON* root = cJSON_Parse(buf.c_str());
     if (!root) return out;
     cJSON* entries = cJSON_IsArray(root) ? root : cJSON_GetObjectItem(root, "entries");
-    int c = cJSON_IsArray(entries) ? cJSON_GetArraySize(entries) : 0;
-    for (int i = 0; i < c; i++) {
-        cJSON* it = cJSON_GetArrayItem(entries, i);
+    cJSON* it = nullptr;
+    cJSON_ArrayForEach(it, entries) {
         cJSON* nm = cJSON_GetObjectItem(it, "name");
         if (!cJSON_IsString(nm) || !nm->valuestring) continue;
         cJSON* pa = cJSON_GetObjectItem(it, "parent");
@@ -1504,7 +1505,11 @@ bool PlaybackScreen::otherActive() const {
 }
 
 bool PlaybackScreen::remoteShown(const PlayerModel::Snapshot& local) const {
-    return otherActive() && local.paused && !local.loading;
+    // A song just started here and paused: Spotify still names the device
+    // that played before.
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    const bool ownStart = localStartUs > remoteStartUs && now - localStartUs < OWN_START_US;
+    return otherActive() && local.paused && !local.loading && !ownStart;
 }
 
 void PlaybackScreen::tickConnect(const PlayerModel::Snapshot& local) {
@@ -1521,7 +1526,9 @@ void PlaybackScreen::tickConnect(const PlayerModel::Snapshot& local) {
         // playing; later clusters about the same playback change nothing.
         std::string playing = s.playing && otherActive() ? s.activeId : "";
         if (!playing.empty() && playing != otherPlayingId) remoteStartUs = now;
-        otherPlayingId = playing;
+        // Not when the news stopped: the first cluster after that would pass
+        // for a start and pause this Vita.
+        if (s.valid) otherPlayingId = playing;
         if (otherActive() && startsWith(s.trackUri, "spotify:track:") && s.trackUri != remoteTrack.uri) {
             fetchRemoteTrack(s.trackUri);
         }
@@ -1607,11 +1614,14 @@ void PlaybackScreen::remoteCommand(const std::string &endpoint, int64_t valueMs)
         if (endpoint != "seek_to") remote.playing = endpoint == "resume";
         if (endpoint == "resume") remoteStartUs = now;
     }
-    std::string target = remote.activeId, name = remote.deviceName;
+    if (!presses.press({remote.activeId, remote.deviceName, endpoint, valueMs, now})) return;
     GUI *g = gui;
-    gui->net.post([g, target, name, endpoint, valueMs] {
-        if (g->connect.command(target, endpoint, valueMs)) return;
-        g->net.deliver([g, name] { g->toast("Could not reach " + name + "."); });
+    gui->net.post([this, g] {
+        RemotePresses::Press press;
+        while (presses.next(&press, sceKernelGetProcessTimeWide())) {
+            if (g->connect.command(press.device, press.endpoint, press.valueMs)) continue;
+            g->net.deliver([g, name = press.name] { g->toast("Could not reach " + name + "."); });
+        }
     }, true);
 }
 

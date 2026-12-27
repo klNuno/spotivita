@@ -15,8 +15,14 @@ namespace Input {
 
 void init();
 
-// GUI thread, once per rendered frame: samples the hardware (or the injected
-// script), feeds ImGui and starts the ImGui frame. acceptInput=false while a
+// GUI thread, each turn of its loop: reads the pad and the panel. True while
+// something is held, moves or was pressed since the last frame.
+bool poll();
+// The same while the app is in the background, whose presses are not ours.
+void forget();
+
+// GUI thread, once per rendered frame: feeds ImGui with what poll() read (or
+// the injected script) and starts the ImGui frame. acceptInput=false while a
 // system dialog owns the screen.
 void new_frame(bool acceptInput);
 

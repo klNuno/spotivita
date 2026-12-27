@@ -90,6 +90,7 @@ private:
   std::atomic<uint64_t> lastPingMs{0};
   // The first word after a silence.
   std::atomic<uint64_t> resumedMs{0};
+  void send(uint8_t command, std::vector<uint8_t> &data);
   void noteRequest();
   void noteHeard();
   uint64_t sequenceId;
@@ -127,6 +128,8 @@ public:
   // and requestAudioKey() send nothing, fetchAudioChunk() returns a failed
   // chunk, and reconnectedCallback has to ask again for what still matters.
   bool isConnected() const { return connected; }
+  // Tries again what the network has not taken. True when nothing is left.
+  bool flush();
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryCallback &subscription, mercuryParts &payload);
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryCallback &subscription);
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryParts &payload);

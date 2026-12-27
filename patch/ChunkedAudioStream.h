@@ -42,17 +42,20 @@ private:
     int currentSection = 0;
 
     uint32_t startPositionMs;
+    const uint32_t durationMs;   // 0: not known
     std::atomic<bool> paused{false};
     std::atomic<bool> cancelled{false};
     std::atomic<int64_t> seekTargetMs{-1};
     WrappedSemaphore wake;
 
+    int openVorbis();
     void runSeek(int64_t positionMs);
 
 public:
     // Asks for the start of the file and returns: see ChunkedByteStream::open.
     // byteStream needs its key before startPlaybackLoop.
-    ChunkedAudioStream(const std::vector<uint8_t> &fileId, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused);
+    ChunkedAudioStream(const std::vector<uint8_t> &fileId, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs,
+                       uint32_t durationMs, bool isPaused);
     ~ChunkedAudioStream();
     std::shared_ptr<ChunkedByteStream> byteStream;
 

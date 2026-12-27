@@ -28,6 +28,7 @@ struct Server {
 struct PlainConnection {
     std::function<bool()> timeoutHandler;
     int apSock = -1;
+    bool flush() { return true; }
 };
 
 struct ShannonConnection {

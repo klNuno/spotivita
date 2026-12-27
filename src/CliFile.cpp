@@ -1,7 +1,7 @@
 #include "CliFile.h"
 #include <atomic>
 #include <cstdio>
-#include <fstream>
+#include <memory>
 #include <mutex>  // NOLINT
 #include <string>
 
@@ -10,18 +10,31 @@ namespace {
 // One file changes names at a time.
 std::mutex renames;
 
+struct Close {
+    void operator()(std::FILE *file) const { std::fclose(file); }
+};
+using File = std::unique_ptr<std::FILE, Close>;
+
+File openFile(const std::string &path, const char *mode) {
+    File file(std::fopen(path.c_str(), mode));
+    // Whole files in one call: a buffer would only cut them in pieces.
+    if (file) std::setvbuf(file.get(), nullptr, _IONBF, 0);
+    return file;
+}
+
 bool load(const std::string &path, std::string *bytes) {
     bytes->clear();
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    auto length = input.tellg();
-    if (length < 0 || length > 8 * 1024 * 1024) return false;
+    const File input = openFile(path, "rb");
+    if (!input || std::fseek(input.get(), 0, SEEK_END) != 0) return false;
+    const auto length = std::ftell(input.get());
+    if (length < 0 || length > 8 * 1024 * 1024 || std::fseek(input.get(), 0, SEEK_SET) != 0) return false;
     bytes->resize(static_cast<size_t>(length));
-    if (input.seekg(0).read(bytes->data(), length)) return true;
+    if (std::fread(bytes->data(), 1, bytes->size(), input.get()) == bytes->size()) return true;
     bytes->clear();
     return false;
 }
 
-bool exists(const std::string &path) { return std::ifstream(path, std::ios::binary).good(); }
+bool exists(const std::string &path) { return openFile(path, "rb") != nullptr; }
 
 }  // namespace
 
@@ -40,10 +53,9 @@ bool CliFile::writeFile(std::string path, std::string bytes) {
     static std::atomic<unsigned> count{0};
     const std::string tmp = path + "." + std::to_string(count++) + ".tmp";
     const std::string old = path + ".old";
-    std::ofstream output(tmp, std::ios::binary | std::ios::trunc);
-    output.write(bytes.data(), bytes.size());
-    output.close();
-    if (!output) {
+    File output = openFile(tmp, "wb");
+    const bool written = output && std::fwrite(bytes.data(), 1, bytes.size(), output.get()) == bytes.size();
+    if (!output || std::fclose(output.release()) != 0 || !written) {
         std::remove(tmp.c_str());
         return false;
     }

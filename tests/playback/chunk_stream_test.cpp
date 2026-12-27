@@ -176,11 +176,38 @@ void readsAWholeFile() {
     CHECK(asked <= plain.size() + 0x4000 + 16);
 }
 
+std::unique_ptr<ChunkedByteStream> openForward(const std::shared_ptr<MercuryManager> &ap) {
+    auto stream = std::make_unique<ChunkedByteStream>(ap);
+    stream->setFileId(std::vector<uint8_t>(20, 1));
+    stream->setKey(key());
+    stream->setReadsEnd(false);
+    stream->open();
+    return stream;
+}
+
+// A song whose length is known: its end comes last, once.
+void readsForwardOnly() {
+    auto plain = song(5 * kChunk + 12340);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    auto stream = openForward(ap);
+    CHECK(stream->waitReady());
+    CHECK_EQ(ap->requests().size(), 2u);
+    stream->setEnableLoadAhead(true);
+    CHECK(matches(readAll(stream.get()), plain, 167));
+    CHECK(!stream->lost());
+    auto requests = ap->requests();
+    CHECK_EQ(requests.size(), 2u + 5u);
+    size_t asked = 0;
+    for (const auto &r : requests) asked += std::min(r.end, plain.size()) - r.start;
+    CHECK_EQ(asked, plain.size());
+}
+
 void readsShortFiles() {
-    for (size_t bytes : {400u, 0x4000u, 0x10000u, 0x10010u, 0x12344u}) {
+    for (size_t bytes : {400u, 0x4000u, 0x10000u, 0x10010u, 0x12344u, 400u, 0x4000u, 0x10000u, 0x10010u, 0x12344u}) {
+        static int round = 0;
         auto plain = song(bytes);
         auto ap = std::make_shared<MercuryManager>(plain);
-        auto stream = openStream(ap);
+        auto stream = round++ < 5 ? openStream(ap) : openForward(ap);
         CHECK(stream->waitReady());
         stream->setEnableLoadAhead(true);
         CHECK(matches(readAll(stream.get()), plain, 167));
@@ -556,7 +583,7 @@ void abortEndsEveryWait() {
         });
         auto start = Clock::now();
         if (stream->waitReady()) readAll(stream.get());
-        CHECK(elapsedMs(start) < 100);   // one timeout alone takes 100 ms here
+        CHECK(elapsedMs(start) < 900);   // one timeout alone takes 1 s here
         cancel.join();
         CHECK(!stream->lost());
         CHECK(stream->poll());
@@ -570,6 +597,7 @@ int main() {
     managerReadsPackets();
     semaphoreWaitsTheWholeTime();
     readsAWholeFile();
+    readsForwardOnly();
     readsShortFiles();
     openingDoesNotWait();
     theKeyMayFollowTheFirstRanges();
@@ -577,6 +605,7 @@ int main() {
     loadsTheWholeSongAhead();
     loadsLongFilesInBursts();
     preparesASongInAdvance();
+    MercuryManager::clockSpeed = 100;   // from here on, answers get lost
     lostAnswersAreAskedAgain();
     rangesOvertakenAreAskedAgainBeforeTheReader();
     slowLinksKeepPlaying();
@@ -584,6 +613,7 @@ int main() {
     aLostLinkOnlyPausesTheStream();
     failuresAreAskedAgainThenGiveUp();
     aSilentWifiIsNotALostAnswer();
+    MercuryManager::clockSpeed = 10;
     abortEndsEveryWait();
-    return check_report("chunk stream", 19);
+    return check_report("chunk stream", 20);
 }

@@ -25,8 +25,17 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11")
 # GCC >= 13 stopped pulling <cstdint> in transitively; the pinned cspot/bell
 # sources rely on it, so force it instead of patching every submodule file.
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-rtti -std=c++20 -include cstdint")
+# The same for <stdexcept>, which they had from <iostream> (see below).
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-rtti -std=c++20 -include cstdint -include stdexcept")
 set(CMAKE_CXX_STANDARD 20)
+# Small first: the app is read from the memory card when it starts, and none of
+# it computes for long. What does keeps its speed (further down).
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+  set(CMAKE_C_FLAGS_RELEASE "-Os -DNDEBUG")
+  set(CMAKE_CXX_FLAGS_RELEASE "-Os -DNDEBUG")
+endif()
+# Each function in its own section, and only those something calls in the app.
+add_compile_options(-ffunction-sections -fdata-sections)
 option(SPOTIVITA_DEVKIT "Build the port 2138 debug server" OFF)
 if(NOT SPOTIVITA_DEVKIT)
   # Keep local paths out of assertions and log records in distributed builds.
@@ -103,8 +112,17 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/NetConnect.h
 # Network loss: upstream read an uninitialised addrinfo list after a failed DNS
 # lookup (crash on every reconnect without Wi-Fi), spun on a closed socket and
 # added a -1 read count to its index. The patch throws on each failure instead.
+# A write that the Wi-Fi does not take waits in the header's buffer instead of
+# holding the thread of the buttons, and packets are read out of another.
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/PlainConnection.cpp
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/PlainConnection.h
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+# The link's cipher shifted fifteen words at each step: an index turns instead.
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/Shannon.cpp
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/Shannon.h
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
 # Reconnect path is exception-unsafe: recvPacket/reconnectedCallback (spirc
 # subscribe) throw std::runtime_error on a blipped AP link, and the throw
 # unwinds out of the recv thread -> std::terminate -> abort (coredump-confirmed
@@ -159,6 +177,10 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunk.h
 # Timed semaphore waits that end on time, and task threads that free their stack.
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/WrappedSemaphore.cpp
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src/platform/linux)
+# ov_open_known(): a song opens without the end of its file, which was one more
+# answer to wait for. Damaged headers no longer write outside the tables.
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/tremor
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/Task.h
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include)
 
@@ -169,10 +191,30 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/Task.h
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/CMakeLists.txt" _c)
 string(REGEX REPLACE "cmake_minimum_required\\(VERSION[^)]*\\)"
                      "cmake_minimum_required(VERSION 3.10)" _c "${_c}")
-string(REPLACE "list(APPEND EXTRA_LIBS dns_sd)"
-               "# list(APPEND EXTRA_LIBS dns_sd) # disabled for Vita (no Bonjour)"
-               _c "${_c}")
+string(REGEX REPLACE "[^\n]*list\\(APPEND EXTRA_LIBS dns_sd\\)[^\n]*\n" "" _c "${_c}")
 file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/CMakeLists.txt" "${_c}")
+
+# One <iostream> anywhere links every C++ stream and its locales, 400 KB that
+# start with the app. Nothing here needs them: the includes go, and the two
+# places that did (an unused regex, bytes to hexadecimal) do without.
+foreach(_file include/ConfigJSON.h include/FileHelper.h include/LoginBlob.h include/TrackReference.h
+              include/Utils.h src/Utils.cpp bell/include/BinaryReader.h bell/include/HTTPServer.h)
+  set(_file "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/${_file}")
+  file(READ "${_file}" _before)
+  string(REGEX REPLACE "#include <(iostream|sstream|fstream|iomanip|regex)>\r?\n" "" _c "${_before}")
+  string(REGEX REPLACE "[^\n]*std::regex routerPattern[^\n]*\n" "" _c "${_c}")
+  string(REPLACE "std::stringstream ss;" "static const char digits[] = \"0123456789abcdef\";\n    std::string ss;" _c "${_c}")
+  string(REPLACE "    ss << std::hex << std::setfill('0');\n" "" _c "${_c}")
+  string(REPLACE "ss << std::setw(2) << static_cast<unsigned>(*it);" "ss += digits[*it >> 4];\n        ss += digits[*it & 15];" _c "${_c}")
+  string(REPLACE "return ss.str();" "return ss;" _c "${_c}")
+  if(_c MATCHES "stringstream|std::regex")
+    message(FATAL_ERROR "${_file} still uses C++ streams: it changed since they were taken out")
+  endif()
+  # Written only once: a new date would build everything again.
+  if(NOT _c STREQUAL _before)
+    file(WRITE "${_file}" "${_c}")
+  endif()
+endforeach()
 
 # Session::authenticate drops the welcome packet (its own TODO). It holds the
 # reusable credentials, the only ones login5 takes for the library's token.
@@ -192,6 +234,13 @@ add_compile_definitions(VITA)
 # codecs have no Vita assembly path (assembly.h: "Unsupported platform").
 set(BELL_DISABLE_CODECS ON CACHE BOOL "no libhelix MP3/AAC on Vita" FORCE)
 add_subdirectory("cspot/cspot" ${CMAKE_CURRENT_BINARY_DIR}/cspot)
+# The Vorbis decoder, the ciphers' glue and cJSON.
+target_compile_options(bell PRIVATE -O3)
+set_source_files_properties(cspot/cspot/src/Shannon.cpp cspot/cspot/src/AudioChunk.cpp
+  TARGET_DIRECTORY cspot PROPERTIES COMPILE_OPTIONS -O3)
+# Pictures and drawing.
+set_source_files_properties(src/Utils.cpp src/Picture.cpp src/Render.cpp src/DrawClip.cpp src/SystemGlyphs.cpp
+  src/CircularBuffer.cpp PROPERTIES COMPILE_OPTIONS -O3)
 
 include(tools/curl.cmake)
 
@@ -259,6 +308,9 @@ endif()
 # Waits that sleep until they are woken, instead of twice a millisecond
 # (Compat.c). For this target only: CMake's own link tests do not hold it.
 target_link_options(${PROJECT_NAME} PRIVATE -Wl,--wrap=pte_osSemaphoreCancellablePend)
+# What nothing calls stays out. Not in CMAKE_EXE_LINKER_FLAGS: CMake would test
+# the toolchain with it.
+target_link_options(${PROJECT_NAME} PRIVATE -Wl,--gc-sections)
 
 target_link_libraries(${PROJECT_NAME}
   freetype png bz2 jpeg

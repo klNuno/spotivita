@@ -5,6 +5,7 @@
 #include <Logger.h>
 #include <cJSON.h>
 #include <curl/curl.h>
+#include <poll.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <cstdio>
@@ -19,6 +20,11 @@ const int WATCH_STACK_SIZE = 0x80000;
 // The dealer drops a connection that stays silent; the web player pings
 // every 30 s.
 const uint64_t PING_US = 30ULL * 1000000ULL;
+// Without a session for this long, what another device plays is anyone's guess:
+// a phone that stopped an hour ago held the player pane.
+const uint64_t STALE_US = 20ULL * 1000000ULL;
+// Longest sleep on a silent socket. Curl may hold bytes it does not show.
+const int LISTEN_MS = 1000;
 // A cluster with a long queue runs to a few hundred KB; anything past this is
 // not one.
 const size_t MAX_MESSAGE = 4 * 1024 * 1024;
@@ -65,6 +71,17 @@ std::string imageUrl(const std::string &s) {
     if (s.empty() || s.compare(0, 8, "https://") == 0) return s;
     size_t colon = s.rfind(':');
     return "https://i.scdn.co/image/" + (colon == std::string::npos ? s : s.substr(colon + 1));
+}
+
+// Until the dealer sends something. Ten looks a second kept the console awake
+// for messages that come every few minutes.
+void waitForData(CURL *c) {
+    curl_socket_t fd = CURL_SOCKET_BAD;
+    curl_easy_getinfo(c, CURLINFO_ACTIVESOCKET, &fd);
+    struct pollfd wait = {static_cast<int>(fd), POLLIN, 0};
+    const int ready = fd == CURL_SOCKET_BAD ? -1 : poll(&wait, 1, LISTEN_MS);
+    // Ready is often one part of a message: the rest gets time to come.
+    if (ready != 0) sceKernelDelayThread(ready > 0 ? 20 * 1000 : 100 * 1000);
 }
 
 }  // namespace
@@ -145,7 +162,7 @@ bool ConnectWatch::session() {
                 if (rc != CURLE_OK && rc != CURLE_AGAIN) break;
                 lastPing = nowUs();
             }
-            sceKernelDelayThread(100 * 1000);
+            waitForData(c);
             continue;
         }
         if (rc != CURLE_OK || meta == NULL) break;
@@ -168,6 +185,7 @@ bool ConnectWatch::session() {
     {
         std::lock_guard<std::mutex> g(mutex_);
         connectionId_.clear();
+        if (lostAtUs_ == 0) lostAtUs_ = nowUs();
     }
     return true;
 }
@@ -216,7 +234,11 @@ bool ConnectWatch::registerObserver() {
         setStatus("register failed: HTTP " + std::to_string(r.status));
         return false;
     }
-    setStatus("listening");
+    {
+        std::lock_guard<std::mutex> g(mutex_);
+        status_ = "listening";
+        lostAtUs_ = 0;
+    }
     cJSON *cluster = cJSON_Parse(r.body.c_str());
     if (cluster != NULL) {
         applyCluster(cluster);
@@ -289,8 +311,13 @@ ConnectState ConnectWatch::snapshot() const {
     return state_;
 }
 
-unsigned ConnectWatch::version() const {
+unsigned ConnectWatch::version() {
     std::lock_guard<std::mutex> g(mutex_);
+    if (state_.valid && !injected_ && lostAtUs_ != 0 && nowUs() - lostAtUs_ > STALE_US) {
+        const unsigned version = state_.version + 1;
+        state_ = ConnectState();
+        state_.version = version;
+    }
     return state_.version;
 }
 

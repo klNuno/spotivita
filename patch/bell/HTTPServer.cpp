@@ -1,5 +1,6 @@
 #include "HTTPServer.h"
 #include <unistd.h>
+#include <algorithm>
 #include <cstdlib>
 
 bell::HTTPServer::HTTPServer(int serverPort) { this->serverPort = serverPort; }
@@ -44,12 +45,11 @@ std::string bell::HTTPServer::urlDecode(std::string str) {
 
 std::vector<std::string> bell::HTTPServer::splitUrl(const std::string &url,
                                                     char delimiter) {
-    std::stringstream ssb(url);
-    std::string segment;
     std::vector<std::string> seglist;
-
-    while (std::getline(ssb, segment, delimiter)) {
-        seglist.push_back(segment);
+    for (size_t from = 0; from < url.size();) {
+        const size_t end = std::min(url.find(delimiter, from), url.size());
+        seglist.push_back(url.substr(from, end - from));
+        from = end + 1;
     }
     return seglist;
 }
@@ -184,22 +184,20 @@ void bell::HTTPServer::closeConnection(int connection) {
 void bell::HTTPServer::writeResponseEvents(int connFd) {
     std::lock_guard lock(this->responseMutex);
 
-    std::stringstream stream;
-    stream << "HTTP/1.1 200 OK\r\n";
-    stream << "Server: bell-http\r\n";
-    stream << "Connection: keep-alive\r\n";
-    stream << "Content-type: text/event-stream\r\n";
-    stream << "Cache-Control: no-cache\r\n";
-    stream << "Access-Control-Allow-Origin: *\r\n";
-    stream << "Access-Control-Allow-Methods: GET, POST, PATCH, PUT, DELETE, "
+    std::string stream;
+    stream += "HTTP/1.1 200 OK\r\n";
+    stream += "Server: bell-http\r\n";
+    stream += "Connection: keep-alive\r\n";
+    stream += "Content-type: text/event-stream\r\n";
+    stream += "Cache-Control: no-cache\r\n";
+    stream += "Access-Control-Allow-Origin: *\r\n";
+    stream += "Access-Control-Allow-Methods: GET, POST, PATCH, PUT, DELETE, "
               "OPTIONS\r\n";
-    stream << "Access-Control-Allow-Headers: Origin, Content-Type, "
+    stream += "Access-Control-Allow-Headers: Origin, Content-Type, "
               "X-Auth-Token\r\n";
-    stream << "\r\n";
+    stream += "\r\n";
 
-    auto responseStr = stream.str();
-
-    write(connFd, responseStr.c_str(), responseStr.size());
+    write(connFd, stream.c_str(), stream.size());
     this->connections[connFd].isEventConnection = true;
 }
 
@@ -212,37 +210,40 @@ void bell::HTTPServer::writeResponse(const HTTPResponse &response) {
         fileSize = response.responseReader->getTotalSize();
     }
 
-    std::stringstream stream;
-    stream << "HTTP/1.1 " << response.status << " OK\r\n";
-    stream << "Server: bell-http\r\n";
-    stream << "Connection: close\r\n";
-    stream << "Content-type: " << response.contentType << "\r\n";
+    std::string stream;
+    stream += "HTTP/1.1 ";
+    stream += std::to_string(response.status);
+    stream += " OK\r\n";
+    stream += "Server: bell-http\r\n";
+    stream += "Connection: close\r\n";
+    stream += "Content-type: ";
+    stream += response.contentType;
+    stream += "\r\n";
 
     if (response.useGzip) {
-        stream << "Content-encoding: gzip"
-               << "\r\n";
+        stream += "Content-encoding: gzip";
+        stream += "\r\n";
     }
 
-    stream << "Access-Control-Allow-Origin: *\r\n";
-    stream << "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n";
-    stream << "Access-Control-Expose-Headers: Location\r\n";
-    stream << "Access-Control-Allow-Headers: Origin, Content-Type, "
+    stream += "Access-Control-Allow-Origin: *\r\n";
+    stream += "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n";
+    stream += "Access-Control-Expose-Headers: Location\r\n";
+    stream += "Access-Control-Allow-Headers: Origin, Content-Type, "
               "X-Auth-Token\r\n";
 
     // go over every item in request->extraHeaders
     for (auto &header : response.extraHeaders) {
-        stream << header << "\r\n";
+        stream += header;
+        stream += "\r\n";
     }
 
-    stream << "\r\n";
+    stream += "\r\n";
 
     if (response.body.size() > 0) {
-        stream << response.body;
+        stream += response.body;
     }
 
-    auto responseStr = stream.str();
-
-    write(response.connectionFd, responseStr.c_str(), responseStr.size());
+    write(response.connectionFd, stream.c_str(), stream.size());
 
     if (response.responseReader != nullptr) {
         size_t read;
@@ -264,14 +265,14 @@ void bell::HTTPServer::respond(const HTTPResponse &response) {
 
 void bell::HTTPServer::redirectTo(const std::string & url, int connectionFd) {
     std::lock_guard lock(this->responseMutex);
-    std::stringstream stream;
-    stream << "HTTP/1.1 301 Moved Permanently\r\n";
-    stream << "Server: bell-http\r\n";
-    stream << "Connection: close\r\n";
-    stream << "Location: " << url << "\r\n\r\n";
-    auto responseStr = stream.str();
-
-    write(connectionFd, responseStr.c_str(), responseStr.size());
+    std::string stream;
+    stream += "HTTP/1.1 301 Moved Permanently\r\n";
+    stream += "Server: bell-http\r\n";
+    stream += "Connection: close\r\n";
+    stream += "Location: ";
+    stream += url;
+    stream += "\r\n\r\n";
+    write(connectionFd, stream.c_str(), stream.size());
     this->closeConnection(connectionFd);
 }
 
@@ -280,16 +281,19 @@ void bell::HTTPServer::publishEvent(std::string eventName,
     std::lock_guard lock(this->responseMutex);
     BELL_LOG(info, "http", "Publishing event");
 
-    std::stringstream stream;
-    stream << "event: " << eventName << "\n";
-    stream << "data: " << eventData << "\n\n";
-    auto responseStr = stream.str();
+    std::string stream;
+    stream += "event: ";
+    stream += eventName;
+    stream += "\n";
+    stream += "data: ";
+    stream += eventData;
+    stream += "\n\n";
 
     // Reply to all event-connections
     for (auto it = this->connections.cbegin(); it != this->connections.cend();
          ++it) {
         if ((*it).second.isEventConnection) {
-            write(it->first, responseStr.c_str(), responseStr.size());
+            write(it->first, stream.c_str(), stream.size());
         }
     }
 }
@@ -322,20 +326,18 @@ void bell::HTTPServer::findAndHandleRoute(std::string &url, std::string &body,
     std::map<std::string, std::string> queryParams;
 
     if (url.find("OPTIONS /") != std::string::npos) {
-        std::stringstream stream;
-        stream << "HTTP/1.1 200 OK\r\n";
-        stream << "Server: bell-http\r\n";
-        stream << "Allow: OPTIONS, GET, HEAD, POST\r\n";
-        stream << "Connection: close\r\n";
-        stream << "Access-Control-Allow-Origin: *\r\n";
-        stream << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
-        stream << "Access-Control-Allow-Headers: Origin, Content-Type, "
+        std::string stream;
+        stream += "HTTP/1.1 200 OK\r\n";
+        stream += "Server: bell-http\r\n";
+        stream += "Allow: OPTIONS, GET, HEAD, POST\r\n";
+        stream += "Connection: close\r\n";
+        stream += "Access-Control-Allow-Origin: *\r\n";
+        stream += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n";
+        stream += "Access-Control-Allow-Headers: Origin, Content-Type, "
                   "X-Auth-Token\r\n";
-        stream << "\r\n";
+        stream += "\r\n";
 
-        auto responseStr = stream.str();
-
-        write(connectionFd, responseStr.c_str(), responseStr.size());
+        write(connectionFd, stream.c_str(), stream.size());
         closeConnection(connectionFd);
         return;
     }
@@ -365,7 +367,9 @@ void bell::HTTPServer::findAndHandleRoute(std::string &url, std::string &body,
             if (path.find('?') != std::string::npos) {
                 auto urlEncodedSplit = splitUrl(path, '?');
                 path = urlEncodedSplit[0];
-                queryParams = this->parseQueryString(urlEncodedSplit[1]);
+                if (urlEncodedSplit.size() > 1) {
+                    queryParams = this->parseQueryString(urlEncodedSplit[1]);
+                }
             }
 
             auto routeSplit = splitUrl(routeSet.first, '/');

@@ -1,7 +1,6 @@
 #include "MercuryManager.h"
 #include "PlayerSupport.h"
 #include <algorithm>
-#include <iostream>
 #include <chrono>
 #include <stdexcept>
 #include "Logger.h"
@@ -13,6 +12,8 @@
 #define RECONNECTION_PAUSES 5
 // How often the console is asked whether it has a network again.
 #define NETWORK_POLL_MS 200
+// How soon what the network did not take is tried again.
+#define FLUSH_RETRY_MS 50
 
 // PlainConnection.cpp
 void spotivita_fail_next_write();
@@ -86,6 +87,20 @@ bool MercuryManager::timeoutHandler()
     return true;
 }
 
+// Callers hold sessionMutex.
+void MercuryManager::send(uint8_t command, std::vector<uint8_t> &data)
+{
+    this->session->shanConn->sendPacket(command, data);
+    // The cspot thread sends the rest, see updateQueue().
+    if (!this->session->shanConn->conn->flush()) wake();
+}
+
+bool MercuryManager::flush()
+{
+    std::lock_guard<std::mutex> guard(sessionMutex);
+    return !connected || this->session->shanConn->conn->flush();
+}
+
 void MercuryManager::noteRequest()
 {
     // A request asked again does not make the silence younger.
@@ -141,7 +156,7 @@ uint32_t MercuryManager::requestAudioKey(std::vector<uint8_t> trackId, std::vect
 
     // Used for broken connection detection
     noteRequest();
-    this->session->shanConn->sendPacket(static_cast<uint8_t>(MercuryType::AUDIO_KEY_REQUEST_COMMAND), buffer);
+    send(static_cast<uint8_t>(MercuryType::AUDIO_KEY_REQUEST_COMMAND), buffer);
     return sequence;
 }
 
@@ -252,7 +267,7 @@ std::shared_ptr<AudioChunk> MercuryManager::fetchAudioChunk(std::vector<uint8_t>
     auto chunk = this->audioChunkManager->registerNewChunk(this->audioChunkSequence, audioKey, startPos, endPos);
     this->audioChunkSequence += 1;
     noteRequest();
-    this->session->shanConn->sendPacket(static_cast<uint8_t>(MercuryType::AUDIO_CHUNK_REQUEST_COMMAND), buffer);
+    send(static_cast<uint8_t>(MercuryType::AUDIO_CHUNK_REQUEST_COMMAND), buffer);
     return chunk;
 }
 
@@ -423,6 +438,7 @@ void MercuryManager::updateQueue(uint32_t maxWaitMs) {
     }
     // A callback that threw leaves the packets after it for this pass.
     if (!pending) {
+        if (!flush()) maxWaitMs = std::min<uint32_t>(maxWaitMs, FLUSH_RETRY_MS);
         if (queueSemaphore->twait(this->deferredCalls.dueInMs(monotonicMs(), maxWaitMs)) != 0) return;
         // Every packet and wake-up counted: one pass answers them all.
         while (queueSemaphore->twait(0) == 0) {}
@@ -586,7 +602,7 @@ uint64_t MercuryManager::execute(MercuryType method, std::string uri, mercuryCal
     // Bump sequence id
     this->sequenceId += 1;
 
-    this->session->shanConn->sendPacket(static_cast<std::underlying_type<MercuryType>::type>(method), sequenceIdBytes);
+    send(static_cast<std::underlying_type<MercuryType>::type>(method), sequenceIdBytes);
 
     return this->sequenceId - 1;
 }

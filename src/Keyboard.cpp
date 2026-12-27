@@ -2,11 +2,10 @@
 
 #include <psp2/kernel/clib.h>
 #include <psp2/ime_dialog.h>
-#include <codecvt>
 #include <cstring>
-#include <locale>
 #include <string>
 #include <utility>
+#include "Utf16.h"
 
 // Based off of libkdbvita by usineur -> https://github.com/usineur/libkbdvita/blob/master/kbdvita.c
 namespace Keyboard {
@@ -21,11 +20,10 @@ bool Open(const std::string &title, const std::string &initial,
     if (running) {
         return false;
     }
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> conv;
     // The IME keeps pointers to the title and the buffer until it closes, so
     // both live in statics, not on this stack frame.
-    title_u16 = conv.from_bytes(title);
-    std::u16string init16 = conv.from_bytes(initial);
+    title_u16 = toUtf16(title);
+    std::u16string init16 = toUtf16(initial);
     memset(buffer, 0, sizeof(buffer));
     size_t n = init16.size() < SCE_IME_DIALOG_MAX_TEXT_LENGTH ? init16.size()
                                                               : SCE_IME_DIALOG_MAX_TEXT_LENGTH;
@@ -71,8 +69,7 @@ void Poll() {
     callback = nullptr;
     if (result.button == SCE_IME_DIALOG_BUTTON_ENTER || result.button == SCE_IME_DIALOG_BUTTON_CLOSE) {
         std::u16string text(reinterpret_cast<const char16_t *>(buffer));
-        std::string utf8 =
-            std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>{}.to_bytes(text);
+        std::string utf8 = toUtf8(text);
         if (cb) {
             cb(utf8);
         }

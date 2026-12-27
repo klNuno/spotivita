@@ -29,17 +29,23 @@ struct Vita {
             if (event.eventType == CSpotEventType::PLAYBACK_START) screenLoads = false;
         });
         if (songs == 0) return;
+        choose(songs, index);
+        player->finishLoad();
+        CHECK(plays(index));
+        player->positionDecoded(23);   // heard
+    }
+    // A tap on song `index` of a list.
+    void choose(int songs, int index) {
         std::vector<std::string> uris;
         for (int i = 0; i < songs; i++) uris.push_back("spotify:track:000000000000000000000" + std::to_string(i));
         spirc.playTracks(uris, "", index);
-        player->finishLoad();
-        CHECK(plays(index));
     }
     ~Vita() { pb_release(Frame_fields, &Wire::incoming); }
 
     int song() const { return player->gid.empty() ? -1 : player->gid.back(); }
     // Song `index` is loaded and heard, and everyone was told so.
     bool plays(int index) const {
+        link->pass();
         return song() == index && !player->idle && !player->paused && !screenPaused && !screenLoads &&
                Wire::sent.device_state.is_active && Wire::sent.state.status == PlayStatus_kPlayStatusPlay;
     }
@@ -65,6 +71,7 @@ void anotherDeviceTakesOverAndPlayGoesOn() {
     vita.phone(MessageType_kMessageTypeNotify);
     CHECK(vita.player->paused);
     CHECK(vita.screenPaused);
+    vita.link->pass();
     CHECK(!Wire::sent.device_state.is_active);
 
     vita.spirc.playToggle();
@@ -195,6 +202,7 @@ void bareFramesChangeNothing() {
     empty.phone(MessageType_kMessageTypePlay);
     empty.spirc.playToggle();
     empty.spirc.playToggle();
+    empty.link->pass();
     CHECK_EQ(empty.player->loads, 0);
     CHECK(!Wire::sent.device_state.is_active);   // with nothing to play, the phone goes on
 
@@ -206,6 +214,99 @@ void bareFramesChangeNothing() {
     CHECK(vita.plays(7));
 }
 
+// It started over at each press, from its first request.
+void theSameSongPressedAgainGoesOnLoading() {
+    Vita vita(3);
+    vita.choose(3, 1);
+    vita.choose(3, 1);
+    vita.link->pass();
+    vita.choose(3, 1);
+    CHECK_EQ(vita.player->loads, 2);
+    vita.player->finishLoad();
+    vita.choose(3, 1);   // its first bytes are on the way
+    CHECK_EQ(vita.player->loads, 2);
+    CHECK(vita.plays(1));
+
+    // Paused meanwhile: the press wants it played.
+    vita.choose(3, 2);
+    vita.spirc.setPause(true);
+    vita.choose(3, 2);
+    CHECK_EQ(vita.player->loads, 3);
+    vita.player->finishLoad();
+    CHECK(vita.plays(2));
+
+    // Heard, another song, or one that takes too long: a new load.
+    vita.player->positionDecoded(23);
+    vita.choose(3, 2);
+    CHECK_EQ(vita.player->loads, 4);
+    vita.choose(3, 0);
+    CHECK_EQ(vita.player->loads, 5);
+    vita.link->pass(16000);
+    vita.choose(3, 0);
+    CHECK_EQ(vita.player->loads, 6);
+    vita.player->finishLoad();
+    CHECK(vita.plays(0));
+
+    // Moved before it was heard: the press wants its start.
+    vita.spirc.seek(90000);
+    vita.choose(3, 0);
+    CHECK_EQ(vita.player->loads, 7);
+}
+
+void previousOnTheFirstSongAsItLoads() {
+    Vita vita(3, 1);
+    vita.spirc.prevSong();
+    vita.spirc.prevSong();
+    vita.spirc.prevSong();
+    CHECK_EQ(vita.player->loads, 2);
+    vita.player->finishLoad();
+    CHECK(vita.plays(0));
+    vita.player->positionDecoded(23);
+    vita.spirc.prevSong();   // from its start
+    CHECK_EQ(vita.player->loads, 3);
+    vita.spirc.setPause(true);
+    vita.spirc.prevSong();   // paused as it loads: played, as anywhere else
+    CHECK_EQ(vita.player->loads, 3);
+    vita.player->finishLoad();
+    CHECK(vita.plays(0));
+}
+
+// Each press sent the whole queue, about 10 KB, on the thread of the buttons.
+void theAccountHearsTheLastWordOnly() {
+    Vita vita(3);
+    vita.link->pass();
+    int before = vita.link->frames;
+    for (int i = 0; i < 8; i++) vita.spirc.playToggle();
+    vita.spirc.setPause(true);
+    CHECK_EQ(vita.link->frames, before);
+    vita.link->pass(0);
+    CHECK_EQ(vita.link->frames, before + 1);
+    CHECK_EQ(static_cast<int>(Wire::sent.state.status), static_cast<int>(PlayStatus_kPlayStatusPause));
+
+    vita.spirc.playToggle();   // 0 ms after that frame
+    vita.link->pass(100);
+    CHECK_EQ(vita.link->frames, before + 1);
+    vita.link->pass(150);
+    CHECK_EQ(vita.link->frames, before + 2);
+
+    // Nothing leaves the console: no second queue behind the first one.
+    vita.link->networkTakes = false;
+    vita.spirc.playToggle();
+    vita.link->pass();
+    vita.spirc.playToggle();
+    vita.link->pass();
+    CHECK_EQ(vita.link->frames, before + 2);
+    vita.link->networkTakes = true;
+    vita.link->pass();
+    vita.link->pass();
+    CHECK_EQ(vita.link->frames, before + 3);
+    CHECK(vita.plays(0));
+
+    vita.spirc.disconnect();   // the last word: nothing runs after it
+    CHECK_EQ(vita.link->frames, before + 4);
+    CHECK(!Wire::sent.device_state.is_active);
+}
+
 }  // namespace
 
 int main() {
@@ -213,7 +314,9 @@ int main() {
                                nextOnTheLastSongStops, nextTwiceBeforeTheLastSongStopsToo,
                                theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver,
                                aSongThatFailsDuringAPauseStaysQuiet, aSongThatEndsAsAButtonIsPressed,
-                               aListSentBeforeAnySongPlays, bareFramesChangeNothing};
+                               aListSentBeforeAnySongPlays, bareFramesChangeNothing,
+                               theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
+                               theAccountHearsTheLastWordOnly};
     for (auto test : tests) test();
-    return check_report("spirc", 9);
+    return check_report("spirc", 12);
 }

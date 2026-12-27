@@ -2,8 +2,6 @@
 #include "Theme.h"
 #include "SystemGlyphs.h"
 #include "FontCache.h"
-#include <psp2/ctrl.h>
-#include <psp2/touch.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <algorithm>
@@ -37,44 +35,6 @@ const int WAKE_FRAMES = 4;
 // show the answer.
 const uint64_t INPUT_POLL_US = 16000;
 const uint64_t TOAST_US = 3500000;
-
-struct InputSnapshot {
-    uint32_t buttons = 0;
-    uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
-    uint16_t touchNum = 0, tx = 0, ty = 0;
-    bool operator!=(const InputSnapshot& o) const {
-        return buttons != o.buttons || lx != o.lx || ly != o.ly || rx != o.rx ||
-               ry != o.ry || touchNum != o.touchNum || tx != o.tx || ty != o.ty;
-    }
-};
-
-InputSnapshot sampleInput() {
-    InputSnapshot s;
-    SceCtrlData pad;
-    if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
-        s.buttons = pad.buttons;
-        // Mask the low bits so resting analog jitter isn't read as movement.
-        s.lx = pad.lx & 0xF0; s.ly = pad.ly & 0xF0;
-        s.rx = pad.rx & 0xF0; s.ry = pad.ry & 0xF0;
-    }
-    SceTouchData touch;
-    if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) > 0) {
-        s.touchNum = touch.reportNum;
-        if (touch.reportNum > 0) {
-            s.tx = touch.report[0].x & 0xFFF0;
-            s.ty = touch.report[0].y & 0xFFF0;
-        }
-    }
-    return s;
-}
-
-// True while the user is actively holding/touching: keep rendering so scroll and
-// drag stay smooth instead of settling after WAKE_FRAMES.
-bool inputActive(const InputSnapshot& s) {
-    bool stick = s.lx < 0x60 || s.lx > 0xA0 || s.ly < 0x60 || s.ly > 0xA0 ||
-                 s.rx < 0x60 || s.rx > 0xA0 || s.ry < 0x60 || s.ry > 0xA0;
-    return s.buttons != 0 || stick || s.touchNum > 0;
-}
 
 void applySpotifyTheme() {
     ImGui::StyleColorsDark();
@@ -286,7 +246,6 @@ bool GUI::debugCommand(const std::string &cmd, const std::string &arg) {
 }
 
 void GUI::start() {
-    InputSnapshot prev = sampleInput();
     int wake = WAKE_FRAMES;
     // What other threads change on screen.
     auto shared = [this] {
@@ -305,6 +264,7 @@ void GUI::start() {
         if (paused) {
             static_cast<PlaybackScreen*>(playback_screen)->tickPlayback();
             clock.update(false, sceKernelGetProcessTimeWide());
+            Input::forget();
             sceKernelDelayThread(100000);
             wake = WAKE_FRAMES;
             drew = false;
@@ -319,13 +279,12 @@ void GUI::start() {
         changed |= devkit;
         static_cast<PlaybackScreen*>(playback_screen)->tick();
 
-        InputSnapshot cur = sampleInput();
+        const bool input = Input::poll();
         bool dialog = Keyboard::Active();
         auto current_shared = shared();
-        if (cur != prev || inputActive(cur) || changed || dialog || current_shared != shown || Input::animating()) {
+        if (input || changed || dialog || current_shared != shown || Input::animating()) {
             wake = WAKE_FRAMES;
         }
-        prev = cur;
         shown = current_shared;
 
         const uint64_t now = sceKernelGetProcessTimeWide();

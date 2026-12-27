@@ -1,5 +1,5 @@
-// The link, held by spirc_test.cpp: frames go nowhere, runLater() calls wait
-// for pass().
+// The link, held by spirc_test.cpp: frames are only counted, runLater() calls
+// wait for pass().
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -22,20 +22,35 @@ class MercuryManager {
     std::shared_ptr<TimeProvider> timeProvider = std::make_shared<TimeProvider>();
     mercuryCallback subscription;
 
-    static uint64_t monotonicMs() { return 0; }
-    void execute(MercuryType, std::string, mercuryCallback &, mercuryCallback &frames) { subscription = frames; }
-    void execute(MercuryType, std::string, mercuryCallback &, mercuryParts &) {}
+    static inline uint64_t clockMs = 0;
+    int frames = 0;            // sent to the account
+    bool networkTakes = true;  // what is written leaves the console
 
-    void runLater(uint32_t, std::function<void()> fn, const void *owner) { later_.push_back({owner, std::move(fn)}); }
-    void cancelRunLater(const void *owner) {
-        for (auto it = later_.begin(); it != later_.end();) it = it->first == owner ? later_.erase(it) : it + 1;
+    static uint64_t monotonicMs() { return clockMs; }
+    bool flush() { return networkTakes; }
+    void execute(MercuryType, std::string, mercuryCallback &, mercuryCallback &answers) { subscription = answers; }
+    void execute(MercuryType, std::string, mercuryCallback &, mercuryParts &) { frames++; }
+
+    void runLater(uint32_t delayMs, std::function<void()> fn, const void *owner) {
+        later_.push_back({owner, clockMs + delayMs, std::move(fn)});
     }
-    void pass() {
-        auto due = std::move(later_);
-        later_.clear();
-        for (auto &call : due) call.second();
+    void cancelRunLater(const void *owner) {
+        for (auto it = later_.begin(); it != later_.end();) it = it->owner == owner ? later_.erase(it) : it + 1;
+    }
+    // One pass of the cspot thread, `ms` after the last one.
+    void pass(uint32_t ms = 1000) {
+        clockMs += ms;
+        std::vector<Call> due, rest;
+        for (auto &call : later_) (call.dueMs <= clockMs ? due : rest).push_back(std::move(call));
+        later_ = std::move(rest);
+        for (auto &call : due) call.fn();
     }
 
  private:
-    std::vector<std::pair<const void *, std::function<void()>>> later_;
+    struct Call {
+        const void *owner;
+        uint64_t dueMs;
+        std::function<void()> fn;
+    };
+    std::vector<Call> later_;
 };

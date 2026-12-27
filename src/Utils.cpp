@@ -154,7 +154,7 @@ struct Response {
 // Reset the options, keeping connections alive for a worker's next request.
 // Never log a URL, header or response body. All three can contain credentials.
 int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes, long *status, const Headers &headers,
-            const char *method, const std::string *body, bool requireOK) {
+            const char *method, const std::string *body, bool requireOK, bool compressed = true) {
     *bytes = nullptr;
     if (status) *status = 0;
     session->prepare(maxIdleS);
@@ -170,6 +170,7 @@ int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes,
     curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, Response::receive);
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &response);
     curl_easy_setopt(handle, CURLOPT_CUSTOMREQUEST, method);
+    if (compressed) curl_easy_setopt(handle, CURLOPT_ACCEPT_ENCODING, "gzip");
     if (body) {
         // Binary protobuf POSTs and empty PUTs both need the explicit length.
         curl_easy_setopt(handle, CURLOPT_POSTFIELDS, body->data());
@@ -203,10 +204,13 @@ int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes,
     curl_easy_getinfo(handle, CURLINFO_APPCONNECT_TIME, &tls);
     curl_easy_getinfo(handle, CURLINFO_STARTTRANSFER_TIME, &first);
     curl_easy_getinfo(handle, CURLINFO_TOTAL_TIME, &all);
+    curl_off_t received = 0;
+    curl_easy_getinfo(handle, CURLINFO_SIZE_DOWNLOAD_T, &received);
     const std::string address(url);
     const size_t host = address.find("//") + 2;
-    CSPOT_LOG(info, "http %ld %s %u B: name %d, tcp %d, tls %d, first %d, end %d ms", code,
+    CSPOT_LOG(info, "http %ld %s %u B (%d received): name %d, tcp %d, tls %d, first %d, end %d ms", code,
               address.substr(host, address.find('/', host) - host).c_str(), static_cast<unsigned>(response.size),
+              static_cast<int>(received),
               static_cast<int>(name * 1000), static_cast<int>(tcp * 1000), static_cast<int>(tls * 1000),
               static_cast<int>(first * 1000), static_cast<int>(all * 1000));
 #endif
@@ -239,7 +243,7 @@ int spclient_get(const char *url, const std::string &bearer, uint8_t **bytes, lo
 
 int image_get(const char *url, uint8_t **bytes) {
     Session session = imageSessions.take();
-    int size = request(&session, MAX_IDLE_S, url, bytes, nullptr, {}, "GET", nullptr, true);
+    int size = request(&session, MAX_IDLE_S, url, bytes, nullptr, {}, "GET", nullptr, true, false);
     imageSessions.give(session);
     return size;
 }

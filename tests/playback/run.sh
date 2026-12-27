@@ -8,14 +8,14 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-cxx=${CXX:-g++}
+cxx="${CXX:-g++} -std=c++17"
 only=${1:-}
 jobs=()
 
 # A test that hangs is a failure, not a stuck build.
 one() {
     local name=$1 sanitizer=$2; shift 2
-    "$cxx" -std=c++17 -g -O1 -pthread "-fsanitize=$sanitizer" "$@" -o "$out/$name.$sanitizer" &&
+    $cxx -g -O1 -pthread "-fsanitize=$sanitizer" "$@" -o "$out/$name.$sanitizer" &&
         timeout "${TEST_TIMEOUT:-60}" "$out/$name.$sanitizer"
 }
 
@@ -67,6 +67,23 @@ cp patch/SpircController.* patch/PlayerSupport.h cspot/cspot/{include,src}/{Play
    cspot/cspot/include/{ConstantParameters,CspotAssert}.h "$spirc/"
 cp -r tests/playback/spirc/* "$spirc/"
 build_and_run spirc_test -I"$spirc" -include cstdint -include cstring tests/playback/spirc_test.cpp "$spirc"/*.cpp
+
+# The connection itself, over a pair of sockets.
+wire="$out/wire"
+mkdir -p "$wire"
+cp patch/{PlainConnection,ShannonConnection,Shannon}.* patch/NetConnect.h tests/playback/stubs/{Logger,Queue}.h \
+   cspot/cspot/include/{ShannonConnection,Packet,Utils}.h cspot/cspot/src/{Packet,Utils}.cpp "$wire/"
+cp -r cspot/cspot/bell/include/platform "$wire/"
+build_and_run wire_test -I"$wire" -include cstdint -include cstring -include arpa/inet.h -Wl,--wrap=send,--wrap=recv \
+    tests/playback/wire_test.cpp "$wire"/{PlainConnection,ShannonConnection,Shannon,Packet,Utils}.cpp
+
+# The decoder: Tremor with the files of patch/ over it, in C.
+tremor="$out/tremor"
+cp -r cspot/cspot/bell/tremor "$tremor"
+cp patch/bell/tremor/* "$tremor/"
+rm "$tremor/ivorbisfile_example.c"
+cxx="${CC:-gcc} -x c -std=gnu11" \
+    build_and_run vorbis_test -w -fno-sanitize=shift,signed-integer-overflow -I"$tremor" tests/playback/vorbis_test.c "$tremor"/*.c -x none -lm
 
 failed=0
 for job in "${jobs[@]}"; do

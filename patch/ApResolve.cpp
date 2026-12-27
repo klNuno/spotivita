@@ -2,7 +2,6 @@
 #include <memory>
 #include <vector>
 #include <string>
-#include <iostream>
 #include <ctype.h>
 #include <cstring>
 #include <stdlib.h>
@@ -11,8 +10,6 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <unistd.h>
-#include <sstream>
-#include <fstream>
 #include "Logger.h"
 #include "NetConnect.h"
 #include <cJSON.h>
@@ -68,14 +65,12 @@ std::string ApResolve::getApList()
 
     // Prepare HTTP get header. Ask explicitly for the access point list so we
     // get the modern {"accesspoint":[...]} shape as well as the legacy one.
-    std::stringstream ss;
-    ss << "GET /?type=accesspoint HTTP/1.1\r\n"
-       << "Host: apresolve.spotify.com\r\n"
-       << "Accept: application/json\r\n"
-       << "Connection: close\r\n"
-       << "\r\n\r\n";
-
-    std::string request = ss.str();
+    const std::string request =
+        "GET /?type=accesspoint HTTP/1.1\r\n"
+        "Host: apresolve.spotify.com\r\n"
+        "Accept: application/json\r\n"
+        "Connection: close\r\n"
+        "\r\n\r\n";
 
     // Send the request
     if (send(sockFd, request.c_str(), request.length(), 0) != (int)request.length())

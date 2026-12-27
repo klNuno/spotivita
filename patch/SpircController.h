@@ -49,6 +49,11 @@ private:
     std::atomic<bool> loading{false};
     std::atomic<bool> pausedWhileLoading{false};
     uint32_t loadPositionMs = 0;   // arguments of the running load, for reloadAfterReconnect
+    // A song was asked for and no sample of it came out of the decoder yet.
+    std::atomic<bool> starting{false};
+    uint64_t loadedAtMs = 0;
+    bool untold = false;           // a frame to the account waits, see notify()
+    uint64_t toldAtMs = 0;
     std::unique_ptr<Player> player;
     std::unique_ptr<PlayerState> state;
     std::shared_ptr<AudioSink> audioSink;
@@ -56,12 +61,16 @@ private:
 
     cspotEventHandler eventHandler;
     void sendCmd(MessageType typ);
+    // Tells the account what plays, soon and once for all that just changed.
     void notify();
+    void tellIn(uint32_t delayMs);
 	void sendEvent(CSpotEventType eventType, std::variant<TrackInfo, int, bool> data = 0);
     void handleFrame(std::vector<uint8_t> &data);
     // `again`: the same song, for the screen that already shows it loading.
     void loadTrack(uint32_t position_ms = 0, bool isPaused = 0, bool again = false);
     void skipTo();
+    // The song of this gid loads, from its start.
+    bool aboutToPlay(const pb_bytes_array_t *gid) const;
     bool leaveSong();
     void replaceQueue();
     bool takeRemoteQueue();

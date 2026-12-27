@@ -10,7 +10,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>  // NOLINT
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +31,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <sstream>
 #include <Logger.h>
 #include "Gui.h"
 #include "GuiUtils.h"

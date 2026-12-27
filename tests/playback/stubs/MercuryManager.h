@@ -43,11 +43,13 @@ class MercuryManager {
         chunkManager_.failAllChunks();
     }
 
-    // A hundred times faster than real time, so a 10 s timeout takes 100 ms.
+    // How many times faster than real time the clock runs: at 100, a timeout of
+    // 10 s takes 100 ms, and a busy computer can pass for a lost answer.
+    inline static std::atomic<int> clockSpeed{1};
     static uint64_t monotonicMs() {
         using std::chrono::steady_clock;
         static const auto start = steady_clock::now();
-        return std::chrono::duration_cast<std::chrono::microseconds>(steady_clock::now() - start).count() / 10;
+        return std::chrono::duration_cast<std::chrono::microseconds>(steady_clock::now() - start).count() * clockSpeed / 1000;
     }
 
     // A silent link leaves nothing unanswered: the real one judges it.

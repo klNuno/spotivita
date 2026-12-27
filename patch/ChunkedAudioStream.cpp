@@ -1,9 +1,12 @@
 #include "ChunkedAudioStream.h"
+#include <algorithm>
 #include <array>
 #include "Logger.h"
 
 // Decode errors in a row before the stream counts as broken.
 #define MAX_DECODE_ERRORS 50
+// A shorter song is opened by its end.
+#define KNOWN_DURATION_MS 1000
 
 static size_t vorbisReadCb(void *ptr, size_t size, size_t nmemb, ChunkedAudioStream *self)
 {
@@ -45,12 +48,15 @@ ChunkedAudioStream::~ChunkedAudioStream()
 {
 }
 
-ChunkedAudioStream::ChunkedAudioStream(const std::vector<uint8_t> &fileId, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused)
+ChunkedAudioStream::ChunkedAudioStream(const std::vector<uint8_t> &fileId, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs,
+                                       uint32_t durationMs, bool isPaused)
+    : durationMs(durationMs > KNOWN_DURATION_MS ? durationMs : 0)
 {
     this->startPositionMs = startPositionMs;
     this->paused = isPaused;
     this->byteStream = std::make_shared<ChunkedByteStream>(manager);
     this->byteStream->setFileId(fileId);
+    this->byteStream->setReadsEnd(this->durationMs == 0);
     this->byteStream->open();
     vorbisFile = { };
     vorbisCallbacks =
@@ -87,16 +93,25 @@ void ChunkedAudioStream::runSeek(int64_t positionMs)
 {
     if (seekCallback != nullptr) seekCallback(static_cast<uint32_t>(positionMs));
     byteStream->setEnableLoadAhead(false);
-    int r = ov_time_seek(&vorbisFile, positionMs);
+    int r = ov_time_seek(&vorbisFile, std::min<int64_t>(positionMs, ov_time_total(&vorbisFile, -1)));
     byteStream->setEnableLoadAhead(true);
     if (r != 0 && !cancelled) CSPOT_LOG(error, "Seek to %d ms failed (%d)", static_cast<int>(positionMs), r);
+}
+
+// The usual opening reads the end of the file to learn how long the song is:
+// one more answer to wait for before the music. Spotify said it already.
+int ChunkedAudioStream::openVorbis()
+{
+    if (durationMs == 0) return ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks);
+    const auto end = static_cast<int64_t>(byteStream->size()) - SPOTIFY_HEADER_SIZE;
+    return ov_open_known(this, &vorbisFile, end, durationMs, vorbisCallbacks);
 }
 
 StreamEnd ChunkedAudioStream::startPlaybackLoop(uint8_t *pcmOut, size_t pcmOut_len)
 {
     byteStream->setEnableLoadAhead(false);
     // A header chunk that kept failing leaves no file size: nothing to open.
-    int r = byteStream->waitReady() ? ov_open_callbacks(this, &vorbisFile, NULL, 0, vorbisCallbacks) : OV_EREAD;
+    int r = byteStream->waitReady() ? openVorbis() : OV_EREAD;
     if (r != 0)
     {
         if (cancelled) return StreamEnd::None;

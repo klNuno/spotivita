@@ -43,6 +43,7 @@ private:
     size_t pos = 0;
 
     size_t fileSize = 0;
+    bool readsEnd = true;
 
     // Last audio packet seen, for stalled() (readMutex)
     uint64_t quietSinceMs = 0;
@@ -90,6 +91,9 @@ public:
     // The ranges come in encrypted: the key may follow them, before any read.
     void setKey(const std::vector<uint8_t> &key);
 
+    // Whether the opening asks for the end of the file at once: true for a
+    // reader that starts there. Before open().
+    void setReadsEnd(bool needed) { readsEnd = needed; }
     // Asks for the first range and returns at once.
     void open();
     // Moves the opening on without waiting, then the first ranges of a file

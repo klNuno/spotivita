@@ -76,9 +76,8 @@ int64_t jnum(cJSON *o, const char *path) {
 std::string pickImage(cJSON *sources, int want) {
     std::string best, largest, small, any;
     int bestW = 0, largestW = 0;
-    int n = cJSON_IsArray(sources) ? cJSON_GetArraySize(sources) : 0;
-    for (int i = 0; i < n; i++) {
-        cJSON *s = cJSON_GetArrayItem(sources, i);
+    cJSON *s = nullptr;
+    cJSON_ArrayForEach(s, sources) {
         std::string url = jstr(s, "url");
         if (url.empty()) continue;
         if (any.empty()) any = url;
@@ -102,9 +101,8 @@ std::string pickImage(cJSON *sources, int want) {
 std::vector<Link> readArtists(cJSON *artists) {
     std::vector<Link> out;
     cJSON *items = cJSON_GetObjectItem(artists, "items");
-    int n = cJSON_IsArray(items) ? cJSON_GetArraySize(items) : 0;
-    for (int i = 0; i < n; i++) {
-        cJSON *a = cJSON_GetArrayItem(items, i);
+    cJSON *a = nullptr;
+    cJSON_ArrayForEach(a, items) {
         Link l{jstr(a, "uri"), jstr(a, "profile.name")};
         if (!l.name.empty()) out.push_back(l);
     }
@@ -189,9 +187,9 @@ bool readReleases(cJSON *list, bool byArtist, ItemList *out) {
     cJSON *items = cJSON_GetObjectItem(list, "items");
     if (!cJSON_IsArray(items)) return false;
     out->total = static_cast<int>(jnum(list, "totalCount"));
-    int n = cJSON_GetArraySize(items);
-    for (int i = 0; i < n; i++) {
-        cJSON *r = cJSON_GetArrayItem(jget(cJSON_GetArrayItem(items, i), "releases.items"), 0);
+    cJSON *it = nullptr;
+    cJSON_ArrayForEach(it, items) {
+        cJSON *r = cJSON_GetArrayItem(jget(it, "releases.items"), 0);
         if (r != nullptr) addItem(out, albumItem(r, byArtist));
     }
     return true;
@@ -294,9 +292,8 @@ bool parseSearch(SearchKind kind, const std::string &json, ItemList *out) {
     cJSON *items = cJSON_GetObjectItem(list, "items");
     bool ok = cJSON_IsArray(items);
     if (ok) out->total = static_cast<int>(jnum(list, "totalCount"));
-    int n = ok ? cJSON_GetArraySize(items) : 0;
-    for (int i = 0; i < n; i++) {
-        cJSON *it = cJSON_GetArrayItem(items, i);
+    cJSON *it = nullptr;
+    cJSON_ArrayForEach(it, items) {
         switch (kind) {
             case SEARCH_TRACKS: addItem(out, trackItem(jget(it, "item.data"))); break;
             case SEARCH_ARTISTS: addItem(out, artistItem(jget(it, "data"))); break;
@@ -323,9 +320,9 @@ bool parseArtistOverview(const std::string &json, ArtistInfo *out) {
         out->monthlyListeners = jnum(a, "stats.monthlyListeners");
 
         cJSON *top = jget(a, "discography.topTracks.items");
-        int n = cJSON_IsArray(top) ? cJSON_GetArraySize(top) : 0;
-        for (int i = 0; i < n; i++) {
-            cJSON *t = cJSON_GetObjectItem(cJSON_GetArrayItem(top, i), "track");
+        cJSON *entry = nullptr;
+        cJSON_ArrayForEach(entry, top) {
+            cJSON *t = cJSON_GetObjectItem(entry, "track");
             CatalogItem it = trackItem(t);
             int64_t plays = jnum(t, "playcount");
             if (plays > 0) it.subtitle = groupDigits(plays) + " plays";
@@ -340,15 +337,13 @@ bool parseArtistOverview(const std::string &json, ArtistInfo *out) {
 
         cJSON *pl = jget(a, "relatedContent.featuringV2");
         cJSON *items = cJSON_GetObjectItem(pl, "items");
-        n = cJSON_IsArray(items) ? cJSON_GetArraySize(items) : 0;
-        for (int i = 0; i < n; i++) {
-            addItem(&out->sections[AS_PLAYLISTS], playlistItem(jget(cJSON_GetArrayItem(items, i), "data")));
+        cJSON_ArrayForEach(entry, items) {
+            addItem(&out->sections[AS_PLAYLISTS], playlistItem(jget(entry, "data")));
         }
         out->sections[AS_PLAYLISTS].total = static_cast<int>(out->sections[AS_PLAYLISTS].items.size());
 
         cJSON *rel = jget(a, "relatedContent.relatedArtists.items");
-        n = cJSON_IsArray(rel) ? cJSON_GetArraySize(rel) : 0;
-        for (int i = 0; i < n; i++) addItem(&out->sections[AS_RELATED], artistItem(cJSON_GetArrayItem(rel, i)));
+        cJSON_ArrayForEach(entry, rel) addItem(&out->sections[AS_RELATED], artistItem(entry));
         out->sections[AS_RELATED].total = static_cast<int>(out->sections[AS_RELATED].items.size());
     }
     cJSON_Delete(root);
