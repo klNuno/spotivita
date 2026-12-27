@@ -147,12 +147,12 @@ void Player::feedPCM(uint8_t *data, size_t len)
 void Player::onPcm(SpotifyTrack *track, uint8_t *data, size_t len)
 {
     track->pcmBytes += len;
-    if (!track->nearEndSent &&
-        spotivita::nearTrackEnd(track->durationMs, track->positionBaseMs, track->pcmBytes) &&
-        !track->nearEndSent.exchange(true))
+    if (!track->preloadAsked &&
+        spotivita::timeToPreload(track->durationMs, track->positionBaseMs, track->pcmBytes, track->preloadSince) &&
+        !track->preloadAsked.exchange(true))
     {
         post(track->loadId, [this]() {
-            if (this->nearEndCallback != nullptr) this->nearEndCallback();
+            if (this->preloadCallback != nullptr) this->preloadCallback();
         });
     }
     feedPCM(data, len);
@@ -170,6 +170,7 @@ void Player::onSeek(SpotifyTrack *track, uint32_t positionMs)
     // The preload follows the decoder position: start counting again.
     track->positionBaseMs = positionMs;
     track->pcmBytes = 0;
+    track->preloadSince = 0;
 }
 
 // Points the stream of `track` at this player. Callers hold the slot lock, so
@@ -347,7 +348,8 @@ void Player::dropPreload()
     currentTrackMutex.lock();
     if (currentTrack != nullptr)
     {
-        currentTrack->nearEndSent = false;
+        currentTrack->preloadSince = currentTrack->pcmBytes.load();
+        currentTrack->preloadAsked = false;
     }
     currentTrackMutex.unlock();
 }

@@ -16,7 +16,7 @@ struct Player {
     Player(std::shared_ptr<MercuryManager>, std::shared_ptr<AudioSink>) { last = this; }
 
     std::function<void()> endOfFileCallback;
-    std::function<void()> nearEndCallback;
+    std::function<void()> preloadCallback;
     std::function<void(const std::vector<uint8_t> &, const TrackInfo &, bool)> trackAdvanced;
     std::function<void(const spotivita::TrackFailure &)> trackFailed;
     std::function<void()> flushOutput;

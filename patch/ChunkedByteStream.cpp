@@ -24,21 +24,27 @@
 #define HEADER_BYTES 0x10000
 #define TAIL_BYTES 0x4000
 
-// Ranges kept ahead of the reader: 640 KB, 16 s at 320 kb/s. Topping up only
-// when fewer than two are left lets the Wi-Fi radio sleep between bursts. Two
-// requests at once: more would share a slow link with the range needed next.
-#define AHEAD_CHUNKS 5
-#define AHEAD_REFILL 2
+// Ranges kept ahead of the reader: 16 MB, nearly 7 minutes at 320 kb/s, so a
+// song is whole in memory seconds after it starts. The console's Wi-Fi can take
+// ten seconds to deliver a packet: the 16 s kept before ran dry on it, and the
+// sound with them. Of a longer file, a new burst starts at half of that.
+#define AHEAD_CHUNKS 128
+#define AHEAD_REFILL (AHEAD_CHUNKS / 2)
+// Two requests at once: more would share a slow link with the range needed next.
 #define AHEAD_IN_FLIGHT 2
+// What a song prepared in advance already holds when it starts: 1 MB, 26 s.
+#define PREFETCH_CHUNKS 8
 
 ChunkedByteStream::ChunkedByteStream(std::shared_ptr<MercuryManager> manager) {
     this->mercuryManager = manager;
     this->pos = 167; // spotify header size
 }
 
-void ChunkedByteStream::setFileInfo(std::vector<uint8_t> &fileId, std::vector<uint8_t> &audioKey) {
-    this->audioKey = audioKey;
-    this->fileId = fileId;
+void ChunkedByteStream::setKey(const std::vector<uint8_t> &key) {
+    std::scoped_lock lock(this->readMutex);
+    audioKey = key;
+    if (header != nullptr) header->audioKey = key;
+    for (const auto &chunk : chunks) chunk->audioKey = key;
 }
 
 void ChunkedByteStream::setEnableLoadAhead(bool loadAhead) {
@@ -134,12 +140,17 @@ void ChunkedByteStream::open() {
     advanceOpen();
 }
 
-bool ChunkedByteStream::poll() {
+bool ChunkedByteStream::poll(bool prefetch) {
     // Never waits for the player thread, which keeps the lock while it waits
     // for a chunk: it moves the opening on by itself then.
     std::unique_lock<std::mutex> lock(this->readMutex, std::try_to_lock);
     if (lock.owns_lock()) advanceOpen();
-    return state != State::Pending || aborted;
+    if (aborted || state == State::Failed) return true;
+    if (state == State::Pending) return false;
+    // The reader loads its own way once it runs.
+    if (!prefetch || loadAheadEnabled) return true;
+    if (lock.owns_lock()) loadAhead(PREFETCH_CHUNKS);
+    return aheadFrom > std::min<size_t>((fileSize - 1) / AUDIO_CHUNK_SIZE, PREFETCH_CHUNKS);
 }
 
 bool ChunkedByteStream::waitReady() {
@@ -196,22 +207,25 @@ void ChunkedByteStream::drop(const std::shared_ptr<AudioChunk> &chunk) {
 }
 
 void ChunkedByteStream::dropFarChunks() {
+    // Whole in memory: a jump back asks for nothing.
+    const bool whole = fileSize <= AHEAD_CHUNKS * AUDIO_CHUNK_SIZE;
     const size_t farthest = pos + (AHEAD_CHUNKS + 1) * AUDIO_CHUNK_SIZE;
     chunks.erase(std::remove_if(chunks.begin(), chunks.end(),
                                 [&](const std::shared_ptr<AudioChunk> &chunk) {
                                     if (chunk->isFailed) return true;
-                                    return !chunk->keepInMemory &&
+                                    return !whole && !chunk->keepInMemory &&
                                            (chunk->endPosition <= pos || chunk->startPosition > farthest);
                                 }),
                  chunks.end());
 }
 
-void ChunkedByteStream::loadAhead() {
+void ChunkedByteStream::loadAhead(size_t count) {
     if (!mercuryManager->isConnected()) return;
     const size_t current = pos / AUDIO_CHUNK_SIZE;
-    const size_t last = std::min((fileSize - 1) / AUDIO_CHUNK_SIZE, current + AHEAD_CHUNKS);
+    const size_t last = std::min((fileSize - 1) / AUDIO_CHUNK_SIZE, current + count);
     int inFlight = 0;
-    size_t next = current + 1;
+    // Everything up to aheadFrom was loaded the last time.
+    size_t next = aheadFrom = std::max(aheadFrom, current + 1);
     for (; next <= last; next++) {
         auto chunk = getChunkForPosition(next * AUDIO_CHUNK_SIZE);
         if (chunk == nullptr) break;
@@ -221,6 +235,7 @@ void ChunkedByteStream::loadAhead() {
             chunk = requestChunk(next);
         }
         if (!chunk->isLoaded) inFlight++;
+        else if (next == aheadFrom) aheadFrom++;
     }
     if (next > last) {
         filling = false;
@@ -263,7 +278,7 @@ size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
 
         if (loadAheadEnabled) {
             dropFarChunks();
-            if (pos < fileSize) loadAhead();
+            if (pos < fileSize) loadAhead(AHEAD_CHUNKS);
         }
         return count;
     }
@@ -277,6 +292,7 @@ size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
 void ChunkedByteStream::seek(size_t nbytes) {
     std::scoped_lock lock(this->readMutex);
     pos = nbytes;
+    aheadFrom = 0;
     // The whole chunk around the position. Upstream asked for the 128 KB
     // before it: a range the next read did not need, and one that started
     // before the file when seeking into its first 128 KB.

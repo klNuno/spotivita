@@ -47,6 +47,7 @@
 #include "Login5.h"
 #include "Pairing.h"
 #include "PlaybackScreen.h"
+#include "Threads.h"
 #include "Utils.h"
 #include "VitaAudioSink.h"
 
@@ -114,6 +115,7 @@ constexpr uint64_t LOG_FLUSH_US = 2 * 1000 * 1000;
 // resumes drawing. The power tick keeps the console awake while it plays and
 // while a login code waits for the phone. Paused, the console may sleep.
 int app_events_main(SceSize, void *argp) {
+    Threads::enter("events");
     GUI *gui = *static_cast<GUI **>(argp);
     uint64_t tickAt = 0, flushAt = 0;
     while (gui->isRunning) {
@@ -132,7 +134,12 @@ int app_events_main(SceSize, void *argp) {
             }
         }
         uint64_t now = sceKernelGetProcessTimeWide();
-        if (now >= tickAt && (gui->player.playing() || !gui->cspot_started)) {
+#ifdef SPOTIVITA_DEVKIT
+        const bool awake = true;   // a console asleep answers no test
+#else
+        const bool awake = gui->player.playing() || !gui->cspot_started;
+#endif
+        if (now >= tickAt && awake) {
             sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
             tickAt = now + POWER_TICK_US;
         }
@@ -171,6 +178,8 @@ bool begin_login(GUI *gui, std::shared_ptr<LoginBlob> credentials, bool fromCode
     if (!fromCode) {
         pairing::controller().cancel();
     }
+    // Once in, the phone finds the console through Spotify.
+    spotivita_advertise(false);
     gui->set_screen(gui->playback_screen);
     start_cspot_thread(gui);
     return true;
@@ -180,6 +189,7 @@ bool begin_login(GUI *gui, std::shared_ptr<LoginBlob> credentials, bool fromCode
 // picks "Spotivita" posts an encrypted blob of stored credentials (authType
 // STORED_SPOTIFY_CREDENTIALS, still accepted by the access point).
 void *zeroconf_main(void *arg) {
+    Threads::enter("zeroconf");
     GUI *gui = static_cast<GUI *>(arg);
     httpServer = std::make_shared<bell::HTTPServer>(2137);
     zeroconfAuth = std::make_shared<ZeroconfAuthenticator>(
@@ -190,7 +200,10 @@ void *zeroconf_main(void *arg) {
 }
 
 void start_zeroconf_thread(GUI *gui) {
-    if (zeroconf_started.exchange(true)) return;
+    if (zeroconf_started.exchange(true)) {
+        spotivita_advertise(true);   // back from a login that failed
+        return;
+    }
     // 128 KB: the Zeroconf handshake runs a DH exchange and AES on this stack.
     if (!start_pthread(zeroconf_main, gui, 0x20000)) {
         CSPOT_LOG(error, "Could not start the Zeroconf thread");
@@ -214,6 +227,7 @@ pairing::HttpReply https_post_form(const std::string &url, const std::string &fo
 }
 
 void *pairing_thread_main(void *arg) {
+    Threads::enter("pairing");
     std::unique_ptr<std::function<void()>> job(static_cast<std::function<void()> *>(arg));
     (*job)();
     return nullptr;
@@ -482,6 +496,7 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
 }
 
 void *cspot_main(void *arg) {
+    Threads::enter("cspot");
     GUI *gui = static_cast<GUI *>(arg);
     CSPOT_LOG(info, "Creating player");
 
@@ -614,7 +629,8 @@ class MenuLogger : public bell::AbstractLogger {
         // One call per line: three separate calls interleaved between threads.
         char msg[768];
         vsnprintf(msg, sizeof(msg), format, args);
-        print_to_menu("%c %s:%d: %s\n", level, base, line, msg);
+        const unsigned ms = static_cast<unsigned>(sceKernelGetProcessTimeWide() / 1000);
+        print_to_menu("%c %u.%03u %s:%d: %s\n", level, ms / 1000, ms % 1000, base, line, msg);
     }
 
  public:
@@ -658,16 +674,17 @@ int main(void) {
     sceIoMkdir("ux0:data/cspot", 0777);
     sceIoMkdir("ux0:data/cspot/cache", 0777);
 
-    sceIoRemove("ux0:data/cspot/stage.txt");
-    dbg_mark("01-main-start");
+    sceIoRemove("ux0:data/cspot/stage.txt");   // left by versions up to 0.1.1
 
     init_logger();
     bell::bellGlobalLogger = std::make_shared<MenuLogger>();
     // Before any thread that talks to Spotify: cspot reads it from then on.
     device_id_init();
-    dbg_mark("02-logger");
+    CSPOT_LOG(info, "boot: started");
 
+    Threads::enter("interface");
     GUI gui;
+    gui.clock.update(true, sceKernelGetProcessTimeWide());
 
     if (!init_network()) CSPOT_LOG(error, "Network initialization failed");
     // MUST run before any thread touches curl: curl_easy_init's lazy global
@@ -675,18 +692,17 @@ int main(void) {
     // the first playlist fetch (GUI thread) can race it, corrupting libcurl /
     // mbed TLS global state.
     curl_global_init(CURL_GLOBAL_ALL);
-    dbg_mark("03-network");
+    CSPOT_LOG(info, "boot: network");
 
     start_app_events_thread(&gui);
-    dbg_mark("04-watchdog");
 
     load_config(&gui);
     setup_pairing(&gui);
-    dbg_mark("05-config");
+    CSPOT_LOG(info, "boot: settings");
 
     gui.init();
     DevKit::start(&gui);
-    dbg_mark("06-gui-init-done");
+    CSPOT_LOG(info, "boot: interface");
 
     std::shared_ptr<LoginBlob> saved = load_saved_login();
     if (saved != nullptr) {
@@ -701,9 +717,6 @@ int main(void) {
             start_zeroconf_thread(&gui);
         }
     }
-    dbg_mark(saved != nullptr ? "07-thread-autologin" : "07-thread-zeroconf");
-
-    dbg_mark("08-pre-gui-start");
     gui.start();  // returns when the watchdog sets isRunning=false (quit/logout)
 
     // Do NOT gracefully join the worker threads here. On shutdown the cspot

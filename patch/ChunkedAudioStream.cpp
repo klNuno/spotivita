@@ -45,12 +45,12 @@ ChunkedAudioStream::~ChunkedAudioStream()
 {
 }
 
-ChunkedAudioStream::ChunkedAudioStream(std::vector<uint8_t> fileId, std::vector<uint8_t> audioKey, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused)
+ChunkedAudioStream::ChunkedAudioStream(const std::vector<uint8_t> &fileId, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused)
 {
     this->startPositionMs = startPositionMs;
     this->paused = isPaused;
     this->byteStream = std::make_shared<ChunkedByteStream>(manager);
-    this->byteStream->setFileInfo(fileId, audioKey);
+    this->byteStream->setFileId(fileId);
     this->byteStream->open();
     vorbisFile = { };
     vorbisCallbacks =

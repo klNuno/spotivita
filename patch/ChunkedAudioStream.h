@@ -51,7 +51,8 @@ private:
 
 public:
     // Asks for the start of the file and returns: see ChunkedByteStream::open.
-    ChunkedAudioStream(std::vector<uint8_t> fileId, std::vector<uint8_t> audioKey, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused);
+    // byteStream needs its key before startPlaybackLoop.
+    ChunkedAudioStream(const std::vector<uint8_t> &fileId, std::shared_ptr<MercuryManager> manager, uint32_t startPositionMs, bool isPaused);
     ~ChunkedAudioStream();
     std::shared_ptr<ChunkedByteStream> byteStream;
 

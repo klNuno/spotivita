@@ -209,8 +209,8 @@ LibraryBuild loadPlaylistCache() {
     return out;
 }
 
-void savePlaylistCache(const std::vector<Folder>& folders, const std::vector<Playlist>& pls,
-                       const std::vector<LibraryEntry>& order) {
+std::string playlistCache(const std::vector<Folder>& folders, const std::vector<Playlist>& pls,
+                          const std::vector<LibraryEntry>& order) {
     cJSON* root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "v", 2);
     cJSON* entries = cJSON_CreateArray();
@@ -237,13 +237,9 @@ void savePlaylistCache(const std::vector<Folder>& folders, const std::vector<Pla
     cJSON_AddItemToObject(root, "entries", entries);
     char* txt = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    if (!txt) return;
-    FILE* f = fopen(PLAYLIST_CACHE_PATH, "wb");
-    if (f) {
-        fwrite(txt, 1, strlen(txt), f);
-        fclose(f);
-    }
+    std::string out = txt ? txt : "";
     free(txt);
+    return out;
 }
 
 // ListAttributes, shared by a playlist and its decorated rootlist entry.
@@ -504,7 +500,7 @@ std::map<std::string, std::pair<int, bool>> loadSortPrefs() {
     return out;
 }
 
-void saveSortPrefs(const std::map<std::string, std::pair<int, bool>> &prefs) {
+std::string sortPrefsJson(const std::map<std::string, std::pair<int, bool>> &prefs) {
     cJSON *root = cJSON_CreateObject();
     for (const auto &p : prefs) {
         cJSON *a = cJSON_CreateArray();
@@ -514,13 +510,9 @@ void saveSortPrefs(const std::map<std::string, std::pair<int, bool>> &prefs) {
     }
     char *txt = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    if (!txt) return;
-    FILE *f = fopen(SORT_PREFS_PATH, "wb");
-    if (f) {
-        fwrite(txt, 1, strlen(txt), f);
-        fclose(f);
-    }
+    std::string out = txt ? txt : "";
     free(txt);
+    return out;
 }
 
 // ASCII case-insensitive; other bytes compare as they are.
@@ -647,6 +639,13 @@ void PlaybackScreen::tick() {
         loadLibrary();
     }
     tickPlayback();
+}
+
+// The memory card takes tens of milliseconds, several frames: never on the GUI
+// thread. One worker thread, so the last save is the one that stays.
+void PlaybackScreen::save(const char *path, std::string data) {
+    if (data.empty()) return;
+    gui->net.post([path, data = std::move(data)] { CliFile().writeFile(path, data); }, true);
 }
 
 // One try used to be all there was: the library then said "Signing in" until
@@ -805,26 +804,25 @@ std::string largeCoverUrl(const std::string &url) {
 void PlaybackScreen::fetchCover(const std::string &url) {
     coverUrl = url;
     GUI *g = gui;
-    gui->net.post([this, g, url] {
+    gui->images.post([this, g, url] {
         CoverImages images;
+        std::string bytes, file;
         for (const std::string &from : {largeCoverUrl(url), url}) {
             if (from.empty()) continue;
-            std::string bytes;
             const bool cached = read_file(cover_art_path(from), &bytes);
             if (!cached) {
                 uint8_t *buf = NULL;
-                long status = 0;
-                int len = download(from.c_str(), &buf, "GET", "", {}, &status);
-                if (len > 0 && buf != NULL && status == 200) bytes.assign(reinterpret_cast<char*>(buf), len);
+                int len = image_get(from.c_str(), &buf);
+                if (len > 0 && buf != NULL) bytes.assign(reinterpret_cast<char*>(buf), len);
                 free(buf);
             }
             images = coverImages(bytes);
             if (images.large.empty()) continue;
-            if (!cached) cache_cover_art(from, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+            if (!cached) file = cover_art_path(from);
             break;
         }
         if (images.large.empty()) return;
-        g->net.deliver([this, url, images = std::move(images)] {
+        g->images.deliver([this, url, images = std::move(images)] {
             if (url != coverUrl) return;
             dropCover();
             cover = upload(images);
@@ -832,6 +830,8 @@ void PlaybackScreen::fetchCover(const std::string &url) {
             lastTint = cover.tint;
             coverIn.start();
         });
+        // On screen first.
+        if (!file.empty()) CliFile().writeFile(file, bytes);
     });
 }
 
@@ -880,7 +880,7 @@ void PlaybackScreen::loadLibrary() {
                        std::move(shared->order));
             libraryState = LoadState::LOADED;
             namesLeft = missing;
-            if (missing == 0) savePlaylistCache(folders, playlists, order);
+            if (missing == 0) save(PLAYLIST_CACHE_PATH, playlistCache(folders, playlists, order));
         });
         if (missing == 0) return;
 
@@ -917,7 +917,7 @@ void PlaybackScreen::loadLibrary() {
         g->net.deliver([this, gen] {
             if (gen != libraryGen) return;
             namesLeft = 0;
-            savePlaylistCache(folders, playlists, order);
+            save(PLAYLIST_CACHE_PATH, playlistCache(folders, playlists, order));
         });
     });
 }
@@ -1202,7 +1202,7 @@ void PlaybackScreen::setSort(int mode) {
     } else {
         sortPrefs[pl.uri] = {pl.sort, pl.sortDesc};
     }
-    saveSortPrefs(sortPrefs);
+    save(SORT_PREFS_PATH, sortPrefsJson(sortPrefs));
     viewDirty = true;
     scrollToRow = 0;
 }

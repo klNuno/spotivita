@@ -212,6 +212,7 @@ class PlaybackScreen: public Screen {
                     std::vector<LibraryEntry> o);
 
     // Network actions (post jobs to the worker).
+    void save(const char *path, std::string data);
     void loadLibrary();
     void openPlaylist(int index);
     // Fetches the track list and the missing titles of playlists[index].

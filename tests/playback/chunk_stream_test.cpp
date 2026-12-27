@@ -56,9 +56,8 @@ std::vector<uint8_t> key() {
 
 std::unique_ptr<ChunkedByteStream> openStream(const std::shared_ptr<MercuryManager> &ap) {
     auto stream = std::make_unique<ChunkedByteStream>(ap);
-    std::vector<uint8_t> file(20, 1);
-    auto k = key();
-    stream->setFileInfo(file, k);
+    stream->setFileId(std::vector<uint8_t>(20, 1));
+    stream->setKey(key());
     stream->open();
     return stream;
 }
@@ -204,6 +203,26 @@ void openingDoesNotWait() {
     CHECK_EQ(stream->size(), plain.size());
 }
 
+void theKeyMayFollowTheFirstRanges() {
+    auto plain = song(3 * kChunk + 20);
+    for (bool complete : {false, true}) {
+        auto ap = std::make_shared<MercuryManager>(plain);
+        ap->songKey = key();
+        ap->delayMs = 20;
+        ChunkedByteStream stream(ap);
+        stream.setFileId(std::vector<uint8_t>(20, 1));
+        stream.open();
+        // Asked at once, without the key; the key comes back before or after them.
+        CHECK_EQ(ap->requests().size(), 1u);
+        if (complete) CHECK(stream.waitReady());
+        if (complete) std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        stream.setKey(key());
+        CHECK(stream.waitReady());
+        stream.setEnableLoadAhead(true);
+        CHECK(matches(readAll(&stream), plain, 167));
+    }
+}
+
 void seeksStayInsideTheFile() {
     auto plain = song(9 * kChunk + 400);
     auto ap = std::make_shared<MercuryManager>(plain);
@@ -227,33 +246,76 @@ void seeksStayInsideTheFile() {
     CHECK(!stream->lost());
 }
 
-void loadsAheadInBursts() {
-    auto plain = song(40 * kChunk);
+void loadsTheWholeSongAhead() {
+    auto plain = song(60 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->oneAtATime = true;
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    stream->setEnableLoadAhead(true);
+    // The reader is still in the first ranges, with a request every 1 KB.
+    uint8_t buf[1024];
+    for (int i = 0; i < 300; i++) {
+        CHECK(stream->read(buf, sizeof(buf)) > 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const size_t asked = ap->requests().size();
+    CHECK_EQ(asked, 3u + 59u);
+    // Nothing more to ask for, forward or back.
+    for (size_t to : {50 * kChunk + 9, size_t{70000}, 20 * kChunk, size_t{167}}) {
+        stream->seek(to);
+        CHECK_EQ(stream->read(buf, sizeof(buf)), sizeof(buf));
+        CHECK(memcmp(buf, plain.data() + to, sizeof(buf)) == 0);
+    }
+    CHECK(matches(readAll(stream.get()), plain, 167 + 1024));
+    CHECK_EQ(ap->requests().size(), asked);
+}
+
+// Longer than what the console keeps: refilled in bursts, dropped behind.
+void loadsLongFilesInBursts() {
+    auto plain = song(300 * kChunk);
     auto ap = std::make_shared<MercuryManager>(plain);
     auto stream = openStream(ap);
     CHECK(stream->waitReady());
     stream->setEnableLoadAhead(true);
-    // At the pace of the speaker: 1 KB per ms, the answers are immediate.
     size_t requests = ap->requests().size();
     int bursts = 0;
     size_t lastRequestAt = 0;
-    uint8_t buf[1024];
-    for (size_t at = 167; at < 30 * kChunk;) {
-        size_t n = stream->read(buf, sizeof(buf));
+    std::vector<uint8_t> buf(32 * 1024);
+    for (size_t at = 167; at < 290 * kChunk;) {
+        size_t n = stream->read(buf.data(), buf.size());
         CHECK(n > 0);
+        if (n == 0) return;
         at += n;
-        if (at % (16 * 1024) < 1024) std::this_thread::sleep_for(std::chrono::microseconds(300));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         const size_t now = ap->requests().size();
         if (now != requests) {
-            if (at - lastRequestAt > kChunk) bursts++;
+            if (at - lastRequestAt > 8 * kChunk) bursts++;
             lastRequestAt = at;
             requests = now;
         }
-        for (const auto &r : ap->requests()) {
-            if (r.start < 30 * kChunk) CHECK(r.start <= at + 6 * kChunk);
-        }
+        CHECK(ap->requests().back().start <= at + 130 * kChunk);
     }
-    CHECK(bursts >= 5 && bursts <= 10);   // 30 chunks, about 4 at a time
+    if (bursts < 1 || bursts > 4) std::printf("bursts: %d\n", bursts);
+    CHECK(bursts >= 1 && bursts <= 4);
+}
+
+// A song prepared while another plays: its first megabyte, no more.
+void preparesASongInAdvance() {
+    auto plain = song(60 * kChunk);
+    for (size_t bytes : {60 * kChunk, 2 * kChunk + 5000, size_t{3000}}) {
+        auto ap = std::make_shared<MercuryManager>(std::vector<uint8_t>(plain.begin(), plain.begin() + bytes));
+        auto stream = openStream(ap);
+        const auto start = Clock::now();
+        while (!stream->poll(true) && elapsedMs(start) < 2000) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        CHECK(elapsedMs(start) < 2000);
+        const size_t asked = ap->requests().size();
+        CHECK_EQ(asked, bytes == 3000 ? 1u : bytes < 3 * kChunk ? 3u + 1u : 3u + 8u);
+        CHECK(stream->poll(true));
+        CHECK_EQ(ap->requests().size(), asked);
+        stream->setEnableLoadAhead(true);
+        CHECK(matches(readAll(stream.get()), std::vector<uint8_t>(plain.begin(), plain.begin() + bytes), 167));
+    }
 }
 
 void lostAnswersAreAskedAgain() {
@@ -496,8 +558,11 @@ int main() {
     readsAWholeFile();
     readsShortFiles();
     openingDoesNotWait();
+    theKeyMayFollowTheFirstRanges();
     seeksStayInsideTheFile();
-    loadsAheadInBursts();
+    loadsTheWholeSongAhead();
+    loadsLongFilesInBursts();
+    preparesASongInAdvance();
     lostAnswersAreAskedAgain();
     rangesOvertakenAreAskedAgainBeforeTheReader();
     slowLinksKeepPlaying();
@@ -505,5 +570,5 @@ int main() {
     aLostLinkOnlyPausesTheStream();
     failuresAreAskedAgainThenGiveUp();
     abortEndsEveryWait();
-    return check_report("chunk stream", 15);
+    return check_report("chunk stream", 18);
 }

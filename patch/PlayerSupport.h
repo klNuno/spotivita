@@ -53,10 +53,11 @@ inline bool continueInApp(QueueWindow window, bool repeatQueue) {
 
 constexpr uint32_t kPcmBytesPerSecond = 44100 * 2 * 2;   // s16 stereo at 44.1 kHz
 
-// How long before the end of the playing track the next one starts loading.
-// Metadata, key and the first chunks take one to five seconds on Wi-Fi; a lead
-// this short also keeps quick skips from asking keys for tracks never played.
-constexpr uint32_t kPreloadLeadMs = 15000;
+// The next song starts loading once this one has played for a while: it is then
+// ready when the user skips, and has minutes to arrive when they do not. Quick
+// skips ask no key for songs never played. Near the end it does not wait.
+constexpr uint32_t kPreloadAfterMs = 10000;
+constexpr uint32_t kPreloadLeadMs = 30000;
 
 // Position the decoder reached: where it started (load or seek) plus the PCM
 // it produced since.
@@ -64,12 +65,13 @@ inline uint32_t decodedPositionMs(uint32_t baseMs, uint64_t pcmBytes) {
     return baseMs + static_cast<uint32_t>(pcmBytes * 1000 / kPcmBytesPerSecond);
 }
 
-// True once the decoder is within `leadMs` of the end. An unknown duration (0)
-// never preloads: the end of the track then loads the next one the old way.
-inline bool nearTrackEnd(uint32_t durationMs, uint32_t baseMs, uint64_t pcmBytes,
-                         uint32_t leadMs = kPreloadLeadMs) {
+// `sinceBytes`: the PCM count when the song started or the queue last changed.
+// An unknown duration (0) never preloads: the end of the track then loads the
+// next one the old way.
+inline bool timeToPreload(uint32_t durationMs, uint32_t baseMs, uint64_t pcmBytes, uint64_t sinceBytes) {
     if (durationMs == 0) return false;
-    return static_cast<uint64_t>(decodedPositionMs(baseMs, pcmBytes)) + leadMs >= durationMs;
+    if (pcmBytes >= sinceBytes + uint64_t{kPreloadAfterMs} * kPcmBytesPerSecond / 1000) return true;
+    return static_cast<uint64_t>(decodedPositionMs(baseMs, pcmBytes)) + kPreloadLeadMs >= durationMs;
 }
 
 // Queue index that plays when the track at `index` ends by itself, following

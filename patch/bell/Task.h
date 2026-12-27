@@ -12,6 +12,10 @@
 #include <pthread.h>
 #include <string>
 
+#ifdef VITA
+namespace Threads { void enter(const char *name); }   // the app's order of priority
+#endif
+
 namespace bell
 {
     class Task
@@ -108,6 +112,9 @@ namespace bell
         static void *taskEntryFunc(void *This)
         {
 			Task* self = (Task*) This;
+#ifdef VITA
+			Threads::enter(self->taskName.c_str());
+#endif
 			self->runTask();
             return NULL;
         }

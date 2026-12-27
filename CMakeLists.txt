@@ -48,6 +48,9 @@ foreach(_sym pthread_cancel pthread_once pthread_cond_wait pthread_cond_timedwai
   set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--undefined=${_sym}")
 endforeach()
 
+# Waits that sleep until they are woken, instead of twice a millisecond (Compat.c).
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=pte_osSemaphoreCancellablePend")
+
 # vita-elf-create appends about 3 KB of SCE tables (module info, imports) to the
 # end of the text segment. The data segment starts at the next 64 KB boundary,
 # so a text segment ending less than that before it made vita-elf-create
@@ -68,6 +71,7 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/Queue.h
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ZeroconfAuthenticator.cpp
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ZeroconfAuthenticator.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/MdnsPacket.h
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ApResolve.cpp
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
@@ -222,6 +226,8 @@ add_executable(${PROJECT_NAME}
   src/DrawClip.cpp
   src/Picture.cpp
   src/NetWorker.cpp
+  src/Threads.cpp
+  src/Perf.cpp
   src/ConnectWatch.cpp
   src/DevKit.cpp
   src/Proto.cpp

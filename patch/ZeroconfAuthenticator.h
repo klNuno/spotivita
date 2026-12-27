@@ -34,6 +34,12 @@
 
 typedef std::function<void(std::shared_ptr<LoginBlob>)> authCallback;
 
+#ifdef VITA
+// Shows or hides the console in the phones' device list. On from
+// registerHandlers; the app turns it off once a login starts.
+void spotivita_advertise(bool on);
+#endif
+
 class ZeroconfAuthenticator {
 private:
     int serverPort;

@@ -55,8 +55,10 @@ private:
     std::atomic<bool> lostChunk = false;
     std::atomic<bool> loadAheadEnabled = false;
 
-    // Load-ahead tops up in bursts: see loadAhead().
+    // Load-ahead tops up in bursts: see loadAhead(). Every range between the
+    // read pointer and number `aheadFrom` is loaded (readMutex).
     bool filling = false;
+    size_t aheadFrom = 0;
 
     std::shared_ptr<MercuryManager> mercuryManager;
 
@@ -77,18 +79,22 @@ private:
     std::shared_ptr<AudioChunk> requestChunk(size_t index);
     void drop(const std::shared_ptr<AudioChunk> &chunk);
     void dropFarChunks();
-    void loadAhead();
+    // Asks for the next of the `count` ranges that follow the read pointer.
+    void loadAhead(size_t count);
 
 public:
     ChunkedByteStream(std::shared_ptr<MercuryManager> manager);
     ~ChunkedByteStream() {};
 
-    void setFileInfo(std::vector<uint8_t>& fileId, std::vector<uint8_t>& audioKey);
+    void setFileId(const std::vector<uint8_t> &id) { fileId = id; }
+    // The ranges come in encrypted: the key may follow them, before any read.
+    void setKey(const std::vector<uint8_t> &key);
 
     // Asks for the first range and returns at once.
     void open();
-    // Moves the opening on without waiting. True once it is over.
-    bool poll();
+    // Moves the opening on without waiting, then the first ranges of a file
+    // that will be read later (`prefetch`). True once nothing is left to do.
+    bool poll(bool prefetch = false);
     // Waits for the opening. False when the file is unreadable or on an abort.
     bool waitReady();
 

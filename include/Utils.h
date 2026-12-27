@@ -35,10 +35,6 @@ bool read_file(const std::string &path, std::string *out);
 // Past `keep` files, removes the oldest until half of that is left.
 void prune_dir(const char *dir, size_t keep);
 bool init_network();
-// Synchronous boot-stage marker: appends a line to ux0:data/cspot/stage.txt with
-// sceIo (open/write/close) so the trail survives a hang/GPU-wedge, unlike the
-// buffered text logger. Used to pin down where startup blocks on-device.
-void dbg_mark(const char *s);
 // True when ux0:data/cspot/loopback exists: every listening socket stays on
 // 127.0.0.1 and Zeroconf is skipped. Used under Vita3K, where a socket bound to
 // all interfaces would raise the Windows firewall prompt on the host.
@@ -65,7 +61,6 @@ int download(const char *url, uint8_t **return_buffer, const char *method = "GET
 int spclient_get(const char *url, const std::string &bearer, uint8_t **return_buffer,
                  long *status = nullptr, const char *accept = nullptr,
                  const std::string *body = nullptr, const char *contentType = nullptr);
-// An image over the image worker's own persistent handle (image worker only).
+// An image, over connections of their own (any thread).
 int image_get(const char *url, uint8_t **return_buffer);
-bool cache_cover_art(const std::string &url, const uint8_t *buffer, uint32_t length);
 std::string cover_art_path(const std::string &url);

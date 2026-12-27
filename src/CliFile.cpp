@@ -1,4 +1,5 @@
 #include "CliFile.h"
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -16,8 +17,10 @@ bool CliFile::readFile(std::string path, std::string &bytes) {
 
 bool CliFile::writeFile(std::string path, std::string bytes) {
     // Vita's rename does not replace existing files. Keep the previous
-    // version until the full replacement has landed.
-    const std::string tmp = path + ".tmp";
+    // version until the full replacement has landed. Two threads can save the
+    // same cover: each has its own.
+    static std::atomic<unsigned> count{0};
+    const std::string tmp = path + "." + std::to_string(count++) + ".tmp";
     const std::string old = path + ".old";
     std::ofstream output(tmp, std::ios::binary | std::ios::trunc);
     output.write(bytes.data(), bytes.size());

@@ -1,5 +1,6 @@
 #include "ConnectWatch.h"
 #include "API.h"
+#include "Threads.h"
 #include "Utils.h"
 #include <Logger.h>
 #include <cJSON.h>
@@ -81,6 +82,7 @@ void ConnectWatch::start() {
 }
 
 void *ConnectWatch::threadMain(void *arg) {
+    Threads::enter("connect");
     static_cast<ConnectWatch *>(arg)->loop();
     return nullptr;
 }

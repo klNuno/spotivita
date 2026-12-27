@@ -31,6 +31,8 @@
 #include "Gui.h"
 #include "GuiUtils.h"
 #include "Input.h"
+#include "Perf.h"
+#include "Threads.h"
 #include "Utils.h"
 
 bool devkit_drop_link(bool writeOnly);   // main.cpp
@@ -203,6 +205,9 @@ void serve(int fd) {
         } else if (cmd == "state") {
             std::string s = callOnGui([] { return g_gui->debugState(); });
             sendText(fd, "OK " + s + "\n");
+        } else if (cmd == "perf") {
+            std::string s = callOnGui([] { return Perf::report(); });
+            sendText(fd, "OK " + s + "\n");
         } else if (cmd == "tap") {
             int x = 0, y = 0;
             in >> x >> y;
@@ -332,6 +337,7 @@ void serve(int fd) {
 }
 
 void *serverMain(void *) {
+    Threads::enter("devkit");
     int listener = socket(AF_INET, SOCK_STREAM, 0);
     if (listener < 0) {
         CSPOT_LOG(error, "devkit: socket failed");

@@ -1,4 +1,5 @@
 // Deliberate faults for isolated Vita3K runs only, between GUI frames.
+#include <psp2/io/fcntl.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <curl/curl.h>
@@ -13,6 +14,17 @@
 #include "Utils.h"
 
 namespace {
+
+// A line in ux0:data/cspot/stage.txt that outlives the crash that follows it.
+void dbg_mark(const char *s) {
+    SceUID fd = sceIoOpen("ux0:data/cspot/stage.txt",
+                          SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+    if (fd >= 0) {
+        sceIoWrite(fd, s, strlen(s));
+        sceIoWrite(fd, "\n", 1);
+        sceIoClose(fd);
+    }
+}
 
 // Opens and plays a Vorbis file on the kind of thread cspot plays on, then says
 // what stack that thread had and what the decoder used of it. Vita3K does not

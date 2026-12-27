@@ -2,9 +2,14 @@
 
 #include <psp2/appmgr.h>
 #include <psp2/audioout.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 
+#include <cstring>
+
 #include "Logger.h"
+#include "Threads.h"
 #include "Utils.h"
 
 namespace {
@@ -19,9 +24,6 @@ constexpr size_t kBlockBytes = kFramesPerBlock * 2 * sizeof(int16_t);
 constexpr size_t kRingBytes = kBlockBytes * 64;
 constexpr uint32_t kBytesPerSecond = kSampleRate * 2 * sizeof(int16_t);
 constexpr SceUInt kBlockMicros = kFramesPerBlock * 1000000ULL / kSampleRate;
-// Lower is more urgent on the Vita (default about 160): the GUI and the
-// decoder must never starve the output, or playback drops out.
-constexpr int kOutputPriority = 96;
 constexpr size_t kOutputStack = 0x4000;
 
 }  // namespace
@@ -44,6 +46,13 @@ VitaAudioSink::VitaAudioSink() : queue_(kRingBytes, kBlockBytes) {
         // the decoder neither spins nor blocks forever.
         CSPOT_LOG(error, "sceAudioOutOpenPort failed (0x%X)", port_);
     }
+
+#ifdef SPOTIVITA_DEVKIT
+    // Silent measurements on someone's console.
+    SceIoStat st;
+    muted_ = sceIoGetstat("ux0:data/cspot/mute", &st) >= 0;
+    if (muted_) CSPOT_LOG(info, "Muted: only silence goes out");
+#endif
 
     // A pthread: the output thread waits on the queue's condition variable.
     threadRunning_ = true;
@@ -73,22 +82,34 @@ void *VitaAudioSink::outputThread(void *self) {
 }
 
 void VitaAudioSink::runOutput() {
-    sceKernelChangeThreadPriority(SCE_KERNEL_THREAD_ID_SELF, kOutputPriority);
+    Threads::enter("audio");
     // The port may still read a block after sceAudioOutOutput returned: it only
     // waits until the block is accepted. Fill the other one meanwhile.
     alignas(64) static uint8_t blocks[2][kBlockBytes];
     int turn = 0;
     int errors = 0;
+    uint32_t cuts = 0;
+    uint64_t askedAt = sceKernelGetProcessTimeWide();
     while (queue_.popBlock(blocks[turn])) {
+        const uint32_t waitedMs = static_cast<uint32_t>((sceKernelGetProcessTimeWide() - askedAt) / 1000);
+        if (queue_.cuts() != cuts) {
+            cuts = queue_.cuts();
+            CSPOT_LOG(error, "The sound stopped for %u ms: nothing decoded in time", waitedMs);
+        } else if (waitedMs > 2 * kBlockMicros / 1000) {
+            CSPOT_LOG(info, "Sound starts");
+        }
         if (port_ < 0) {
             sceKernelDelayThread(kBlockMicros);
+            askedAt = sceKernelGetProcessTimeWide();
             continue;
         }
+        if (muted_) memset(blocks[turn], 0, kBlockBytes);
         int res = sceAudioOutOutput(port_, blocks[turn]);
         turn ^= 1;
         if (res < 0 && errors++ < 8) {
             CSPOT_LOG(error, "sceAudioOutOutput failed (0x%X)", res);
         }
+        askedAt = sceKernelGetProcessTimeWide();
     }
     if (port_ >= 0) {
         sceAudioOutOutput(port_, nullptr);   // waits for the last block to play

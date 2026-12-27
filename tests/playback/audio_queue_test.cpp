@@ -127,6 +127,38 @@ void queuePauseHolds() {
     CHECK(q.closed());
 }
 
+// Only a queue that runs dry while it plays cuts the sound: not the start, a
+// pause or a flush.
+void queueCountsCuts() {
+    AudioOutputQueue q(64, 16);
+    std::atomic<int> popped{0};
+    std::thread consumer([&] {
+        uint8_t block[16];
+        while (q.popBlock(block)) popped++;
+    });
+    auto a = pattern(16, 0);
+    auto play = [&](int upTo) {
+        q.push(a.data(), a.size());
+        for (int i = 0; i < 200 && popped.load() < upTo; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));   // back in its wait
+    };
+    CHECK_EQ(q.cuts(), 0u);
+    play(1);
+    CHECK_EQ(q.cuts(), 1u);
+    q.flush();
+    play(2);
+    CHECK_EQ(q.cuts(), 2u);
+    q.setPaused(true);
+    q.push(a.data(), a.size());
+    q.push(a.data(), a.size());
+    q.setPaused(false);
+    for (int i = 0; i < 200 && popped.load() < 4; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK_EQ(q.cuts(), 3u);   // the two blocks followed each other
+    q.close();
+    consumer.join();
+}
+
 void queueFlushFreesPush() {
     AudioOutputQueue q(32, 16);
     q.setPaused(true);
@@ -216,8 +248,9 @@ int main() {
     ringManyWraps();
     queueBlocks();
     queuePauseHolds();
+    queueCountsCuts();
     queueFlushFreesPush();
     queueCloseEndsBoth();
     queueStreamsInOrder();
-    return check_report("audio_queue", 8);
+    return check_report("audio_queue", 9);
 }

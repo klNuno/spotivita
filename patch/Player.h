@@ -52,8 +52,8 @@ public:
     ~Player();
     // A track ended by itself and no preload was ready: spirc moves the queue on.
     std::function<void()> endOfFileCallback;
-    // The playing track is within kPreloadLeadMs of its end: spirc may preload().
-    std::function<void()> nearEndCallback;
+    // timeToPreload(): spirc may preload().
+    std::function<void()> preloadCallback;
     // The preload took over without a break. Arguments: its gid, its metadata
     // and whether that metadata arrived (it always has once a key did).
     std::function<void(const std::vector<uint8_t> &, const TrackInfo &, bool)> trackAdvanced;
@@ -77,7 +77,7 @@ public:
     void preload(std::shared_ptr<TrackReference> track);
     // Forgets the track that loads and the end of the one that played.
     void dropLoad();
-    // The queue changed: forget the preload and ask nearEndCallback again.
+    // The queue changed: forget the preload and ask preloadCallback again later.
     void dropPreload();
     // No track decodes (between a natural end and the next load, or stopped).
     bool isIdle();

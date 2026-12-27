@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "API.h"
+#include "Clock.h"
 #include "ConnectWatch.h"
 #include "NetWorker.h"
 #include "PlayerModel.h"
@@ -42,8 +43,8 @@ class GUI {
     // Spotify HTTP API (used from the net worker only) and the worker itself.
     API api;
     NetWorker net;
-    // Covers and avatars of lists, on their own thread so a page of
-    // thumbnails never delays a tap on play.
+    // Covers and avatars, on two threads of their own: neither a page of
+    // thumbnails nor the titles of a long playlist holds the other back.
     NetWorker images;
     // What the account plays on its other devices (dealer websocket thread).
     ConnectWatch connect{&api};
@@ -73,6 +74,8 @@ class GUI {
     // Audio quality in kb/s (96, 160 or 320), saved in the cspot config.
     std::atomic<int> quality_kbps{320};
     std::function<void(int)> qualityCallback = [](int) {};
+
+    Clock clock;
 
     // Short message at the bottom of the screen (GUI thread only).
     void toast(const std::string &msg);

@@ -1,4 +1,5 @@
 #include "Thumbs.h"
+#include "CliFile.h"
 #include "NetWorker.h"
 #include "Utils.h"
 #include <psp2/io/stat.h>
@@ -66,11 +67,7 @@ ThumbCache::Entry &ThumbCache::load(const std::string &url, int maxSide) {
         Picture image = decode_image(bytes, maxSide);
         if (!image.empty() && !cached) {
             sceIoMkdir(THUMB_DIR, 0777);
-            FILE *f = fopen(path.c_str(), "wb");
-            if (f) {
-                fwrite(bytes.data(), 1, bytes.size(), f);
-                fclose(f);
-            }
+            CliFile().writeFile(path, bytes);
         }
         const Color tint = coverTint(image);
         w->deliver([this, key, tint, image = std::move(image)] {

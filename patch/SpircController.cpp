@@ -18,7 +18,7 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
         consecutiveFailures = 0;   // that track played to its end
         if (!advanceQueue(isPaused())) endQueue();
     };
-    player->nearEndCallback = [this]() { preloadUpcoming(); };
+    player->preloadCallback = [this]() { preloadUpcoming(); };
     player->trackAdvanced = [this](const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo) {
         onGaplessAdvance(gid, info, hasInfo);
     };
@@ -64,8 +64,8 @@ void SpircController::endQueue() {
     notify();
 }
 
-// The playing track nears its end: load the one that follows it, so it starts
-// without a break. Nothing when the app sends the next part of its list (its
+// Load the song that follows the playing one, so it starts at once on a skip and
+// without a break at the end. Nothing when the app sends the next part of its list (its
 // first track loads the usual way) or while a load or a failure stop is on.
 void SpircController::preloadUpcoming() {
     if (loading || reloadOnPlay) return;

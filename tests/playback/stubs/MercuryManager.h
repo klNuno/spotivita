@@ -67,7 +67,9 @@ class MercuryManager {
         auto chunk = chunkManager_.registerNewChunk(seq, key, start, end);
         Answer how = answer ? answer(request) : Answer::Serve;
         if (how != Answer::Lose) {
-            servers_.emplace_back([this, request, seq, key, how] { serve(request, seq, key, how); });
+            // Spotify encrypts with the song's key, whatever the reader knows.
+            auto cipher = songKey.empty() ? key : songKey;
+            servers_.emplace_back([this, request, seq, cipher, how] { serve(request, seq, cipher, how); });
         }
         return chunk;
     }
@@ -81,6 +83,7 @@ class MercuryManager {
     }
 
     std::function<Answer(const Request &)> answer;
+    std::vector<uint8_t> songKey;        // empty: the key passed with the request
     std::atomic<bool> connected{true};
     std::atomic<int> delayMs{0};         // before an answer starts
     std::atomic<int> packetMs{0};        // between two packets: a slow link

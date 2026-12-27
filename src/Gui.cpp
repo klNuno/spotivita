@@ -17,6 +17,7 @@
 #include "GuiUtils.h"
 #include "Input.h"
 #include "Keyboard.h"
+#include "Perf.h"
 #include "Render.h"
 #include "Utils.h"
 #include "Font.h"
@@ -174,8 +175,8 @@ void GUI::init() {
     Theme::init();
     Input::init();
 
-    net.start();
-    images.start();
+    net.start("net");
+    images.start("covers", 2);
 
     login_screen = new LoginScreen(this);
     playback_screen = new PlaybackScreen(this);
@@ -271,6 +272,7 @@ void GUI::start() {
         return std::make_tuple(player.version(), connect.version(), screen.load(), cspot_started.load());
     };
     auto shown = shared();
+    bool drew = false;   // the last turn drew a frame
 
     while (isRunning) {
         // Debug server requests are answered even while backgrounded.
@@ -281,11 +283,14 @@ void GUI::start() {
         // The next part of a long queue and the sleep timer still run.
         if (paused) {
             static_cast<PlaybackScreen*>(playback_screen)->tickPlayback();
+            clock.update(false, sceKernelGetProcessTimeWide());
             sceKernelDelayThread(100000);
             wake = WAKE_FRAMES;
+            drew = false;
             continue;
         }
 
+        const uint64_t woke = sceKernelGetProcessTimeWide();
         // Finished network jobs apply their results here, between frames.
         bool changed = net.drainResults();
         changed |= images.drainResults();
@@ -302,6 +307,7 @@ void GUI::start() {
         shown = current_shared;
 
         const uint64_t now = sceKernelGetProcessTimeWide();
+        clock.update(wake > 0 || net.busy() || images.busy(), now);
         if (wake > 0 || now >= Frames::due()) {
             Frames::begin();
             SystemGlyphs::update();
@@ -328,14 +334,19 @@ void GUI::start() {
             Render::begin_frame();
             const uint64_t started = sceKernelGetProcessTimeWide();
             Render::draw(ImGui::GetDrawData());
+            const uint64_t submitted = sceKernelGetProcessTimeWide();
             buildUs += built - now;
-            submitUs += sceKernelGetProcessTimeWide() - started;
+            submitUs += submitted - started;
             Render::end_frame(dialog);
+            Perf::add_frame({now - woke, built - now, started - built, submitted - started,
+                             sceKernelGetProcessTimeWide() - submitted}, drew);
+            drew = true;
             if (dialog) {
                 Keyboard::Poll();
             }
             if (wake > 0) wake--;
         } else {
+            drew = false;
             sceKernelDelayThread(static_cast<SceUInt32>(std::min(INPUT_POLL_US, Frames::due() - now)));
         }
     }

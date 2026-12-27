@@ -36,5 +36,6 @@ class VitaAudioSink : public AudioSink {
 
     AudioOutputQueue queue_;
     int port_ = -1;
+    bool muted_ = false;
     std::atomic<bool> threadRunning_{false};
 };

@@ -15,17 +15,17 @@
 #include "ConfigJSON.h"
 
 #ifdef VITA
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
+#include <algorithm>
+#include <atomic>
 #include <cstring>
-#include <cstdio>
 #include <vector>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
-// Synchronous on-device boot/stage marker, implemented app-side (src/Utils.cpp).
-// Declared here so the mDNS responder can leave a trail that survives a hang.
-void dbg_mark(const char *s);
+#include "MdnsPacket.h"
 #endif
 
 #ifdef VITA
@@ -41,15 +41,10 @@ char deviceId[] __attribute__((weak)) = "142137fd329622137a14901634264e6f332e241
 // ----------------------------------------------------------------------------
 // Minimal mDNS responder for the PS Vita.
 //
-// vitasdk ships no Bonjour / dns_sd, so we advertise the Spotify Connect
-// service (_spotify-connect._tcp) by hand: a background thread sends an
-// unsolicited mDNS announcement (PTR + SRV + TXT + A) to 224.0.0.251:5353 every
-// few seconds and re-announces whenever it sees traffic on the mDNS port. That
-// is enough for the phone's Spotify app to list the Vita as a Connect device.
-//
-// UNVERIFIED ON-DEVICE: depends on vitasdk socket multicast support
-// (IP_ADD_MEMBERSHIP / sendto to a multicast group). If discovery proves flaky,
-// the /spotify_info HTTP endpoint still works by direct IP.
+// vitasdk ships no Bonjour / dns_sd, so a thread of its own announces the
+// Spotify Connect service (_spotify-connect._tcp: PTR + SRV + TXT + A) and
+// answers the phones that ask for it, while the login screen waits.
+// MdnsPacket.h says what to answer and how often.
 // ----------------------------------------------------------------------------
 namespace {
 
@@ -132,99 +127,107 @@ bool get_local_ip(uint8_t out[4]) {
     return ok;
 }
 
-void mdns_thread(uint16_t port, std::string instanceLabel) {
-    dbg_mark("M1-mdns-enter");
-    uint8_t ip[4];
-    // Wait for the network to come up.
-    while (!get_local_ip(ip)) {
-        sceKernelDelayThread(1000000);
-    }
-    dbg_mark("M2-got-ip");
+const char SERVICE[] = "_spotify-connect._tcp.local";
 
-    const std::string host = "cspot-vita.local";
+uint16_t g_port = 0;
+char g_instance[64] = {0};
+std::atomic<bool> g_advertise{false};
+std::atomic<bool> g_running{false};
 
+// A socket that hears the questions sent to the mDNS group, or -1.
+int open_mdns_socket() {
     int s = socket(AF_INET, SOCK_DGRAM, 0);
-    if (s < 0) {
-        CSPOT_LOG(error, "mdns: socket() failed");
-        dbg_mark("M-socket-fail");
-        return;
-    }
-
+    if (s < 0) return -1;
     int reuse = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse);
-
-    // Bind to the mDNS port so we can RECEIVE the phone's service queries.
-    // Spotify's app browses _spotify-connect._tcp and expects an answer; a
-    // send-only gratuitous announcement is usually not enough to get listed.
-    struct sockaddr_in baddr; memset(&baddr, 0, sizeof baddr);
-    baddr.sin_family = AF_INET;
-    baddr.sin_port = htons(5353);
-    baddr.sin_addr.s_addr = htonl(INADDR_ANY);
-    int br = bind(s, reinterpret_cast<sockaddr*>(&baddr), sizeof baddr);
-    dbg_mark(br == 0 ? "M3-bind-ok" : "M3-bind-fail");
-
-    // Join the mDNS multicast group to receive multicast queries.
-    struct ip_mreq mreq; memset(&mreq, 0, sizeof mreq);
-    mreq.imr_multiaddr.s_addr = inet_addr("224.0.0.251");
-    mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-    int jr = setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof mreq);
-    dbg_mark(jr == 0 ? "M4-join-ok" : "M4-join-fail");
-
-    int ttl = 255;  // mDNS standard multicast TTL
+    struct sockaddr_in here; memset(&here, 0, sizeof here);
+    here.sin_family = AF_INET;
+    here.sin_port = htons(5353);
+    here.sin_addr.s_addr = htonl(INADDR_ANY);
+    struct ip_mreq group; memset(&group, 0, sizeof group);
+    group.imr_multiaddr.s_addr = inet_addr("224.0.0.251");
+    group.imr_interface.s_addr = htonl(INADDR_ANY);
+    if (bind(s, reinterpret_cast<sockaddr*>(&here), sizeof here) < 0 ||
+        setsockopt(s, IPPROTO_IP, IP_ADD_MEMBERSHIP, &group, sizeof group) < 0) {
+        close(s);
+        return -1;
+    }
+    int ttl = 255;   // what mDNS asks for
     setsockopt(s, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
+    // Do not hear ourselves.
+    int loop = 0;
+    setsockopt(s, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof loop);
+    return s;
+}
 
-    // A receive timeout paces the re-announcements: recvfrom blocks (no CPU
-    // spin, so it cannot flood) and returns every 2s if no query arrived.
-    struct timeval rcvto; rcvto.tv_sec = 2; rcvto.tv_usec = 0;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &rcvto, sizeof rcvto);
+// Announces and answers until the login, or until the address changes.
+void serve_mdns(int s, const uint8_t ip[4]) {
+    struct sockaddr_in group; memset(&group, 0, sizeof group);
+    group.sin_family = AF_INET;
+    group.sin_port = htons(5353);
+    group.sin_addr.s_addr = inet_addr("224.0.0.251");
+    const auto packet = build_announcement(g_instance, "cspot-vita.local", g_port, ip);
+    auto send = [&] {
+        sendto(s, packet.data(), packet.size(), 0, reinterpret_cast<sockaddr*>(&group), sizeof group);
+    };
 
-    struct sockaddr_in mdst; memset(&mdst, 0, sizeof mdst);
-    mdst.sin_family = AF_INET;
-    mdst.sin_port = htons(5353);
-    mdst.sin_addr.s_addr = inet_addr("224.0.0.251");
-
-    auto pkt = build_announcement(instanceLabel, host, port, ip);
-    CSPOT_LOG(info, "mdns: advertising _spotify-connect._tcp on port %d", (int)port);
-    dbg_mark("M5-loop");
-
+    mdns::Pace pace;
     uint8_t buf[1500];
-    int sends = 0;
-    while (true) {
-        // Periodic unsolicited announcement (also primes caches).
-        sendto(s, pkt.data(), pkt.size(), 0,
-               reinterpret_cast<sockaddr*>(&mdst), sizeof mdst);
-        if (sends < 6) { char b[16]; snprintf(b, sizeof b, "M-send%d", sends++); dbg_mark(b); }
-
-        struct sockaddr_in from; socklen_t fl = sizeof from;
-        int n = recvfrom(s, buf, sizeof buf, 0,
-                         reinterpret_cast<sockaddr*>(&from), &fl);  // blocks <= 2s
-        if (n > 12) {
-            // If the packet references our service, answer immediately.
-            bool forUs = false;
-            for (int i = 0; i + 16 <= n; i++) {
-                if (memcmp(buf + i, "_spotify-connect", 16) == 0) { forUs = true; break; }
-            }
-            if (forUs) {
-                sendto(s, pkt.data(), pkt.size(), 0,
-                       reinterpret_cast<sockaddr*>(&mdst), sizeof mdst);
-                dbg_mark("M-answered");
-            }
+    while (g_advertise) {
+        const uint64_t now = sceKernelGetProcessTimeWide();
+        if (pace.announce(now)) {
+            uint8_t current[4];
+            if (!get_local_ip(current) || memcmp(current, ip, sizeof current) != 0) return;
+            send();
+        }
+        // Up to two seconds: a login must not wait long for this thread to stop.
+        const uint64_t wait = std::min<uint64_t>(pace.wait(now) + 1000, 2000000);
+        struct timeval limit;
+        limit.tv_sec = wait / 1000000;
+        limit.tv_usec = wait % 1000000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+        struct sockaddr_in from; socklen_t length = sizeof from;
+        const int n = recvfrom(s, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &length);
+        if (n > 0 && mdns::asks_for(buf, static_cast<size_t>(n), SERVICE) &&
+            pace.answer(sceKernelGetProcessTimeWide())) {
+            send();
         }
     }
 }
 
 // std::thread throws std::system_error on vitasdk (the libstdc++ gthread layer
-// is not active), so the mDNS responder runs on a SceKernel thread like the
-// rest of the app. Params are passed via file-static globals (single instance).
-static uint16_t g_mdns_port = 0;
-static char g_mdns_instance[64] = {0};
-
-int mdns_thread_entry(SceSize, void*) {
-    mdns_thread(g_mdns_port, std::string(g_mdns_instance));
-    return 0;
+// is not active), so this runs on a SceKernel thread.
+int mdns_thread(SceSize, void*) {
+    Threads::enter("mdns");
+    do {
+        while (g_advertise) {
+            uint8_t ip[4];
+            int s = get_local_ip(ip) ? open_mdns_socket() : -1;
+            if (s < 0) {   // no Wi-Fi yet
+                sceKernelDelayThread(1000000);
+                continue;
+            }
+            CSPOT_LOG(info, "mdns: advertising _spotify-connect._tcp on port %d", static_cast<int>(g_port));
+            serve_mdns(s, ip);
+            close(s);
+        }
+        g_running = false;
+        // Asked for again while this thread was leaving.
+    } while (g_advertise && !g_running.exchange(true));
+    return sceKernelExitDeleteThread(0);
 }
 
 }  // namespace
+
+void spotivita_advertise(bool on) {
+    g_advertise = on;
+    if (!on || g_port == 0 || g_running.exchange(true)) return;
+    int id = sceKernelCreateThread("mdns", mdns_thread, 0x10000100, 0x4000, 0, 0, NULL);
+    if (id < 0 || sceKernelStartThread(id, 0, NULL) < 0) {
+        CSPOT_LOG(error, "mdns: could not start");
+        g_running = false;
+    }
+}
 #endif  // VITA
 
 ZeroconfAuthenticator::ZeroconfAuthenticator(authCallback callback, std::shared_ptr<bell::BaseHTTPServer> httpServer) {
@@ -290,13 +293,9 @@ void ZeroconfAuthenticator::registerZeroconf()
     // Vita: hand-rolled mDNS responder on a native thread (vitasdk has no
     // Bonjour/dns_sd, and std::thread throws std::system_error here).
     (void)service;
-    g_mdns_port = static_cast<uint16_t>(this->server->serverPort);
-    strncpy(g_mdns_instance, configMan->deviceName.c_str(), sizeof(g_mdns_instance) - 1);
-    int mdns_tid = sceKernelCreateThread("mdns", (SceKernelThreadEntry)mdns_thread_entry,
-                                         0x10000100, 0x4000, 0, 0, NULL);
-    if (mdns_tid >= 0) {
-        sceKernelStartThread(mdns_tid, 0, NULL);
-    }
+    g_port = static_cast<uint16_t>(this->server->serverPort);
+    strncpy(g_instance, configMan->deviceName.c_str(), sizeof(g_instance) - 1);
+    spotivita_advertise(true);
 #else
     DNSServiceRef ref = NULL;
     TXTRecordRef txtRecord;

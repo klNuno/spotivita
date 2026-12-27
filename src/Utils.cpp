@@ -25,16 +25,6 @@
 #include <Logger.h>
 #include "Config.h"
 
-void dbg_mark(const char *s) {
-    SceUID fd = sceIoOpen("ux0:data/cspot/stage.txt",
-                          SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
-    if (fd >= 0) {
-        sceIoWrite(fd, s, strlen(s));
-        sceIoWrite(fd, "\n", 1);
-        sceIoClose(fd);
-    }
-}
-
 bool loopback_mode() {
     static int cached = -1;
     if (cached < 0) {
@@ -54,16 +44,6 @@ std::string cover_art_path(const std::string &url) {
     if (end != std::string::npos) part.resize(end);
     if (part.empty() || part == "." || part == ".." || part.find_first_of(":\\") != std::string::npos) return {};
     return "ux0:data/cspot/cache/" + part;
-}
-
-bool cache_cover_art(const std::string &url, const uint8_t *buffer, uint32_t length) {
-    auto path = cover_art_path(url);
-    FILE *file = fopen(path.c_str(), "wb");
-    if (!file) return false;
-    bool complete = fwrite(buffer, 1, length, file) == length;
-    if (fclose(file) == 0 && complete) return true;
-    remove(path.c_str());
-    return false;
 }
 
 namespace {
@@ -115,7 +95,28 @@ constexpr time_t MAX_IDLE_S = 60;
 // that just answered.
 constexpr time_t MAX_COMMAND_IDLE_S = 10;
 
-std::vector<Session> idleSessions;   // for download(), from any thread
+// Handles shared by the threads that make the same kind of request.
+class SessionPool {
+ public:
+    Session take() {
+        std::lock_guard<std::mutex> guard(lock_);
+        if (idle_.empty()) return {};
+        Session session = idle_.back();
+        idle_.pop_back();
+        return session;
+    }
+    void give(const Session &session) {
+        if (!session.handle) return;
+        std::lock_guard<std::mutex> guard(lock_);
+        idle_.push_back(session);
+    }
+
+ private:
+    std::mutex lock_;
+    std::vector<Session> idle_;
+};
+SessionPool apiSessions;
+SessionPool imageSessions;   // the covers' hosts keep their connections
 }  // namespace
 
 void curl_apply_tls(void *handle) {
@@ -193,6 +194,21 @@ int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes,
     session->answeredAt = time(nullptr);
     long code = 0;
     curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &code);
+#ifdef SPOTIVITA_DEVKIT
+    // The host alone: the rest of a URL can hold a name or a token.
+    double name = 0, tcp = 0, tls = 0, first = 0, all = 0;
+    curl_easy_getinfo(handle, CURLINFO_NAMELOOKUP_TIME, &name);
+    curl_easy_getinfo(handle, CURLINFO_CONNECT_TIME, &tcp);
+    curl_easy_getinfo(handle, CURLINFO_APPCONNECT_TIME, &tls);
+    curl_easy_getinfo(handle, CURLINFO_STARTTRANSFER_TIME, &first);
+    curl_easy_getinfo(handle, CURLINFO_TOTAL_TIME, &all);
+    const std::string address(url);
+    const size_t host = address.find("//") + 2;
+    CSPOT_LOG(info, "http %ld %s %u B: name %d, tcp %d, tls %d, first %d, end %d ms", code,
+              address.substr(host, address.find('/', host) - host).c_str(), static_cast<unsigned>(response.size),
+              static_cast<int>(name * 1000), static_cast<int>(tcp * 1000), static_cast<int>(tls * 1000),
+              static_cast<int>(first * 1000), static_cast<int>(all * 1000));
+#endif
     if (status) *status = code;
     if (requireOK && code != 200) return 0;
     *bytes = std::exchange(response.data, nullptr);
@@ -202,21 +218,11 @@ int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes,
 
 int download(const char *url, uint8_t **bytes, const char *method, std::string postData,
              Headers headers, long *status) {
-    Session session;
-    {
-        std::lock_guard<std::mutex> guard(networkLock);
-        if (!idleSessions.empty()) {
-            session = idleSessions.back();
-            idleSessions.pop_back();
-        }
-    }
+    Session session = apiSessions.take();
     const time_t maxIdle = strcmp(method, "GET") == 0 ? MAX_IDLE_S : MAX_COMMAND_IDLE_S;
     auto *body = postData.empty() && strcmp(method, "GET") == 0 ? nullptr : &postData;
     int size = request(&session, maxIdle, url, bytes, status, headers, method, body, false);
-    if (session.handle) {
-        std::lock_guard<std::mutex> guard(networkLock);
-        idleSessions.push_back(session);
-    }
+    apiSessions.give(session);
     return size;
 }
 
@@ -231,8 +237,10 @@ int spclient_get(const char *url, const std::string &bearer, uint8_t **bytes, lo
 }
 
 int image_get(const char *url, uint8_t **bytes) {
-    static Session session;  // owned by the image worker
-    return request(&session, MAX_IDLE_S, url, bytes, nullptr, {}, "GET", nullptr, true);
+    Session session = imageSessions.take();
+    int size = request(&session, MAX_IDLE_S, url, bytes, nullptr, {}, "GET", nullptr, true);
+    imageSessions.give(session);
+    return size;
 }
 
 bool LoadTextureFromFile(const char *filename, vita2d_texture **texture, int *width, int *height) {

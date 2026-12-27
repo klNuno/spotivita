@@ -56,22 +56,28 @@ void seekAfterTheDecoder() {
     CHECK(!seekReloads(true, false, false, true, 0));
 }
 
-void nearEnd() {
+void preloadTime() {
     tests++;
-    const uint32_t second = spotivita::kPcmBytesPerSecond;
-    CHECK_EQ(spotivita::decodedPositionMs(0, second), 1000u);
-    CHECK_EQ(spotivita::decodedPositionMs(30000, second / 2), 30500u);
-    // A 3 min track: preload from 2:45 on.
-    CHECK(!spotivita::nearTrackEnd(180000, 0, uint64_t(second) * 164));
-    CHECK(spotivita::nearTrackEnd(180000, 0, uint64_t(second) * 165));
-    // After a seek the base moves and the PCM count restarts.
-    CHECK(spotivita::nearTrackEnd(180000, 170000, 0));
-    CHECK(!spotivita::nearTrackEnd(180000, 60000, uint64_t(second) * 10));
+    using spotivita::timeToPreload;
+    const uint32_t rate = spotivita::kPcmBytesPerSecond;
+    const uint64_t second = rate;
+    CHECK_EQ(spotivita::decodedPositionMs(0, rate), 1000u);
+    CHECK_EQ(spotivita::decodedPositionMs(30000, rate / 2), 30500u);
+    // A 3 min track: once it has played for 10 s.
+    CHECK(!timeToPreload(180000, 0, second * 9, 0));
+    CHECK(timeToPreload(180000, 0, second * 10, 0));
+    // The queue changed at 0:40: 10 s later again, not at once.
+    CHECK(!timeToPreload(180000, 0, second * 49, second * 40));
+    CHECK(timeToPreload(180000, 0, second * 50, second * 40));
+    // After a seek the base moves and the PCM count restarts. The last 30 s
+    // do not wait.
+    CHECK(timeToPreload(180000, 150000, 0, 0));
+    CHECK(!timeToPreload(180000, 149000, 0, 0));
     // A track shorter than the lead preloads at once; unknown length never.
-    CHECK(spotivita::nearTrackEnd(10000, 0, 0));
-    CHECK(!spotivita::nearTrackEnd(0, 0, uint64_t(second) * 1000));
+    CHECK(timeToPreload(10000, 0, 0, 0));
+    CHECK(!timeToPreload(0, 0, second * 1000, 0));
     // 8 hours of PCM does not overflow the count.
-    CHECK(spotivita::nearTrackEnd(28800000, 0, uint64_t(second) * 28800));
+    CHECK(timeToPreload(28800000, 0, second * 28800, second * 28799));
 }
 
 void upcoming() {
@@ -365,7 +371,7 @@ void trackSlotsThreads() {
 int main() {
     keyRetries();
     seekAfterTheDecoder();
-    nearEnd();
+    preloadTime();
     upcoming();
     failurePolicy();
     issues();
