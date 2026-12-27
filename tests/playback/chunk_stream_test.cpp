@@ -527,6 +527,18 @@ void failuresAreAskedAgainThenGiveUp() {
     CHECK_EQ(dead->requests().size(), 4u);
 }
 
+void aSilentWifiIsNotALostAnswer() {
+    auto plain = song(2 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->silent = true;
+    ap->delayMs = 150;   // one timeout alone takes 100 ms here
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    stream->setEnableLoadAhead(true);
+    CHECK(matches(readAll(stream.get()), plain, 167));
+    CHECK_EQ(ap->requests().size(), 4u);   // the header, the end and two ranges, once each
+}
+
 void abortEndsEveryWait() {
     auto plain = song(4 * kChunk);
     // While the header is awaited, then while a chunk is.
@@ -569,6 +581,7 @@ int main() {
     rangesWithAHoleAreAskedAgain();
     aLostLinkOnlyPausesTheStream();
     failuresAreAskedAgainThenGiveUp();
+    aSilentWifiIsNotALostAnswer();
     abortEndsEveryWait();
-    return check_report("chunk stream", 18);
+    return check_report("chunk stream", 19);
 }

@@ -64,19 +64,21 @@ int main() {
     CHECK_EQ(last, -1);
     CHECK_EQ(errno, ETIMEDOUT);
     CHECK(nowMs() - start >= 290 && nowMs() - start < 1500);
-    // The network is silent, then answers: a second look confirms it.
+    // The network is silent, then answers. Believed one second later.
     spotivita::Probe probe;
-    for (int i = 0; i < 5; i++) CHECK(!probe.answers(raw(address), sizeof address));
+    auto answers = [&](uint64_t at) { return probe.answers(raw(address), sizeof address, at); };
+    for (int i = 0; i < 5; i++) CHECK(!answers(i * 1000));
     for (int one : held) close(one);
     close(server);
     probe.end();
     server = listenOn(&address, 4);
-    CHECK(!probe.answers(raw(address), sizeof address));
+    CHECK(!answers(5000));
     usleep(50000);
-    CHECK(!probe.answers(raw(address), sizeof address));
-    CHECK(probe.answers(raw(address), sizeof address));
+    CHECK(!answers(6000));
+    CHECK(!answers(6999));
+    CHECK(answers(7000));
     close(server);
     probe.end();
-    for (int i = 0; i < 5; i++) CHECK(!probe.answers(raw(address), sizeof address));   // refused
+    for (int i = 0; i < 5; i++) CHECK(!answers(8000 + i * 1000));   // refused
     return check_report("connect", 4);
 }

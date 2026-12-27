@@ -17,7 +17,7 @@ namespace {
 std::atomic<bool> networkAnswers{true};
 std::atomic<int> looks{0};
 }  // namespace
-bool spotivita_network_answers() {
+bool spotivita_network_answers(uint64_t) {
     looks++;
     return networkAnswers;
 }
@@ -97,12 +97,20 @@ int main() {
     useButtons(manager);
     CHECK_EQ(Server::sent.load(), 5);
     CHECK_EQ(refused.load(), 0);         // the key asked before the loss went with it
-    CHECK(within(2000, [] {              // this one gets no answer from a link that works
+    sleepMs(5);
+    Server::answers = true;              // this one gets no answer from a link that works
+    CHECK(within(2000, [] {
         manager->updateQueue(1);
         return refused == 1;
     }));
-    // Nor did it bring any other: that link is silent, and made again.
-    CHECK(within(3000, [] { return reconnected == 2; }));
+    // Nor does the next one, and nothing else comes: that link is made again,
+    // and the key was not given up meanwhile.
+    useButtons(manager);
+    CHECK(within(3000, [] {
+        manager->updateQueue(1);
+        return reconnected == 2;
+    }));
+    CHECK_EQ(refused.load(), 1);
 
     // The same for a song's page, which next asks for.
     static mercuryCallback page = [](std::unique_ptr<MercuryResponse>) {};
@@ -173,7 +181,33 @@ int main() {
     });
     CHECK(within(LINK_SILENCE_MS + 500, [] { return reconnected == 7; }));
     again.join();
+    Server::answers = true;
+    CHECK(within(1000, [] { return !Server::answers; }));
+
+    // The ping is late: the same questions, though nothing else is owed.
+    networkAnswers = false;
+    Server::pingLimitMs = 0;
+    sleepMs(2 * AUDIOCHUNK_TIMEOUT_MS);
+    CHECK_EQ(reconnected.load(), 7);
+    networkAnswers = true;
+    CHECK(within(1000, [] { return reconnected == 8; }));
+    Server::pingLimitMs = 125000;
+
+    // A key asked during a silence has its whole time once the link is back.
+    networkAnswers = false;
+    manager->updateQueue(1);
+    useButtons(manager);
+    sleepMs(2 * AUDIOCHUNK_TIMEOUT_MS);
+    Server::answers = true;
+    CHECK(within(1000, [] { return !Server::answers; }));
+    manager->updateQueue(1);
+    manager->updateQueue(1);
+    CHECK_EQ(refused.load(), 1);
+    sleepMs(AUDIO_KEY_TIMEOUT_MS);
+    manager->updateQueue(1);
+    CHECK_EQ(refused.load(), 2);
+    CHECK_EQ(reconnected.load(), 8);
 
     manager->stop();
-    return check_report("link", 2);
+    return check_report("link", 4);
 }

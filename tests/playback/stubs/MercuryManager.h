@@ -49,6 +49,10 @@ class MercuryManager {
         return std::chrono::duration_cast<std::chrono::microseconds>(steady_clock::now() - start).count() / 10;
     }
 
+    // A silent link leaves nothing unanswered: the real one judges it.
+    uint64_t unansweredMs(uint64_t askedMs) const { return silent ? 0 : monotonicMs() - askedMs; }
+    std::atomic<bool> silent{false};
+
     std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t> file, std::vector<uint8_t> &key, uint16_t index) {
         return fetchAudioChunk(file, key, index * (AUDIO_CHUNK_SIZE / 4u), (index + 1) * (AUDIO_CHUNK_SIZE / 4u));
     }

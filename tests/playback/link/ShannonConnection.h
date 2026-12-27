@@ -21,6 +21,7 @@ struct Server {
     static inline std::atomic<int> audio{-1};          // the size of this range, and no more
     static inline std::atomic<bool> noWifi{false};     // the console itself has no network
     static inline std::atomic<int> tries{0};           // connections asked for
+    static inline std::atomic<int> pingLimitMs{125000};
     static void pause() { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
 };
 

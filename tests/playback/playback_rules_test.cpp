@@ -180,12 +180,12 @@ void keyTable() {
     CHECK_EQ(answered[0], 2);
     CHECK_EQ(answered[1], 1);
 
-    // Timeouts: only requests at least timeoutMs old.
+    // Timeouts: only the late requests.
     table.add(4, nullptr, &ownerB, 9000);
     std::vector<std::pair<uint32_t, AudioKeyTable<Callback>::Entry>> expired;
-    table.takeExpired(9999, 8000, &expired);
+    table.takeExpired([](uint64_t sentAt) { return sentAt < 2000; }, &expired);
     CHECK_EQ(expired.size(), 0u);
-    table.takeExpired(10000, 8000, &expired);
+    table.takeExpired([](uint64_t sentAt) { return sentAt <= 2000; }, &expired);
     CHECK_EQ(expired.size(), 1u);
     CHECK_EQ(expired[0].first, 3u);
     CHECK_EQ(table.size(), 1u);

@@ -30,8 +30,11 @@ bool LoadTextureFromFile(const char* filename, vita2d_texture** out_texture, int
 // PNG or JPEG file contents, at most maxSide pixels a side (any thread). Empty
 // when they are neither.
 Picture decode_image(const std::string &bytes, int maxSide);
-// A whole file. False when it is missing, unreadable or empty.
+// A whole file, as CliFile saved it. False when it is missing, unreadable or empty.
 bool read_file(const std::string &path, std::string *out);
+// The files of a directory: all of them, or `name` with what an interrupted
+// save of it left (name.old, name.3.tmp).
+void remove_files(const std::string &dir, const std::string &name = "");
 // Past `keep` files, removes the oldest until half of that is left.
 void prune_dir(const char *dir, size_t keep);
 bool init_network();

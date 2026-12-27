@@ -62,7 +62,7 @@ void ChunkedByteStream::startWaiting() {
 
 bool ChunkedByteStream::stalled() {
     if (packetsSeen != mercuryManager->audioPackets()) startWaiting();
-    return MercuryManager::monotonicMs() - quietSinceMs > CHUNK_TIMEOUT_MS;
+    return mercuryManager->unansweredMs(quietSinceMs) > CHUNK_TIMEOUT_MS;
 }
 
 bool ChunkedByteStream::overtaken(const std::shared_ptr<AudioChunk> &chunk) {

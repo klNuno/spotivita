@@ -25,8 +25,8 @@
 #include <memory>
 #include "MercuryManagerSupport.h"
 
-#define PING_TIMEOUT_MS 2 * 60 * 1000 + 5000
 #ifndef AUDIOCHUNK_TIMEOUT_MS   // tests/playback/run.sh has shorter ones
+#define PING_TIMEOUT_MS 2 * 60 * 1000 + 5000
 #define AUDIOCHUNK_TIMEOUT_MS 5 * 1000
 // Pause after a first failure. The next ones wait longer, up to five times this.
 #define RECONNECTION_RETRY_MS 1000
@@ -88,7 +88,10 @@ private:
   std::atomic<uint64_t> owedSinceMs{0};   // 0: nothing is
   std::atomic<uint64_t> lastHeardMs{0};
   std::atomic<uint64_t> lastPingMs{0};
+  // The first word after a silence.
+  std::atomic<uint64_t> resumedMs{0};
   void noteRequest();
+  void noteHeard();
   uint64_t sequenceId;
   uint32_t audioKeySequence;
   // Spotivita: one entry per pending key request, answered by sequence id.
@@ -154,6 +157,9 @@ public:
   void cancelRunLater(const void *owner);
   // Milliseconds on a monotonic clock (not the server-synced one).
   static uint64_t monotonicMs();
+  // How long a link that talks has left a request of `askedMs` without answer:
+  // a silence of the whole link counts for nothing, timeoutHandler has it.
+  uint64_t unansweredMs(uint64_t askedMs) const;
   void reconnect();
   // Spotivita devkit: shuts the AP socket down, as a Wi-Fi loss would, or with
   // writeOnly makes the next send fail. False while a reconnect runs.

@@ -52,10 +52,10 @@ static struct sockaddr_in lastAddress;
 // For MercuryManager's timeout handler, which a write calls as well as a read.
 static std::mutex probeMutex;
 static spotivita::Probe probe;
-bool spotivita_network_answers()
+bool spotivita_network_answers(uint64_t nowMs)
 {
     std::lock_guard<std::mutex> guard(probeMutex);
-    return !lastAp.empty() && probe.answers((struct sockaddr *)&lastAddress, sizeof(lastAddress));
+    return !lastAp.empty() && probe.answers((struct sockaddr *)&lastAddress, sizeof(lastAddress), nowMs);
 }
 void spotivita_end_probe()
 {
@@ -119,7 +119,13 @@ void PlainConnection::connectToAp(std::string apAddress)
                TCP_NODELAY,   /* name of option */
                (char *)&flag, /* the cast is historical cruft */
                sizeof(int));  /* length of option value */
-    CSPOT_LOG(debug, "Connected to spotify server");
+    // A full buffer holds the thread of the buttons: room for those pressed
+    // while the Wi-Fi is silent, a dozen queues.
+    int room = 64 * 1024;
+    setsockopt(this->apSock, SOL_SOCKET, SO_SNDBUF, (char *)&room, sizeof(room));
+    socklen_t length = sizeof(room);
+    getsockopt(this->apSock, SOL_SOCKET, SO_SNDBUF, (char *)&room, &length);
+    CSPOT_LOG(debug, "Connected to spotify server (%d bytes to send)", room);
 }
 
 std::vector<uint8_t> PlainConnection::recvPacket()

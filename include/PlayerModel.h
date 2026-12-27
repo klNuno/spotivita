@@ -80,9 +80,8 @@ class PlayerModel {
         std::lock_guard<std::mutex> g(mutex_);
         positionAnchorMs_ = interpLocked();
         anchorAtUs_ = nowUs();
-        // A reconnect loads the same song again: it waits since the first time.
-        if (loading && !loading_) loadingAtUs_ = nowUs();
         loading_ = loading;
+        loadingAtUs_ = nowUs();
         version_++;
     }
 

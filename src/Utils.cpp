@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 #include <Logger.h>
+#include "CliFile.h"
 #include "Config.h"
 
 bool loopback_mode() {
@@ -311,17 +312,21 @@ Picture decode_image(const std::string &bytes, int maxSide) {
 }
 
 bool read_file(const std::string &path, std::string *out) {
-    out->clear();
-    FILE *file = fopen(path.c_str(), "rb");
-    if (!file) return false;
-    if (fseek(file, 0, SEEK_END) == 0) {
-        const long size = ftell(file);
-        rewind(file);
-        if (size > 0) out->resize(static_cast<size_t>(size));
-        if (size > 0 && fread(&(*out)[0], 1, out->size(), file) != out->size()) out->clear();
+    return CliFile().readFile(path, *out) && !out->empty();
+}
+
+void remove_files(const std::string &dir, const std::string &name) {
+    SceUID d = sceIoDopen(dir.c_str());
+    if (d < 0) return;
+    std::vector<std::string> names;
+    SceIoDirent e;
+    while (memset(&e, 0, sizeof(e)), sceIoDread(d, &e) > 0) {
+        const std::string found = e.d_name;
+        if (SCE_S_ISDIR(e.d_stat.st_mode)) continue;
+        if (name.empty() || found == name || found.compare(0, name.size() + 1, name + ".") == 0) names.push_back(found);
     }
-    fclose(file);
-    return !out->empty();
+    sceIoDclose(d);
+    for (const auto &found : names) sceIoRemove((dir + "/" + found).c_str());
 }
 
 void prune_dir(const char *dir, size_t keep) {

@@ -77,7 +77,9 @@ void theLastButtonPressedDuringALoadHolds() {
     Vita vita(3);
     vita.spirc.nextSong();
     vita.spirc.playToggle();   // paused while it loads
+    vita.screenLoads = false;
     vita.spirc.reloadAfterReconnect();
+    CHECK(!vita.screenLoads);  // it shows the wait since its start
     vita.spirc.playToggle();
     vita.player->finishLoad();
     CHECK(vita.plays(1));

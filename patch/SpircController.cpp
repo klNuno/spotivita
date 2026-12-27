@@ -598,11 +598,11 @@ void SpircController::reloadAfterReconnect() {
     player->dropPreload();
     if (!loading) return;
     CSPOT_LOG(info, "Reconnected during a load, loading the track again");
-    loadTrack(loadPositionMs, pausedWhileLoading);
+    loadTrack(loadPositionMs, pausedWhileLoading, true);
 }
 
-void SpircController::loadTrack(uint32_t position_ms, bool isPaused) {
-    sendEvent(CSpotEventType::LOAD, (int) position_ms);
+void SpircController::loadTrack(uint32_t position_ms, bool isPaused, bool again) {
+    if (!again) sendEvent(CSpotEventType::LOAD, (int) position_ms);
     cancelTransition();
     reloadOnPlay = queueOver = false;
     state->setPlaybackState(PlaybackState::Loading);

@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <stdint.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -64,11 +65,10 @@ class Probe {
         fd_ = -1;
         answered_ = false;
     }
-    // Asked every second or so. True from the second look that finds it
-    // connected: what the silent link holds comes in at the same moment, and
-    // has that second to be read.
-    bool answers(const struct sockaddr *address, socklen_t length) {
-        if (answered_) return true;
+    // True a second after it got through: what the silent link holds comes in
+    // at the same moment, and has that second to be read.
+    bool answers(const struct sockaddr *address, socklen_t length, uint64_t nowMs) {
+        if (answered_) return nowMs - answeredMs_ >= 1000;
         if (fd_ < 0) {
             fd_ = socket(address->sa_family, SOCK_STREAM, 0);
             if (fd_ < 0) return false;
@@ -87,12 +87,14 @@ class Probe {
             return false;
         }
         answered_ = true;
+        answeredMs_ = nowMs;
         return false;
     }
 
  private:
     int fd_ = -1;
     bool answered_ = false;
+    uint64_t answeredMs_ = 0;
 };
 
 }  // namespace spotivita

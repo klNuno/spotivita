@@ -59,7 +59,8 @@ private:
     void notify();
 	void sendEvent(CSpotEventType eventType, std::variant<TrackInfo, int, bool> data = 0);
     void handleFrame(std::vector<uint8_t> &data);
-    void loadTrack(uint32_t position_ms = 0, bool isPaused = 0);
+    // `again`: the same song, for the screen that already shows it loading.
+    void loadTrack(uint32_t position_ms = 0, bool isPaused = 0, bool again = false);
     void skipTo();
     bool leaveSong();
     void replaceQueue();

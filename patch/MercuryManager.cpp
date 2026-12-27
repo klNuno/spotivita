@@ -16,9 +16,9 @@
 
 // PlainConnection.cpp
 void spotivita_fail_next_write();
-// Whether a second connection to the access point gets through (asked again
-// about every second), and the end of that question.
-bool spotivita_network_answers();
+// Whether a second connection to the access point got through a second ago, and
+// the end of that question.
+bool spotivita_network_answers(uint64_t nowMs);
 void spotivita_end_probe();
 
 std::map<MercuryType, std::string> MercuryTypeMap({
@@ -57,15 +57,12 @@ bool MercuryManager::timeoutHandler()
     if (!isRunning) return true;
         
     const uint64_t now = monotonicMs();
-    if (now > this->lastPingMs + PING_TIMEOUT_MS)
-    {
-        CSPOT_LOG(debug, "Reconnection required, no ping received");
-        return true;
-    }
+    // A late ping is an answer owed too: held by a silent Wi-Fi like the others.
+    const bool pingLate = now > this->lastPingMs + PING_TIMEOUT_MS;
 
     // Half a range counts too. Upstream took its first packet for the answer: a
     // link that died after it left a song waiting, 15 s on a Vita.
-    if (!this->answerOwed && !this->audioChunkManager->waiting())
+    if (!pingLate && !this->answerOwed && !this->audioChunkManager->waiting())
     {
         this->owedSinceMs = 0;
         spotivita_end_probe();
@@ -82,7 +79,7 @@ bool MercuryManager::timeoutHandler()
     // The console's Wi-Fi goes silent for up to 12 s, then delivers everything
     // at once: a link made meanwhile would only answer later than this one. It
     // is dead when the network answers and it does not.
-    const bool network = spotivita_network_answers();
+    const bool network = spotivita_network_answers(now);
     if (silence <= AUDIOCHUNK_TIMEOUT_MS || (!network && silence <= LINK_SILENCE_MS)) return false;
     CSPOT_LOG(debug, "Reconnection required, no answer for %d ms", static_cast<int>(silence));
     spotivita_end_probe();
@@ -95,6 +92,21 @@ void MercuryManager::noteRequest()
     uint64_t none = 0;
     this->owedSinceMs.compare_exchange_strong(none, monotonicMs());
     this->answerOwed = true;
+}
+
+void MercuryManager::noteHeard()
+{
+    const uint64_t now = monotonicMs();
+    if (now > this->lastHeardMs + AUDIOCHUNK_TIMEOUT_MS) this->resumedMs = now;
+    this->lastHeardMs = now;
+}
+
+uint64_t MercuryManager::unansweredMs(uint64_t askedMs) const
+{
+    if (this->lastHeardMs <= askedMs) return 0;
+    const uint64_t from = std::max<uint64_t>(askedMs, this->resumedMs);
+    const uint64_t now = monotonicMs();
+    return now > from ? now - from : 0;
 }
 
 void MercuryManager::unregisterMercuryCallback(uint64_t seqId)
@@ -189,7 +201,8 @@ void MercuryManager::expireAudioKeys()
 {
     std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
     std::vector<std::pair<uint32_t, spotivita::AudioKeyTable<audioKeyCallback>::Entry>> expired;
-    this->keyRequests.takeExpired(monotonicMs(), AUDIO_KEY_TIMEOUT_MS, &expired);
+    this->keyRequests.takeExpired([this](uint64_t sentAtMs) { return unansweredMs(sentAtMs) >= AUDIO_KEY_TIMEOUT_MS; },
+                                  &expired);
     for (auto &request : expired)
     {
         CSPOT_LOG(error, "Audio key request %u got no answer", request.first);
@@ -343,7 +356,7 @@ void MercuryManager::runTask()
         try
         {
             packet = this->session->shanConn->recvPacket();
-            this->lastHeardMs = monotonicMs();
+            noteHeard();
         }
         catch (...)
         {

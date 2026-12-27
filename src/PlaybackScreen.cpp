@@ -191,12 +191,7 @@ struct LibraryBuild {
 LibraryBuild loadPlaylistCache() {
     LibraryBuild out;
     std::string buf;
-    FILE* f = fopen(PLAYLIST_CACHE_PATH, "rb");
-    if (!f) return out;
-    char chunk[4096];
-    size_t n;
-    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) buf.append(chunk, n);
-    fclose(f);
+    if (!read_file(PLAYLIST_CACHE_PATH, &buf)) return out;
     cJSON* root = cJSON_Parse(buf.c_str());
     if (!root) return out;
     cJSON* entries = cJSON_IsArray(root) ? root : cJSON_GetObjectItem(root, "entries");
@@ -492,21 +487,6 @@ std::vector<TrackRow> loadTrackCache(const std::string &uri) {
         rows.push_back(std::move(r));
     }
     return rows;
-}
-
-// Unlinking the account drops the lists of the old one.
-void clearTrackCache() {
-    SceUID d = sceIoDopen(TRACK_CACHE_DIR);
-    if (d < 0) return;
-    std::vector<std::string> names;
-    SceIoDirent e;
-    while (sceIoDread(d, &e) > 0) {
-        if (!SCE_S_ISDIR(e.d_stat.st_mode)) names.push_back(e.d_name);
-    }
-    sceIoDclose(d);
-    for (const auto &n : names) {
-        sceIoRemove((std::string(TRACK_CACHE_DIR) + "/" + n).c_str());
-    }
 }
 
 // Sort choices: {"<playlist uri>": [mode, descending]}.
@@ -2119,15 +2099,11 @@ void PlaybackScreen::drawSettings(float avail) {
         tab = Tab::LOG;
     }
     if (ImGui::Button("Unlink this Spotify account", ImVec2(avail, 48.0f))) {
-        // CliFile can leave a sibling behind if a write was interrupted.
-        for (const char *path : {CREDENTIALS_FILE_NAME, SAVED_FILE}) {
-            remove(path);
-            remove((std::string(path) + ".old").c_str());
-            remove((std::string(path) + ".tmp").c_str());
+        for (const std::string path : {CREDENTIALS_FILE_NAME, SAVED_FILE, PLAYLIST_CACHE_PATH, SORT_PREFS_PATH}) {
+            const size_t slash = path.rfind('/');
+            remove_files(path.substr(0, slash), path.substr(slash + 1));
         }
-        remove(PLAYLIST_CACHE_PATH);
-        remove(SORT_PREFS_PATH);
-        clearTrackCache();
+        remove_files(TRACK_CACHE_DIR);
         gui->isRunning = false;
     }
     if (ImGui::Button("Exit", ImVec2(avail, 48.0f))) {

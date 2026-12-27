@@ -318,8 +318,8 @@ def check():
         assert not (DATA / "authBlob.json").exists()
         # Simulate both stages of an interrupted write after startup. No
         # credentials are read from disk on this run.
-        files = [DATA / (name + suffix) for name in ("saved.tsv", "authBlob.json")
-                 for suffix in ("", ".old", ".tmp")]
+        files = [DATA / (name + suffix) for name in ("saved.tsv", "authBlob.json", "playlists.json", "sorts.json")
+                 for suffix in ("", ".old", ".3.tmp")]
         for path in files:
             path.write_text("test")
         command("swipe 445 403 445 60 14")
