@@ -66,9 +66,8 @@ installation before using it. Use the release VPK after testing.
 - Disconnect Wi-Fi during playback for 10 seconds, then for a minute. Check
   that controls still respond and playback returns when the network does.
 - If the app hangs or crashes, use FTP before relaunching it. Copy
-  `ux0:data/cspot/log.txt`, `stage.txt` from the same directory and any
-  `ux0:data/psp2core-*.psp2dmp`. Keep PrincessLog output if available.
-  A restart truncates the logs. Treat logs and dumps as private.
+  `ux0:data/cspot/log.txt` and any `ux0:data/psp2core-*.psp2dmp`. Keep PrincessLog output if available.
+  A restart truncates the log. Treat logs and dumps as private.
 
 ## Windows
 

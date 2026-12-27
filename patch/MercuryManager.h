@@ -28,7 +28,8 @@
 #define PING_TIMEOUT_MS 2 * 60 * 1000 + 5000
 #ifndef AUDIOCHUNK_TIMEOUT_MS   // tests/playback/run.sh has shorter ones
 #define AUDIOCHUNK_TIMEOUT_MS 5 * 1000
-#define RECONNECTION_RETRY_MS 5 * 1000
+// Pause after a first failure. The next ones wait longer, up to five times this.
+#define RECONNECTION_RETRY_MS 1000
 // Spotivita: a key request with no answer by then fails with kKeyTimeoutCode
 // and its track retries.
 #define AUDIO_KEY_TIMEOUT_MS 8 * 1000
@@ -100,11 +101,16 @@ private:
   std::unique_ptr<Packet> nextPacket();
   void handlePacket(Packet &packet);
   void runTask();
+  // False once the player stops.
+  bool waitForNetwork();
 public:
   MercuryManager(std::unique_ptr<Session> session);
   ~MercuryManager();
   std::atomic<bool> isRunning = false;
   voidCallback reconnectedCallback;
+  // Whether the console has a network at all. Without one a new link is not
+  // tried, and it is as soon as the network is back.
+  std::function<bool()> networkUp;
   uint16_t audioChunkSequence;
   std::shared_ptr<TimeProvider> timeProvider;
   char countryCode[2];

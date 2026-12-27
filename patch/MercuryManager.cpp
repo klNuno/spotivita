@@ -1,5 +1,6 @@
 #include "MercuryManager.h"
 #include "PlayerSupport.h"
+#include <algorithm>
 #include <iostream>
 #include <chrono>
 #include <stdexcept>
@@ -7,6 +8,11 @@
 #ifdef VITA
 #include <psp2/kernel/processmgr.h>
 #endif
+
+// Pauses between two attempts, in RECONNECTION_RETRY_MS: 1, 2, 3, 4, then 5.
+#define RECONNECTION_PAUSES 5
+// How often the console is asked whether it has a network again.
+#define NETWORK_POLL_MS 200
 
 void spotivita_fail_next_write();   // PlainConnection.cpp
 
@@ -51,6 +57,15 @@ bool MercuryManager::timeoutHandler()
     if (request != kNoRequest && now > request + AUDIOCHUNK_TIMEOUT_MS)
     {
         CSPOT_LOG(debug, "Reconnection required, no mercury response");
+        return true;
+    }
+
+    // The first packet of a range answers the request above. A link that dies
+    // after it left a song waiting for the rest, 15 s on a Vita.
+    const uint64_t audio = this->audioChunkManager->silentSinceMs();
+    if (audio != 0 && now > audio + AUDIOCHUNK_TIMEOUT_MS)
+    {
+        CSPOT_LOG(debug, "Reconnection required, the audio stopped halfway");
         return true;
     }
 
@@ -208,6 +223,15 @@ std::shared_ptr<AudioChunk> MercuryManager::fetchAudioChunk(std::vector<uint8_t>
     return chunk;
 }
 
+bool MercuryManager::waitForNetwork()
+{
+    if (this->networkUp == nullptr || this->networkUp()) return isRunning;
+    CSPOT_LOG(info, "No network, waiting for it");
+    while (isRunning && !this->networkUp()) usleep(NETWORK_POLL_MS * 1000);
+    CSPOT_LOG(info, "The network is back");
+    return isRunning;
+}
+
 // Receive thread, the only one that replaces the session.
 void MercuryManager::reconnect()
 {
@@ -229,16 +253,19 @@ void MercuryManager::reconnect()
     if (lost != nullptr && lost->authBlob != nullptr) this->lastAuthBlob = lost->authBlob;
     lost.reset();   // closes the socket
 
-    while (isRunning)
+    int failures = 0;
+    while (waitForNetwork())
     {
         CSPOT_LOG(debug, "Trying to reconnect...");
+        bool refused = false;
         try
         {
             auto fresh = std::make_unique<Session>();
             fresh->connectWithRandomAp();
             // Upstream took a refusal for a login, lost the link at once and
             // came back without a pause.
-            if (fresh->authenticate(this->lastAuthBlob).empty()) throw std::runtime_error("Login refused");
+            refused = fresh->authenticate(this->lastAuthBlob).empty();
+            if (refused) throw std::runtime_error("Login refused");
             this->lastPingMs = monotonicMs();
             fresh->shanConn->conn->timeoutHandler = [this]() {
                 return this->timeoutHandler();
@@ -251,9 +278,17 @@ void MercuryManager::reconnect()
         }
         catch (...)
         {
-            CSPOT_LOG(debug, "Reconnection failed, willl retry in %d secs", RECONNECTION_RETRY_MS / 1000);
         }
-        usleep(RECONNECTION_RETRY_MS * 1000);
+        // A refusal does not change in a second: always the longest pause.
+        failures = refused ? RECONNECTION_PAUSES : std::min(failures + 1, RECONNECTION_PAUSES);
+        const uint32_t pauseMs = failures * (RECONNECTION_RETRY_MS);
+        CSPOT_LOG(debug, "Reconnection failed, will retry in %d ms", static_cast<int>(pauseMs));
+        // Cut short by a network that goes: the next try is when it is back.
+        const uint64_t until = monotonicMs() + pauseMs;
+        while (isRunning && monotonicMs() < until && (this->networkUp == nullptr || this->networkUp()))
+        {
+            usleep(std::min<uint32_t>(NETWORK_POLL_MS, pauseMs) * 1000);
+        }
     }
 }
 

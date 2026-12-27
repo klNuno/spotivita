@@ -3,6 +3,7 @@
 #include "Frames.h"
 #include "SystemGlyphs.h"
 #include <imgui_vita2d/imgui_internal.h>
+#include <algorithm>
 #include <cfloat>
 #include <cstdio>
 #include <cstring>

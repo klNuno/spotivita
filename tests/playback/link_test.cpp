@@ -47,6 +47,7 @@ int main() {
     static std::atomic<int> reconnected{0};
     static std::atomic<int> rounds{0};
     manager->reconnectedCallback = [] { reconnected++; };
+    manager->networkUp = [] { return !Server::noWifi; };
     manager->startTask();
     CHECK(within(2000, [] { return manager->isRunning.load(); }));
     CHECK(manager->isConnected());
@@ -112,6 +113,33 @@ int main() {
     CHECK_EQ(reconnected.load(), 3);
     Server::refuses = false;
     CHECK(within(2000, [] { return reconnected == 4; }));
+
+    // The start of a range came, then silence: seen on a Vita, where the song
+    // stayed mute 15 s before anything was asked again.
+    manager->updateQueue(1);
+    auto half = manager->fetchAudioChunk({3}, aes, 0);
+    Server::audio = half->seqId;
+    CHECK(within(2000, [&] { return half->headerFileSize != AudioChunk::kSizeUnknown; }));
+    CHECK(within(AUDIOCHUNK_TIMEOUT_MS + 1000, [] { return reconnected == 5; }));
+    CHECK(half->linkLost);
+    // Nobody waits for this one any more: its silence says nothing.
+    auto skipped = manager->fetchAudioChunk({3}, aes, 0);
+    Server::audio = skipped->seqId;
+    CHECK(within(2000, [&] { return skipped->headerFileSize != AudioChunk::kSizeUnknown; }));
+    skipped.reset();
+    sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
+    CHECK_EQ(reconnected.load(), 5);
+
+    // The console lost its Wi-Fi: nothing to try before it is back, and no
+    // pause left to sit through then.
+    Server::noWifi = true;
+    Server::tries = 0;
+    Server::cut = true;
+    CHECK(within(2000, [] { return !manager->isConnected(); }));
+    sleepMs(20 * RECONNECTION_RETRY_MS);
+    CHECK(Server::tries <= 1);
+    Server::noWifi = false;
+    CHECK(within(1000, [] { return reconnected == 6; }));
 
     manager->stop();
     return check_report("link", 1);

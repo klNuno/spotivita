@@ -100,6 +100,9 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/HTTPServer.cpp
 # now shuts the socket down instead of throwing, and the recv thread reconnects.
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ShannonConnection.cpp
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+# connect() with a limit, for ApResolve and PlainConnection.
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/NetConnect.h
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
 # Network loss: upstream read an uninitialised addrinfo list after a failed DNS
 # lookup (crash on every reconnect without Wi-Fi), spun on a closed socket and
 # added a -1 read count to its index. The patch throws on each failure instead.

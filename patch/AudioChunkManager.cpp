@@ -29,6 +29,16 @@ void AudioChunkManager::handleChunkData(std::vector<uint8_t> &&data, bool failed
     audioChunkDataQueue.push(std::make_pair(std::move(data), failed));
 }
 
+uint64_t AudioChunkManager::silentSinceMs() {
+    std::scoped_lock lock(chunkMutex);
+    uint64_t since = 0;
+    for (auto const &chunk : this->chunks) {
+        if (chunk.use_count() == 1 || chunk->isLoaded || chunk->isFailed) continue;
+        since = std::max<uint64_t>(since, chunk->heardMs);
+    }
+    return since;
+}
+
 void AudioChunkManager::failAllChunks() {
     std::scoped_lock lock(chunkMutex);
     for (auto const &chunk : this->chunks) {

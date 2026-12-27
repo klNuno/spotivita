@@ -1,6 +1,7 @@
 #pragma once
 
 #include <psp2/kernel/processmgr.h>
+#include <algorithm>
 #include <atomic>
 #include <mutex>  // NOLINT
 #include <string>
@@ -80,6 +81,7 @@ class PlayerModel {
         positionAnchorMs_ = interpLocked();
         anchorAtUs_ = nowUs();
         loading_ = loading;
+        loadingAtUs_ = nowUs();
         version_++;
     }
 
@@ -113,6 +115,7 @@ class PlayerModel {
         int positionMs = 0;
         bool paused = true;
         bool loading = false;
+        int waitedMs = 0;         // a song should be heard and is not, for this long
         int volume = 32767;
         unsigned version = 0;
     };
@@ -128,6 +131,7 @@ class PlayerModel {
     void refresh(Snapshot *s) {
         std::lock_guard<std::mutex> g(mutex_);
         s->positionMs = interpLocked();
+        s->waitedMs = waitedLocked();
         const unsigned version = version_.load();
         if (s->version == version) return;
         s->version = version;
@@ -150,6 +154,7 @@ class PlayerModel {
     static constexpr int MAX_DRIFT_MS = 80;
     static constexpr int STALE_DRIFT_MS = 2500;
     static constexpr uint64_t STALE_WINDOW_US = 5000000;
+    static constexpr int SONG_END_MS = 3000;
 
     void jumpLocked(int positionMs) {
         positionAnchorMs_ = positionMs;
@@ -160,6 +165,15 @@ class PlayerModel {
     int clockLocked() const {
         if (paused_ || loading_) return positionAnchorMs_;
         return positionAnchorMs_ + static_cast<int>((nowUs() - anchorAtUs_) / 1000);
+    }
+
+    // Loading, or run dry: the clock passed the last sample decoded. The end of
+    // a song looks the same until the next one starts.
+    int waitedLocked() const {
+        if (paused_) return 0;
+        if (loading_) return static_cast<int>((nowUs() - loadingAtUs_) / 1000);
+        if (!decoderClock_ || decodedMs_ > durationMs_ - SONG_END_MS) return 0;
+        return std::max(0, clockLocked() - decodedMs_);
     }
 
     int interpLocked() const {
@@ -182,6 +196,7 @@ class PlayerModel {
     uint64_t anchorAtUs_ = 0;
     int decodedMs_ = 0;
     uint64_t jumpAtUs_ = 0;
+    uint64_t loadingAtUs_ = 0;
     bool decoderClock_ = false;
     bool paused_ = true;
     bool loading_ = false;

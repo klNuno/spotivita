@@ -13,6 +13,8 @@ struct Session {
 
     // As on the console, where a lookup or a connect takes its time to fail.
     void connectWithRandomAp() {
+        Server::tries++;
+        if (Server::noWifi) throw std::runtime_error("no network");
         while (Server::away) Server::pause();
         Server::cut = false;
     }

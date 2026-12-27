@@ -8,6 +8,7 @@
 #include <psp2/power.h>
 #include <algorithm>
 #include <mutex>  // NOLINT
+#include <string>
 #include <vector>
 
 namespace Perf {

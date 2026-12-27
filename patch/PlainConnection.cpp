@@ -6,6 +6,7 @@
 #include <atomic>
 #include <stdexcept>
 #include "Logger.h"
+#include "NetConnect.h"
 
 // Vita changes to cspot's PlainConnection: with the network gone, upstream
 // walked an uninitialised addrinfo list after a failed getaddrinfo (crash on
@@ -16,9 +17,12 @@
 
 // A packet bigger than this is a desynced stream, not a real packet.
 #define MAX_PACKET_SIZE (4 * 1024 * 1024)
+// How often a silent link is looked at, and how long a new one can take.
+#define SOCKET_TIMEOUT_S 1
+#define CONNECT_MS 6000
 // Without a timeout handler (handshake, login), give up after this many
-// socket timeouts of 3 s.
-#define MAX_BARE_TIMEOUTS 5
+// socket timeouts.
+#define MAX_BARE_TIMEOUTS 12
 
 // Spotivita devkit ("netdrop write"): the next write fails, as a send on a
 // dead Wi-Fi link does.
@@ -38,66 +42,68 @@ PlainConnection::~PlainConnection()
     closeSocket();
 };
 
+// The address of the last access point reached: the next login, after a lost
+// link, does without a lookup the resolver can hold for long. One login at a
+// time: the app's first, then MercuryManager's.
+static std::string lastAp;
+static struct sockaddr_in lastAddress;
+
 void PlainConnection::connectToAp(std::string apAddress)
 {
-    struct addrinfo h, *airoot = NULL, *ai;
-    std::string hostname = apAddress.substr(0, apAddress.find(":"));
-    std::string portStr = apAddress.substr(apAddress.find(":") + 1, apAddress.size());
-    memset(&h, 0, sizeof(h));
-    h.ai_family = AF_INET;
-    h.ai_socktype = SOCK_STREAM;
-    h.ai_protocol = IPPROTO_IP;
-
-    // Lookup host
-    if (getaddrinfo(hostname.c_str(), portStr.c_str(), &h, &airoot) != 0 || airoot == NULL)
+    this->apSock = -1;
+    if (apAddress == lastAp)
     {
-        CSPOT_LOG(error, "getaddrinfo failed for %s", hostname.c_str());
-        throw std::runtime_error("Can't resolve spotify servers");
+        this->apSock = spotivita::connectWithin((struct sockaddr *)&lastAddress, sizeof(lastAddress),
+                                                CONNECT_MS, SOCKET_TIMEOUT_S);
+        if (this->apSock < 0) lastAp.clear();
     }
-
-    int lastError = 0;
-    // find the right ai, connect to server
-    for (ai = airoot; ai; ai = ai->ai_next)
+    int lastError = this->apSock < 0 ? errno : 0;
+    if (this->apSock < 0)
     {
-        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6)
-            continue;
+        struct addrinfo h, *airoot = NULL, *ai;
+        std::string hostname = apAddress.substr(0, apAddress.find(":"));
+        std::string portStr = apAddress.substr(apAddress.find(":") + 1, apAddress.size());
+        memset(&h, 0, sizeof(h));
+        h.ai_family = AF_INET;
+        h.ai_socktype = SOCK_STREAM;
+        h.ai_protocol = IPPROTO_IP;
 
-        this->apSock = socket(ai->ai_family,
-                              ai->ai_socktype, ai->ai_protocol);
-        if (this->apSock < 0)
-            continue;
-
-        if (connect(this->apSock,
-                    (struct sockaddr *)ai->ai_addr,
-                    ai->ai_addrlen) != -1)
+        // Lookup host
+        if (getaddrinfo(hostname.c_str(), portStr.c_str(), &h, &airoot) != 0 || airoot == NULL)
         {
-            struct timeval tv;
-            tv.tv_sec = 3;
-            tv.tv_usec = 0;
-            setsockopt(this->apSock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof tv);
-            setsockopt(this->apSock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof tv);
-
-            int flag = 1;
-            setsockopt(this->apSock,  /* socket affected */
-                       IPPROTO_TCP,   /* set option at TCP level */
-                       TCP_NODELAY,   /* name of option */
-                       (char *)&flag, /* the cast is historical cruft */
-                       sizeof(int));  /* length of option value */
-            break;
+            CSPOT_LOG(error, "getaddrinfo failed for %s", hostname.c_str());
+            spotivita_ap_result(false);
+            throw std::runtime_error("Can't resolve spotify servers");
         }
 
-        lastError = errno;
-        close(this->apSock);
-        this->apSock = -1;
+        // find the right ai, connect to server
+        for (ai = airoot; ai && this->apSock < 0; ai = ai->ai_next)
+        {
+            if (ai->ai_family != AF_INET || ai->ai_addrlen > sizeof(lastAddress)) continue;
+            this->apSock = spotivita::connectWithin(ai->ai_addr, ai->ai_addrlen, CONNECT_MS, SOCKET_TIMEOUT_S);
+            if (this->apSock < 0)
+            {
+                lastError = errno;
+                continue;
+            }
+            memcpy(&lastAddress, ai->ai_addr, ai->ai_addrlen);
+            lastAp = apAddress;
+        }
+        freeaddrinfo(airoot);
     }
 
-    freeaddrinfo(airoot);
     spotivita_ap_result(this->apSock >= 0);
     if (this->apSock < 0)
     {
         CSPOT_LOG(error, "Connection to %s failed (errno %d)", apAddress.c_str(), lastError);
         throw std::runtime_error("Can't connect to spotify servers");
     }
+    int flag = 1;
+    setsockopt(this->apSock,  /* socket affected */
+               IPPROTO_TCP,   /* set option at TCP level */
+               TCP_NODELAY,   /* name of option */
+               (char *)&flag, /* the cast is historical cruft */
+               sizeof(int));  /* length of option value */
     CSPOT_LOG(debug, "Connected to spotify server");
 }
 
@@ -134,7 +140,7 @@ std::vector<uint8_t> PlainConnection::sendPrefixPacket(const std::vector<uint8_t
     return sizeRaw;
 }
 
-// A socket timeout (3 s): true when the caller should give up.
+// A socket timeout: true when the caller should give up.
 static bool timedOut(const timeoutCallback &handler, int &bareTimeouts)
 {
     if (handler)

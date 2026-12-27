@@ -136,9 +136,45 @@ void pauseKeepsThePosition() {
     NEAR(position(m), held + 500);
 }
 
+// The screen shows a spinner, then says that it waits for the network.
+void tellsHowLongItWaits() {
+    tests++;
+    PlayerModel m;
+    start(m, 0);
+    m.syncPosition(1500, 1450);
+    after(1000);
+    CHECK_EQ(m.snapshot().waitedMs, 0);
+    after(2500);                      // nothing decoded since: 1.45 s were left
+    NEAR(m.snapshot().waitedMs, 2050);
+    m.syncPosition(1600, 50);         // it goes on
+    CHECK_EQ(m.snapshot().waitedMs, 0);
+    after(3000);
+    m.setPaused(true);
+    CHECK_EQ(m.snapshot().waitedMs, 0);
+    m.setPaused(false);
+    m.setLoading(true);
+    after(700);
+    NEAR(m.snapshot().waitedMs, 700);
+    m.setLoading(false);
+    CHECK_EQ(m.snapshot().waitedMs, 0);
+}
+
+void theEndIsNoWait() {
+    tests++;
+    PlayerModel m;
+    start(m, 0);
+    const int length = m.snapshot().durationMs;
+    m.setPosition(length - 1000);
+    m.syncPosition(length, 1000);
+    after(5000);
+    CHECK_EQ(m.snapshot().waitedMs, 0);
+}
+
 }  // namespace
 
 int main() {
+    tellsHowLongItWaits();
+    theEndIsNoWait();
     withoutDecoder();
     holdsUntilDecoded();
     previousTail();

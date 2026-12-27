@@ -35,8 +35,21 @@ void label(ImFont *font, float size, ImVec2 p, ImU32 color, const std::string &t
     dl->AddText(font, size, p, color, text.c_str());
 }
 
+// A shorter silence is not worth a spinner.
+constexpr int DRY_MS = 400;
+// Longer than any song takes to start on a link that works.
+constexpr int WAIT_TOLD_MS = 3000;
+
+bool waiting(const PlayerModel::Snapshot &snap) { return snap.loading || snap.waitedMs > DRY_MS; }
+
 // A song playing turns the Aero disc and moves the clock.
-bool running(const PlayerModel::Snapshot &snap) { return !snap.paused && !snap.loading && snap.durationMs > 0; }
+bool running(const PlayerModel::Snapshot &snap) { return !snap.paused && !waiting(snap) && snap.durationMs > 0; }
+
+// What takes the place of the artist's name: why there is no sound.
+std::string notice(const PlayerModel::Snapshot &snap) {
+    if (!snap.issue.empty()) return snap.issue;
+    return snap.waitedMs > WAIT_TOLD_MS ? "Waiting for the network..." : "";
+}
 
 void playGlyph(ImVec2 c, bool paused, bool aqua, bool large) {
     auto *dl = ImGui::GetWindowDrawList();
@@ -152,7 +165,9 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
         clearPages(0);
         openPlaylist(0);
     }
-    if (shortcut(1, "Saved on Vita", iconArt(ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_GREENV))) navigate(Tab::SAVED);
+    if (shortcut(1, "Saved on Vita", iconArt(ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_GREENV))) {
+        navigate(Tab::SAVED);
+    }
     int slot = 2;
     for (const auto &entry : order) {
         if (slot == 5) break;
@@ -245,21 +260,26 @@ void PlaybackScreen::drawSong(const PlayerModel::Snapshot &snap) {
     const float middle = aqua ? x : x + width / 2;
     label(gui->font_bold, 30, {x, y}, COL_WHITE, fitText(gui->font_bold, title, width), aqua);
     if (links && target("##song", {middle, y}, width, 34)) goNowAlbum();
-    if (snap.issue.empty()) {
+    const std::string note = notice(snap);
+    if (note.empty()) {
         label(gui->font, 23, {x, y + 34}, aqua ? COL_WHITE : COL_GREY, fitText(gui->font, artist, width), aqua);
         if (links && target("##artist", {middle, y + 34}, width, 32)) goNowArtist();
     } else {
         auto *dl = ImGui::GetWindowDrawList();
-        if (aqua) dl->AddRectFilled({56, y + 17}, {364, y + 61}, IM_COL32(7, 23, 70, 210), 12);
-        dl->AddText(gui->font, 18, {middle - width / 2, y + 19},
-                                            IM_COL32(255, 212, 127, 255), snap.issue.c_str(), nullptr, width);
+        ImVec2 at(middle - width / 2, y + 19);
+        if (aqua) {
+            dl->AddRectFilled({56, y + 17}, {364, y + 61}, IM_COL32(7, 23, 70, 210), 12);
+            const ImVec2 size = gui->font->CalcTextSizeA(18, FLT_MAX, width, note.c_str());
+            at = {middle - size.x / 2, y + 39 - size.y / 2};
+        }
+        dl->AddText(gui->font, 18, at, IM_COL32(255, 212, 127, 255), note.c_str(), nullptr, width);
     }
     if (remoteMode) {
         if (aqua) drawRemoteBar({16, 505}, 388);
         else drawRemoteBar({715, 401}, 229);
         return;
     }
-    if (!aqua && !snap.album.empty() && snap.issue.empty()) {
+    if (!aqua && !snap.album.empty() && note.empty()) {
         label(gui->log_font, 17, {722, 365}, COL_GREY, fitText(gui->log_font, snap.album, 214), false);
     }
     drawSave(snap, aqua ? ImVec2(380, 326) : ImVec2(282, 499));
@@ -314,11 +334,12 @@ void PlaybackScreen::drawExpanded(const PlayerModel::Snapshot &snap) {
     bool album = links && (target("##cover", {232, 281}, 382, 382) ||
                            target("##title", {669, 141}, 366, 50));
     bool credits = false;
-    if (snap.issue.empty()) {
+    const std::string note = notice(snap);
+    if (note.empty()) {
         label(gui->font, 25, {486, 191}, aqua ? COL_WHITE : COL_GREY, fitText(gui->font, artist, 330), false);
         credits = links && target("##artist", {669, 191}, 366, 50);
     } else {
-        dl->AddText(gui->font, 19, {486, 169}, IM_COL32(255, 216, 140, 255), snap.issue.c_str(), nullptr, 367);
+        dl->AddText(gui->font, 19, {486, 169}, IM_COL32(255, 216, 140, 255), note.c_str(), nullptr, 367);
     }
     drawSeek(snap);
     drawTransport(snap);
@@ -459,7 +480,7 @@ void PlaybackScreen::drawTransport(const PlayerModel::Snapshot &snap) {
         ctx->NavDisableMouseHover = pad;
     }
     playGlyph(c, snap.paused, aqua, large);
-    if (snap.loading) {
+    if (waiting(snap)) {
         Frames::within(Frames::ANIMATION_MS);
         float t = static_cast<float>(ImGui::GetTime()) * 6;
         auto *dl = ImGui::GetWindowDrawList();

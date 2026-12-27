@@ -2430,6 +2430,7 @@ std::string PlaybackScreen::debugState() {
         ",\"theme\":" + json_quote(Theme::aero() ? "aero" : "oled") +
         ",\"quality\":" + std::to_string(gui->quality_kbps.load()) +
         ",\"loading\":" + (snap.loading ? "true" : "false") +
+        ",\"waitedMs\":" + std::to_string(snap.waitedMs) +
         ",\"cover\":" + (coverLoaded ? json_quote(coverTintName(cover.tint)) : std::string("null")) +
         ",\"shuffle\":" + (shuffleOn ? "true" : "false") +
         ",\"repeat\":" + std::to_string(repeatMode) +
@@ -2557,6 +2558,7 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
             return true;
         }
         gui->player.setIssue("", false);
+        gui->player.setLoading(false);
         gui->player.setPosition(48000);
         gui->player.setPaused(true);
         queueUris = {uri, "spotify:track:0000000000000000000002", "spotify:track:0000000000000000000003"};
@@ -2572,11 +2574,14 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
                 playlists[i].imageUrl = "https://i.scdn.co/image/fixture" + std::to_string(i);
             }
         }
-        // "fixture waiting": nothing answers, every picture is on its way.
+        // "fixture waiting": nothing answers, the song and every picture are on
+        // their way.
         const bool waiting = arg == "waiting";
         if (waiting) {
             gui->player.setTrack("Clear Water", "Tidal Pool", "夜空 • 蓝海 • 서울",
                                  "https://127.0.0.1/waiting", 185000, uri);
+            gui->player.setPaused(false);
+            gui->player.setLoading(true);
         }
         for (auto &list : playlists) list.picture.known = !waiting;
         for (const auto &song : queueUris) {

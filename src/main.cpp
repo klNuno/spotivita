@@ -8,6 +8,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/net/netctl.h>
 
 #include <curl/curl.h>
 
@@ -301,12 +302,23 @@ std::shared_ptr<LoginBlob> login_with_token(Session *session, const LoginBlob &t
     return stored;
 }
 
+// False once the console lost the network it had. A state it never reported is
+// not trusted: the emulator has none.
+bool network_up() {
+    static std::atomic<bool> seen{false};
+    int state = SCE_NETCTL_STATE_DISCONNECTED;
+    const bool up = sceNetCtlInetGetState(&state) >= 0 && state == SCE_NETCTL_STATE_CONNECTED;
+    if (up) seen = true;
+    return up || !seen;
+}
+
 // Connects to an access point and logs in with `blob`. Returns the session
 // once Spotify accepted it; nullptr when it declined or the app quits.
 std::unique_ptr<Session> connect_and_login(GUI *gui) {
     // Without network (Wi-Fi off, console just woke up) the connection throws:
     // uncaught, that aborted the whole app. Retry until it comes back.
     for (int failures = 0; gui->isRunning; failures++) {
+        while (gui->isRunning && !network_up()) sceKernelDelayThread(200 * 1000);
         // A first failure is often one access point: the next try takes another.
         const int pauseS = failures < 2 ? 1 : 5;
         try {
@@ -452,6 +464,7 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
     auto audioSink = std::make_shared<VitaAudioSink>();
 
     mercuryManager = std::make_shared<MercuryManager>(std::move(session));
+    mercuryManager->networkUp = network_up;
     mercuryManager->startTask();
     while (!mercuryManager->isRunning) {
         sceKernelDelayThread(10000);
