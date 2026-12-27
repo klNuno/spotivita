@@ -44,6 +44,11 @@ struct Vita {
                Wire::sent.device_state.is_active && Wire::sent.state.status == PlayStatus_kPlayStatusPlay;
     }
 
+    static void oneSongFromThePhone() {
+        Wire::incoming.state.track_count = 1;
+        Wire::incoming.state.track = static_cast<TrackRef *>(calloc(1, sizeof(TrackRef)));
+        Wire::incoming.state.track[0].uri = strdup("spotify:episode:0000000000000000000007");
+    }
     // A frame from the phone. What the caller set in Wire::incoming goes with it.
     void phone(MessageType type) {
         Wire::incoming.ident = strdup("phone");
@@ -130,6 +135,53 @@ void theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver() {
     CHECK(vita.plays(1));
 }
 
+void aSongThatFailsDuringAPauseStaysQuiet() {
+    Vita vita(3);
+    vita.spirc.nextSong();
+    vita.spirc.setPause(true);   // while it loads
+    vita.player->dropLoad();
+    vita.player->trackFailed({spotivita::TrackFailureKind::Unavailable});
+    vita.player->finishLoad();
+    CHECK(vita.player->idle && vita.screenPaused);
+    CHECK_EQ(vita.player->loads, 2);
+
+    vita.spirc.playToggle();   // tries it again
+    vita.player->finishLoad();
+    CHECK(vita.plays(1));
+}
+
+// The player's word that a song ended comes after what was pressed meanwhile.
+void aSongThatEndsAsAButtonIsPressed() {
+    Vita vita(3);
+    vita.spirc.setPause(true);
+    vita.player->finishTrack();
+    vita.player->finishLoad();
+    CHECK_EQ(vita.song(), 1);
+    CHECK(vita.player->paused && vita.screenPaused);
+
+    // The first song followed the last one just as repeat went off.
+    Vita end(3, 2);
+    end.player->idle = false;
+    end.player->trackAdvanced(std::vector<uint8_t>(16, 0), TrackInfo(), true);
+    end.link->pass();
+    CHECK(end.player->idle && end.screenPaused);
+    CHECK_EQ(end.player->loads, 1);
+    end.spirc.playToggle();
+    end.player->finishLoad();
+    CHECK(end.plays(0));
+}
+
+void aListSentBeforeAnySongPlays() {
+    Vita vita;
+    Vita::oneSongFromThePhone();
+    vita.phone(MessageType_kMessageTypeReplace);
+    CHECK_EQ(vita.player->loads, 0);
+    vita.phone(MessageType_kMessageTypePlay);
+    CHECK_EQ(vita.player->loads, 1);
+    vita.player->finishLoad();
+    CHECK(vita.plays(7));
+}
+
 void bareFramesChangeNothing() {
     Vita empty;
     empty.link->subscription(std::make_unique<MercuryResponse>());
@@ -146,9 +198,7 @@ void bareFramesChangeNothing() {
 
     // A list without a name is still a list.
     Vita vita(3);
-    Wire::incoming.state.track_count = 1;
-    Wire::incoming.state.track = static_cast<TrackRef *>(calloc(1, sizeof(TrackRef)));
-    Wire::incoming.state.track[0].uri = strdup("spotify:episode:0000000000000000000007");
+    Vita::oneSongFromThePhone();
     vita.phone(MessageType_kMessageTypeLoad);
     vita.player->finishLoad();
     CHECK(vita.plays(7));
@@ -159,7 +209,9 @@ void bareFramesChangeNothing() {
 int main() {
     void (*const tests[])() = {anotherDeviceTakesOverAndPlayGoesOn, theLastButtonPressedDuringALoadHolds,
                                nextOnTheLastSongStops, nextTwiceBeforeTheLastSongStopsToo,
-                               theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver, bareFramesChangeNothing};
+                               theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver,
+                               aSongThatFailsDuringAPauseStaysQuiet, aSongThatEndsAsAButtonIsPressed,
+                               aListSentBeforeAnySongPlays, bareFramesChangeNothing};
     for (auto test : tests) test();
-    return check_report("spirc", 6);
+    return check_report("spirc", 9);
 }

@@ -16,7 +16,7 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
     // The player posts these to the cspot thread, like frames and app commands.
     player->endOfFileCallback = [this]() {
         consecutiveFailures = 0;   // that track played to its end
-        if (!advanceQueue()) endQueue();
+        if (!advanceQueue(isPaused())) endQueue();
     };
     player->nearEndCallback = [this]() { preloadUpcoming(); };
     player->trackAdvanced = [this](const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo) {
@@ -40,13 +40,13 @@ SpircController::~SpircController() {
 
 // Moves to the track after the current one, as at the end of a track. False
 // when the queue is over and nothing loads.
-bool SpircController::advanceQueue() {
+bool SpircController::advanceQueue(bool paused) {
     if (state->nextTrack()) {
-        loadTrack();
+        loadTrack(0, paused);
     } else if (spotivita::continueInApp(window, repeatQueue)) {
         queueEnded();   // the app sends the next part of a long list
     } else if (repeatQueue) {
-        loadTrack();
+        loadTrack(0, paused);
     } else {
         return false;
     }
@@ -87,8 +87,12 @@ void SpircController::onGaplessAdvance(const std::vector<uint8_t> &gid, const Tr
         // The queue changed without dropping the preload: play what it says.
         CSPOT_LOG(error, "Gapless track does not match the queue, loading it again");
         skipTo();
-        if (!wrapped || repeatQueue) loadTrack();
-        notify();
+        if (wrapped && !repeatQueue) {
+            endQueue();
+        } else {
+            loadTrack(0, wasPaused);
+            notify();
+        }
         return;
     }
     state->setPlaybackState(wasPaused ? PlaybackState::Paused : PlaybackState::Playing);
@@ -185,11 +189,12 @@ void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
     spotivita::PlaybackIssue issue = spotivita::makeIssue(kind, failure);
     showIssue(issue);
     // nextTrack() wraps to zero even without repeat. Keep the failed
-    // track selected when there is no successor, so play retries it.
+    // track selected when there is no successor, so play retries it. The same
+    // during a pause: the next song would start by itself.
     const auto &s = state->innerFrame.state;
     bool last = !s.repeat && !repeatQueue && window != spotivita::QueueWindow::More &&
                 s.playing_track_index + 1 >= s.track_count;
-    if (last || !advanceQueue()) {
+    if (isPaused() || last || !advanceQueue()) {
         stopOnFailure(spotivita::stoppedIssue(issue));
         return;
     }
@@ -254,10 +259,12 @@ void SpircController::yieldPlayback() {
     setPause(true);
 }
 
+bool SpircController::isPaused() const {
+    return loading ? pausedWhileLoading.load() : state->innerFrame.state.status == PlayStatus_kPlayStatusPause;
+}
+
 void SpircController::playToggle() {
-    bool paused = loading ? pausedWhileLoading.load()
-                          : state->innerFrame.state.status == PlayStatus_kPlayStatusPause;
-    setPause(!paused);
+    setPause(!isPaused());
 }
 
 void SpircController::adjustVolume(int by) {
@@ -346,6 +353,7 @@ bool SpircController::takeRemoteQueue() {
     if (remote.playing_track_index >= remote.track_count) remote.playing_track_index = 0;
     externalQueue();
     window = spotivita::QueueWindow::Whole;   // not the app's long list
+    if (state->innerFrame.state.track_count == 0) reloadOnPlay = true;   // nothing is loaded yet
     replaceQueue();
     return true;
 }

@@ -85,7 +85,8 @@ private:
     std::atomic<bool> inTransition{false};
     void pauseTransition(bool paused);
     void cancelTransition();
-    bool advanceQueue();
+    bool isPaused() const;
+    bool advanceQueue(bool paused = false);
     void endQueue();
     void preloadUpcoming();
     void onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo);
