@@ -97,6 +97,8 @@ const char *const kSortKeys[SORT_COUNT] = {
 const char *const kSortShort[SORT_COUNT] = {
     "Custom", "Title", "Artist", "Album", "Added", "Duration",
 };
+// Into a song, after its own requests: the next one's cover.
+const int NEXT_COVER_MS = 12000;
 // Files of 640 px covers, about 90 KB each.
 const size_t COVER_CACHE_MAX_FILES = 200;
 // Behind a page whose picture does not exist: Spotify's #535353.
@@ -655,6 +657,8 @@ void PlaybackScreen::tick() {
     } else if (coverRetryAtUs != 0 && now >= coverRetryAtUs) {
         coverRetryAtUs = 0;
         fetchCover(coverUrl);
+    } else if (!remoteNow) {
+        prepareNextCover();
     }
     if (libraryUnsaved && !gui->net.busy()) {
         libraryUnsaved = false;
@@ -935,6 +939,38 @@ std::string largeCoverUrl(const std::string &url) {
     return at == std::string::npos ? std::string() : std::string(url).replace(at, normal.size(), large);
 }
 
+// Images worker. The file of a cover, from the card or from Spotify; empty when
+// neither has it.
+std::string coverFile(const std::string &url, bool *cached) {
+    std::string bytes;
+    *cached = read_file(cover_art_path(url), &bytes);
+    if (*cached) return bytes;
+    uint8_t *buf = NULL;
+    int len = image_get(url.c_str(), &buf);
+    if (len > 0 && buf != NULL) bytes.assign(reinterpret_cast<char*>(buf), len);
+    free(buf);
+    return bytes;
+}
+
+// The cover of the song that comes next goes to the card while this one plays,
+// so that it shows with the first sound.
+void PlaybackScreen::prepareNextCover() {
+    if (local.uri.empty() || local.uri == nextCoverAfter || !coverLoaded) return;
+    if (local.positionMs < NEXT_COVER_MS || gui->images.busy()) return;
+    auto next = std::find(queueUris.begin(), queueUris.end(), local.uri);
+    if (next == queueUris.end() || ++next == queueUris.end()) return;
+    const SongCovers::Answer cover = songCovers.of(*next);
+    if (!cover.known) return;
+    nextCoverAfter = local.uri;
+    if (cover.url.empty()) return;
+    const std::string large = largeCoverUrl(cover.url);
+    gui->images.post([url = large.empty() ? cover.url : large] {
+        bool cached = false;
+        const std::string bytes = coverFile(url, &cached);
+        if (!cached && !bytes.empty()) CliFile().writeFile(cover_art_path(url), bytes);
+    });
+}
+
 void PlaybackScreen::fetchCover(const std::string &url) {
     GUI *g = gui;
     gui->images.post([this, g, url] {
@@ -942,13 +978,8 @@ void PlaybackScreen::fetchCover(const std::string &url) {
         std::string bytes, file;
         for (const std::string &from : {largeCoverUrl(url), url}) {
             if (from.empty()) continue;
-            const bool cached = read_file(cover_art_path(from), &bytes);
-            if (!cached) {
-                uint8_t *buf = NULL;
-                int len = image_get(from.c_str(), &buf);
-                if (len > 0 && buf != NULL) bytes.assign(reinterpret_cast<char*>(buf), len);
-                free(buf);
-            }
+            bool cached = false;
+            bytes = coverFile(from, &cached);
             images = coverImages(bytes);
             if (images.large.empty()) continue;
             if (!cached) file = cover_art_path(from);

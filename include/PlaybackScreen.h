@@ -238,6 +238,7 @@ class PlaybackScreen: public Screen {
     void loadReleases(const std::string &uri, int section);
     void fetchLinks(const std::string &uri);
     void fetchCover(const std::string& url);
+    void prepareNextCover();
 
     // Open playlist: view = its rows after filter and sort.
     void buildView();
@@ -305,6 +306,7 @@ class PlaybackScreen: public Screen {
     bool coverLoaded = false;
     std::string coverUrl;          // url of the cover shown or being fetched
     std::string coverOf;           // uri of its track
+    std::string nextCoverAfter;    // uri of the track whose successor has its cover
     uint64_t coverAskedAtUs = 0, coverRetryAtUs = 0;
     int coverFailures = 0;
     ImU32 lastTint = 0;
