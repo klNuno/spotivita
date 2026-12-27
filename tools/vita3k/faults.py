@@ -3,13 +3,18 @@ import re
 import subprocess
 from linux import DATA, OUT, ROOT, boot, command, state, time, wait_for
 
+STAGE = DATA / "stage.txt"   # written by the probes, removed at each launch
+
+
+def stages():
+    return STAGE.read_text() if STAGE.exists() else ""
+
 
 def probe(name):
     prefix = "fault-" + name
     with boot(ROOT / "build/probes/spotivita.vpk", prefix, expect_fault=True) as proc:
         wait_for(lambda: state()["screen"] == "login")
-        stage = DATA / "stage.txt"
-        offset = stage.stat().st_size
+        before = len(stages())
         try:
             command("ui probe " + name)
             time.sleep(0.5)
@@ -17,7 +22,7 @@ def probe(name):
             alive = state()["screen"] == "playback"
         except (ConnectionError, TimeoutError, OSError):
             alive = False
-        events = stage.read_bytes()[offset:].decode().splitlines()
+        events = stages()[before:].splitlines()
         if f"probe {name}" not in events:
             raise RuntimeError(f"probe {name} did not run")
         print(name, events[1:], "GUI responsive" if alive else f"GUI lost, process status {proc.poll()}",
@@ -37,7 +42,7 @@ def decode():
         try:
             command("ui probe decode")
             line = wait_for(lambda: re.search(r"decode stack (\d+) used (\d+) pcm (-?\d+)",
-                                              (DATA / "stage.txt").read_text()), 30)
+                                              stages()), 30)
         finally:
             song.unlink()
     size, used, pcm = map(int, line.groups())
