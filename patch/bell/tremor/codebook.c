@@ -18,7 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <limits.h>
 #include "ogg.h"
 #include "ivorbiscodec.h"
 #include "codebook.h"
@@ -129,7 +128,7 @@ static int _make_words(char *l,long n,ogg_uint32_t *r,long quantvals,
   ogg_uint32_t marker[33];
 
   if(n<2){
-    r[0]=0x80000000;
+    r[0]=r[1]=0x80000000;
   }else{
     memset(marker,0,sizeof(marker));
     
@@ -193,33 +192,26 @@ static int _make_words(char *l,long n,ogg_uint32_t *r,long quantvals,
 
 static int _make_decode_table(codebook *s,char *lengthlist,long quantvals,
 			      oggpack_buffer *opb,int maptype){
-  int i;
+  int i,ret=1;
   ogg_uint32_t *work;
 
   if(s->dec_nodeb==4){
-    s->dec_table=_ogg_malloc((s->used_entries*2+1)*sizeof(*work));
-    /* +1 (rather than -2) is to accommodate 0 and 1 sized books,
-       which are specialcased to nodeb==4 */
+    s->dec_table=_ogg_malloc((s->used_entries*2+2)*sizeof(*work));
     if(!s->dec_table)return 1;
+    /* +2 (rather than -2) is to accommodate 0 and 1 sized books,
+       which are specialcased to nodeb==4 */
     if(_make_words(lengthlist,s->entries,
 		   s->dec_table,quantvals,s,opb,maptype,s->used_entries))return 1;
     
     return 0;
   }
 
-  /* on the heap: the count comes from the file and passes any stack */
+  /* on the heap: the size comes from the file and may not fit the stack */
   work=_ogg_malloc((s->used_entries*2-2)*sizeof(*work));
-  if(!work)return 1;
-  if(_make_words(lengthlist,s->entries,work,quantvals,s,opb,maptype,s->used_entries-1)){
-    _ogg_free(work);
-    return 1;
-  }
+  if(!work || _make_words(lengthlist,s->entries,work,quantvals,s,opb,maptype,s->used_entries-1))goto out;
   s->dec_table=_ogg_malloc((s->used_entries*(s->dec_leafw+1)-2)*
 			   s->dec_nodeb);
-  if(!s->dec_table){
-    _ogg_free(work);
-    return 1;
-  }
+  if(!s->dec_table)goto out;
   
   if(s->dec_leafw==1){
     switch(s->dec_nodeb){
@@ -302,9 +294,11 @@ static int _make_decode_table(codebook *s,char *lengthlist,long quantvals,
       }
     }
   }
+  ret=0;
 	
-  _ogg_free(work);
-  return 0;
+ out:
+  if(work)_ogg_free(work);
+  return ret;
 }
 
 /* most of the time, entries%dimensions == 0, but we need to be
@@ -322,19 +316,19 @@ long _book_maptype1_quantvals(codebook *b){
   int bits=_ilog(b->entries);
   int vals=b->entries>>((bits-1)*(b->dim-1)/b->dim);
 
-  if(b->entries<1)return(0);
+  if(b->entries<1)return 0;
   if(vals<1)vals=1;
+
   while(1){
     long acc=1;
     long acc1=1;
     int i;
-    /* as libvorbis does since: the products passed 32 bits, and the search
-       went on for ever */
+    /* stop before either product passes entries by far: dim comes from the
+       file, and a product that wraps around never settles */
     for(i=0;i<b->dim;i++){
       if(b->entries/vals<acc)break;
       acc*=vals;
-      if(LONG_MAX/(vals+1)<acc1)acc1=LONG_MAX;
-      else acc1*=vals+1;
+      if(acc1<=b->entries)acc1*=vals+1;
     }
     if(i>=b->dim && acc<=b->entries && acc1>b->entries){
       return(vals);
@@ -357,6 +351,9 @@ void vorbis_book_clear(codebook *b){
   memset(b,0,sizeof(*b));
 }
 
+/* The longest vector a block of 8192 samples can use. Decoding keeps one on the stack. */
+#define MAX_DIM 4096
+
 int vorbis_book_unpack(oggpack_buffer *opb,codebook *s){
   char         *lengthlist=NULL;
   int           quantvals=0;
@@ -372,10 +369,9 @@ int vorbis_book_unpack(oggpack_buffer *opb,codebook *s){
   s->dim=oggpack_read(opb,16);
   s->entries=oggpack_read(opb,24);
   if(s->entries==-1 || s->dim<1)goto _eofout;
-  /* the limit of libvorbis, and a dimension that fits the stack of the
-     decoder: a damaged file says anything */
-  if(_ilog(s->dim)+_ilog(s->entries)>24 || s->dim>1024)goto _eofout;
-  lengthlist=(char *)_ogg_malloc(sizeof(*lengthlist)*s->entries+1);
+  if(_ilog(s->dim)+_ilog(s->entries)>24)goto _eofout;
+  if(s->dim>MAX_DIM)goto _errout;
+  lengthlist=(char *)_ogg_malloc(s->entries+1);
   if(!lengthlist)goto _errout;
 
   /* codeword ordering.... length ordered or unordered? */
@@ -415,10 +411,10 @@ int vorbis_book_unpack(oggpack_buffer *opb,codebook *s){
       long length=oggpack_read(opb,5)+1;
 
       s->used_entries=s->entries;
-      
       for(i=0;i<s->entries;){
 	long num=oggpack_read(opb,_ilog(s->entries-i));
 	if(num==-1)goto _eofout;
+	if(length>32)goto _errout; /* no word is longer */
 	for(j=0;j<num && i<s->entries;j++,i++)
 	  lengthlist[i]=length;
 	s->dec_maxlength=length;
@@ -476,7 +472,7 @@ int vorbis_book_unpack(oggpack_buffer *opb,codebook *s){
 	/* use dec_type 1: vector of packed values */
 
 	/* need quantized values before  */
-	s->q_val=_ogg_malloc(sizeof(ogg_uint16_t)*quantvals+1);
+	s->q_val=_ogg_malloc(sizeof(ogg_uint16_t)*(quantvals+1));
 	if(!s->q_val)goto _errout;
 	for(i=0;i<quantvals;i++)
 	  ((ogg_uint16_t *)s->q_val)[i]=oggpack_read(opb,s->q_bits);
@@ -490,21 +486,22 @@ int vorbis_book_unpack(oggpack_buffer *opb,codebook *s){
 					   (s->q_bits*s->dim+8)/8); 
 	if(_make_decode_table(s,lengthlist,quantvals,opb,maptype))goto _errout;
 	
-	_ogg_free(s->q_val); /* only _make_decode_table was using it */
+	_ogg_free(s->q_val); /* only _make_decode_table uses it */
 	s->q_val=0;
 	
       }else{
 	/* use dec_type 2: packed vector of column offsets */
 
+	/* a leaf holds the offsets of all columns and a flag in 32 bits */
+	if((_ilog(quantvals-1)*s->dim+8)/8>4)goto _errout;
+
 	/* need quantized values before */
+	s->q_val=_ogg_malloc((quantvals+1)*(s->q_bits<=8?1:2));
+	if(!s->q_val)goto _errout;
 	if(s->q_bits<=8){
-	  s->q_val=_ogg_malloc(quantvals+1);
-	  if(!s->q_val)goto _errout;
 	  for(i=0;i<quantvals;i++)
 	    ((unsigned char *)s->q_val)[i]=oggpack_read(opb,s->q_bits);
 	}else{
-	  s->q_val=_ogg_malloc(quantvals*2+1);
-	  if(!s->q_val)goto _errout;
 	  for(i=0;i<quantvals;i++)
 	    ((ogg_uint16_t *)s->q_val)[i]=oggpack_read(opb,s->q_bits);
 	}
@@ -670,7 +667,7 @@ long vorbis_book_decode(codebook *book, oggpack_buffer *b){
 int decode_map(codebook *s, oggpack_buffer *b, ogg_int32_t *v, int point){
   ogg_uint32_t entry = decode_packed_entry_number(s,b);
   int i;
-  if(oggpack_eop(b))return(-1);
+  if(entry==(ogg_uint32_t)-1 || oggpack_eop(b))return(-1);
 
   /* according to decode type */
   switch(s->dec_type){

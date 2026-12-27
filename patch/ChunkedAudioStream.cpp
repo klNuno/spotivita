@@ -93,7 +93,8 @@ void ChunkedAudioStream::runSeek(int64_t positionMs)
 {
     if (seekCallback != nullptr) seekCallback(static_cast<uint32_t>(positionMs));
     byteStream->setEnableLoadAhead(false);
-    int r = ov_time_seek(&vorbisFile, std::min<int64_t>(positionMs, ov_time_total(&vorbisFile, -1)));
+    const int64_t length = ov_time_total(&vorbisFile, -1);   // none after a jump that failed: ov_time_seek finds it again
+    int r = ov_time_seek(&vorbisFile, length > 0 ? std::min(positionMs, length) : positionMs);
     byteStream->setEnableLoadAhead(true);
     if (r != 0 && !cancelled) CSPOT_LOG(error, "Seek to %d ms failed (%d)", static_cast<int>(positionMs), r);
 }
