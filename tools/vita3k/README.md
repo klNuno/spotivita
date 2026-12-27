@@ -15,6 +15,7 @@ py=build/host/python/bin/python
 "$py" -B tools/vita3k/linux.py setup
 "$py" -B tools/vita3k/linux.py smoke
 "$py" -B tools/vita3k/player.py
+"$py" -B tools/vita3k/access_point.py
 tools/linux-build.sh probes
 "$py" -B tools/vita3k/faults.py
 "$py" -B tools/vita3k/tls.py
@@ -42,7 +43,12 @@ PNG captures and logs go in `build/captures`. The harness fails ordinary
 runs on invalid guest accesses or GXM errors even if the UI still works.
 The probes build is only for the emulator. Each deliberate failure gets
 a separate process. The test checks a refused local connection, a 600 MiB
-allocation, an unmatched endScene and a write to address zero. The TLS
+allocation, an unmatched endScene and a write to address zero. It then
+decodes a song on a cspot thread and compares the stack used with the stack
+given, because Vita3K does not stop a thread that overflows and the console
+does. `faults.py` needs ffmpeg for that song. `access_point.py` plays
+Spotify's access point on this machine, with a made-up account: it checks
+which credentials the app saves and logs in with again. The TLS
 test changes the CA file in the disposable install to check a local server
 with a valid, untrusted or mismatched certificate.
 

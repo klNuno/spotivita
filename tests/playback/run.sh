@@ -45,6 +45,9 @@ build_and_run chunk_stream_test -I"$src" -include cstdint -include cstring tests
     "$src"/AudioChunk.cpp "$src"/AudioChunkManager.cpp "$src"/ChunkedByteStream.cpp \
     "$src"/WrappedSemaphore.cpp "$src"/Utils.cpp
 
+build_and_run task_test -Ipatch/bell -Wl,--wrap=pthread_attr_init,--wrap=pthread_create \
+    tests/playback/task_test.cpp
+
 # The same way, the real MercuryManager on a link the test cuts.
 link="$out/link"
 mkdir -p "$link/platform"

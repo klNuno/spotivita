@@ -67,6 +67,11 @@ namespace bell
             // after its owner may have deleted it.
             pthread_attr_t attr;
             pthread_attr_init(&attr);
+            // Always named: the Vita's pthread_attr_init leaves 0, which gives
+            // 4 KB, and decoding a song takes over 8 KB. As much as the thread that
+            // logs in, since a reconnect does the same on a cspot thread. The
+            // sizes cspot asks for are for an ESP32.
+            pthread_attr_setstacksize(&attr, 256 * 1024);
             pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
             int res = pthread_create(&thread, &attr, taskEntryFunc, this);
             pthread_attr_destroy(&attr);
