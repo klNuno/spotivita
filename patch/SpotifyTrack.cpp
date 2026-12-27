@@ -6,6 +6,11 @@
 #include "Logger.h"
 #include "ConfigJSON.h"
 
+// Between two looks at the file header of a track that opens.
+#define STREAM_POLL_MS 20
+// The same while there is no link to move it on.
+#define STREAM_AWAY_MS 250
+
 // Metadata fields are optional: nanopb leaves a missing one NULL.
 static std::vector<uint8_t> bytesOf(const pb_bytes_array_t *array)
 {
@@ -240,7 +245,7 @@ void SpotifyTrack::trackInformationCallback(std::unique_ptr<MercuryResponse> res
         return;
     }
 
-    this->requestAudioKey(this->fileId, trackId, trackInfo.duration, position_ms, isPaused);
+    this->requestAudioKey(this->fileId, trackId, position_ms, isPaused);
 }
 
 void SpotifyTrack::episodeInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused)
@@ -289,17 +294,27 @@ void SpotifyTrack::episodeInformationCallback(std::unique_ptr<MercuryResponse> r
         return;
     }
 
-    this->requestAudioKey(this->fileId, episodeId, episodeInfo.duration, position_ms, isPaused);
+    this->requestAudioKey(this->fileId, episodeId, position_ms, isPaused);
 }
 
-void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, int32_t trackDuration, uint32_t position_ms, bool isPaused)
+void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused)
 {
     this->keyTrackId = trackId;
-    this->keyTrackDuration = trackDuration;
-    this->keyPositionMs = position_ms;
-    this->keyPaused = isPaused;
     this->keyFailures = 0;
     sendKeyRequest();
+    // The start of the file travels with the key instead of after it: a song
+    // starts one round trip sooner.
+    this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, this->manager, position_ms, this->durationMs, isPaused);
+    openStream();
+}
+
+// Asks for the rest of the opening as the answers arrive, so a preloaded track
+// is ready to decode when the playing one ends. The player thread does the
+// same work, waiting, once it takes the track.
+void SpotifyTrack::openStream()
+{
+    if (this->failed || this->audioStream->byteStream->poll(this->positionBaseMs == 0)) return;
+    this->manager->runLater(this->manager->isConnected() ? STREAM_POLL_MS : STREAM_AWAY_MS, [this]() { this->openStream(); }, this);
 }
 
 void SpotifyTrack::sendKeyRequest()
@@ -324,8 +339,7 @@ void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
         CSPOT_LOG(info, "Successfully got audio key!");
         auto audioKey = std::vector<uint8_t>(res.begin() + 4, res.begin() + 4 + 16);
         this->keyFailures = 0;
-        this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, audioKey, this->keyTrackDuration, this->manager,
-                                                                 this->keyPositionMs, this->keyPaused);
+        this->audioStream->byteStream->setKey(audioKey);
         this->keyReady = true;
         if (loadedTrackCallback != nullptr)
         {

@@ -129,7 +129,7 @@ def wait_for(predicate, seconds=15):
 
 
 @contextmanager
-def boot(vpk, name, dev=True, expect_fault=False, test_ca=None, expect_exit=False):
+def boot(vpk, name, dev=True, expect_fault=False, test_ca=None, expect_exit=False, saved_login=None):
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
         raise ValueError("Use a plain file stem")
     if not os.environ.get("DISPLAY"):
@@ -144,6 +144,8 @@ def boot(vpk, name, dev=True, expect_fault=False, test_ca=None, expect_exit=Fals
     DATA.mkdir(parents=True, exist_ok=True)
     if (DATA / "authBlob.json").exists():
         raise RuntimeError("Use a profile without Spotify credentials")
+    if saved_login:   # a made-up account, for access_point.py
+        (DATA / "authBlob.json").write_text(saved_login)
     (DATA / "loopback").touch()
     target = FS / "ux0/app/SPOTIVITA"
     with zipfile.ZipFile(vpk) as archive:

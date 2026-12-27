@@ -1,4 +1,6 @@
 #include "ShannonConnection.h"
+#include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <mutex>
 #include <sys/socket.h>
@@ -24,8 +26,8 @@ void ShannonConnection::wrapConnection(std::shared_ptr<PlainConnection> conn, st
     this->recvCipher->key(recvKey);
 
     // Set initial nonce
-    this->sendCipher->nonce(pack<uint32_t>(htonl(0)));
-    this->recvCipher->nonce(pack<uint32_t>(htonl(0)));
+    this->sendCipher->nonce(0);
+    this->recvCipher->nonce(0);
 }
 
 // VITA PATCH: a failed write used to throw with writeMutex still locked. The
@@ -37,23 +39,25 @@ void ShannonConnection::wrapConnection(std::shared_ptr<PlainConnection> conn, st
 void ShannonConnection::sendPacket(uint8_t cmd, std::vector<uint8_t> &data)
 {
     std::lock_guard<WrappedMutex> guard(this->writeMutex);
-    auto rawPacket = this->cipherPacket(cmd, data);
+    // [command] [size] [data] [mac], in one buffer.
+    const size_t body = 3 + data.size();
+    std::vector<uint8_t> packet(body + MAC_SIZE);
+    packet[0] = cmd;
+    packet[1] = static_cast<uint8_t>(data.size() >> 8);
+    packet[2] = static_cast<uint8_t>(data.size());
+    std::copy(data.begin(), data.end(), packet.begin() + 3);
 
-    // Shannon encrypt the packet and write it to sock
-    this->sendCipher->encrypt(rawPacket);
-
-    // Generate mac
-    std::vector<uint8_t> mac(MAC_SIZE);
-    this->sendCipher->finish(mac);
+    this->sendCipher->encrypt(packet.data(), body);
+    this->sendCipher->finish(packet.data() + body, MAC_SIZE);
 
     // Update the nonce
     this->sendNonce += 1;
-    this->sendCipher->nonce(pack<uint32_t>(htonl(this->sendNonce)));
+    this->sendCipher->nonce(this->sendNonce);
 
     try
     {
-        this->conn->writeBlock(rawPacket);
-        this->conn->writeBlock(mac);
+        // One write: with TCP_NODELAY each one leaves as its own packet.
+        this->conn->writeBlock(packet);
     }
     catch (const std::exception &e)
     {
@@ -68,29 +72,28 @@ void ShannonConnection::sendPacket(uint8_t cmd, std::vector<uint8_t> &data)
 std::unique_ptr<Packet> ShannonConnection::recvPacket()
 {
     std::lock_guard<WrappedMutex> guard(this->readMutex);
-    // Receive 3 bytes, cmd + int16 size
-    auto data = this->conn->readBlock(3);
-    this->recvCipher->decrypt(data);
-
-    auto packetData = std::vector<uint8_t>();
-
-    auto readSize = ntohs(extract<uint16_t>(data, 1));
+    // Receive 3 bytes, cmd + uint16 size
+    uint8_t head[3];
+    this->conn->readExact(head, sizeof(head));
+    this->recvCipher->decrypt(head, sizeof(head));
 
     // Read and decode if the packet has an actual body
-    if (readSize > 0)
+    std::vector<uint8_t> packetData((head[1] << 8) | head[2]);
+    if (!packetData.empty())
     {
-        packetData = this->conn->readBlock(readSize);
-        this->recvCipher->decrypt(packetData);
+        this->conn->readExact(packetData.data(), packetData.size());
+        this->recvCipher->decrypt(packetData.data(), packetData.size());
     }
 
     // Read mac
-    auto mac = this->conn->readBlock(MAC_SIZE);
+    uint8_t mac[MAC_SIZE];
+    this->conn->readExact(mac, MAC_SIZE);
 
     // Generate mac
-    std::vector<uint8_t> mac2(MAC_SIZE);
-    this->recvCipher->finish(mac2);
+    uint8_t mac2[MAC_SIZE];
+    this->recvCipher->finish(mac2, MAC_SIZE);
 
-    if (mac != mac2)
+    if (memcmp(mac, mac2, MAC_SIZE) != 0)
     {
         // VITA PATCH: a MAC mismatch means the stream cipher is desynced and
         // every subsequent read is garbage. The upstream code only logged and
@@ -105,19 +108,7 @@ std::unique_ptr<Packet> ShannonConnection::recvPacket()
 
     // Update the nonce
     this->recvNonce += 1;
-    this->recvCipher->nonce(pack<uint32_t>(htonl(this->recvNonce)));
+    this->recvCipher->nonce(this->recvNonce);
 
-    // data[0] == cmd
-    return std::make_unique<Packet>(data[0], packetData);
-}
-
-std::vector<uint8_t> ShannonConnection::cipherPacket(uint8_t cmd, std::vector<uint8_t> &data)
-{
-    // Generate packet structure, [Command] [Size] [Raw data]
-    auto sizeRaw = pack<uint16_t>(htons(uint16_t(data.size())));
-
-    sizeRaw.insert(sizeRaw.begin(), cmd);
-    sizeRaw.insert(sizeRaw.end(), data.begin(), data.end());
-
-    return sizeRaw;
+    return std::make_unique<Packet>(head[0], std::move(packetData));
 }

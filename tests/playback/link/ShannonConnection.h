@@ -1,0 +1,52 @@
+// The link to Spotify, held by link_test.cpp: it reads what was sent, cuts the
+// link and takes the network away.
+#pragma once
+#include <atomic>
+#include <chrono>  // NOLINT
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <thread>  // NOLINT
+#include <vector>
+
+#include "Packet.h"
+
+struct Server {
+    static inline std::atomic<int> sent{0};
+    static inline std::atomic<int> logins{0};
+    static inline std::atomic<bool> cut{false};    // the running link is dead
+    static inline std::atomic<bool> away{false};   // no new link either
+    static inline std::atomic<bool> refuses{false};    // the login, not the link
+    static inline std::atomic<bool> answers{false};    // the next request, once
+    static inline std::atomic<int> audio{-1};          // the size of this range, and no more
+    static inline std::atomic<bool> noWifi{false};     // the console itself has no network
+    static inline std::atomic<int> tries{0};           // connections asked for
+    static inline std::atomic<int> pingLimitMs{125000};
+    static void pause() { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+};
+
+struct PlainConnection {
+    std::function<bool()> timeoutHandler;
+    int apSock = -1;
+    bool flush() { return true; }
+};
+
+struct ShannonConnection {
+    std::shared_ptr<PlainConnection> conn = std::make_shared<PlainConnection>();
+
+    void sendPacket(uint8_t, std::vector<uint8_t> &) { Server::sent++; }
+    std::unique_ptr<Packet> recvPacket() {
+        while (!Server::cut && !(conn->timeoutHandler && conn->timeoutHandler())) {
+            if (Server::answers.exchange(false)) return std::make_unique<Packet>(0xb2, std::vector<uint8_t>());
+            const int range = Server::audio.exchange(-1);
+            if (range >= 0) {
+                std::vector<uint8_t> size(24);
+                size[1] = static_cast<uint8_t>(range);
+                size[7] = 1;
+                return std::make_unique<Packet>(0x09, size);
+            }
+            Server::pause();
+        }
+        throw std::runtime_error("the link is gone");
+    }
+};

@@ -45,22 +45,39 @@ void keyRetries() {
     CHECK_EQ(spotivita::keyRetryDelayMs(6), 0u);
 }
 
-void nearEnd() {
+void seekAfterTheDecoder() {
     tests++;
-    const uint32_t second = spotivita::kPcmBytesPerSecond;
-    CHECK_EQ(spotivita::decodedPositionMs(0, second), 1000u);
-    CHECK_EQ(spotivita::decodedPositionMs(30000, second / 2), 30500u);
-    // A 3 min track: preload from 2:45 on.
-    CHECK(!spotivita::nearTrackEnd(180000, 0, uint64_t(second) * 164));
-    CHECK(spotivita::nearTrackEnd(180000, 0, uint64_t(second) * 165));
-    // After a seek the base moves and the PCM count restarts.
-    CHECK(spotivita::nearTrackEnd(180000, 170000, 0));
-    CHECK(!spotivita::nearTrackEnd(180000, 60000, uint64_t(second) * 10));
+    using spotivita::seekReloads;
+    CHECK(!seekReloads(false, true, false, false, 5));   // it plays: the decoder moves
+    CHECK(seekReloads(false, true, false, true, 5));     // decoded, its end still plays
+    CHECK(!seekReloads(false, true, true, true, 5));     // the next one loads
+    CHECK(!seekReloads(false, false, false, true, 5));   // stopped on a failure, or not started
+    CHECK(seekReloads(true, false, false, true, 5));     // the last song of the queue ended
+    CHECK(!seekReloads(true, false, false, true, 0));
+}
+
+void preloadTime() {
+    tests++;
+    using spotivita::timeToPreload;
+    const uint32_t rate = spotivita::kPcmBytesPerSecond;
+    const uint64_t second = rate;
+    CHECK_EQ(spotivita::decodedPositionMs(0, rate), 1000u);
+    CHECK_EQ(spotivita::decodedPositionMs(30000, rate / 2), 30500u);
+    // A 3 min track: once it has played for 10 s.
+    CHECK(!timeToPreload(180000, 0, second * 9, 0));
+    CHECK(timeToPreload(180000, 0, second * 10, 0));
+    // The queue changed at 0:40: 10 s later again, not at once.
+    CHECK(!timeToPreload(180000, 0, second * 49, second * 40));
+    CHECK(timeToPreload(180000, 0, second * 50, second * 40));
+    // After a seek the base moves and the PCM count restarts. The last 30 s
+    // do not wait.
+    CHECK(timeToPreload(180000, 150000, 0, 0));
+    CHECK(!timeToPreload(180000, 149000, 0, 0));
     // A track shorter than the lead preloads at once; unknown length never.
-    CHECK(spotivita::nearTrackEnd(10000, 0, 0));
-    CHECK(!spotivita::nearTrackEnd(0, 0, uint64_t(second) * 1000));
+    CHECK(timeToPreload(10000, 0, 0, 0));
+    CHECK(!timeToPreload(0, 0, second * 1000, 0));
     // 8 hours of PCM does not overflow the count.
-    CHECK(spotivita::nearTrackEnd(28800000, 0, uint64_t(second) * 28800));
+    CHECK(timeToPreload(28800000, 0, second * 28800, second * 28799));
 }
 
 void upcoming() {
@@ -163,12 +180,12 @@ void keyTable() {
     CHECK_EQ(answered[0], 2);
     CHECK_EQ(answered[1], 1);
 
-    // Timeouts: only requests at least timeoutMs old.
+    // Timeouts: only the late requests.
     table.add(4, nullptr, &ownerB, 9000);
     std::vector<std::pair<uint32_t, AudioKeyTable<Callback>::Entry>> expired;
-    table.takeExpired(9999, 8000, &expired);
+    table.takeExpired([](uint64_t sentAt) { return sentAt < 2000; }, &expired);
     CHECK_EQ(expired.size(), 0u);
-    table.takeExpired(10000, 8000, &expired);
+    table.takeExpired([](uint64_t sentAt) { return sentAt <= 2000; }, &expired);
     CHECK_EQ(expired.size(), 1u);
     CHECK_EQ(expired[0].first, 3u);
     CHECK_EQ(table.size(), 1u);
@@ -302,7 +319,10 @@ void trackSlots() {
     uint32_t before = slots.latestId();
     slots.swapLoad(adopted);
     CHECK_EQ(adopted->loadId.load(), before + 1);
-    delete slots.takeLoad();
+    CHECK(slots.cancelLoad() == adopted);
+    CHECK(!slots.hasLoad());
+    CHECK(slots.latestId() != adopted->loadId);   // its events are stale too
+    delete adopted;
     delete a;
     delete b;
 }
@@ -350,7 +370,8 @@ void trackSlotsThreads() {
 
 int main() {
     keyRetries();
-    nearEnd();
+    seekAfterTheDecoder();
+    preloadTime();
     upcoming();
     failurePolicy();
     issues();

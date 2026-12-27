@@ -9,12 +9,17 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "Frames.h"
 #include "Screen.h"
 #include "PlayerModel.h"
 #include "Lyrics.h"
+#include "Picture.h"
 #include "ConnectWatch.h"
+#include "RemotePresses.h"
 #include "Catalog.h"
 #include "Thumbs.h"
+#include "SongCovers.h"
+#include "Widgets.h"
 
 enum class LoadState { NONE, LOADING, LOADED, FAILED };
 
@@ -51,6 +56,14 @@ struct Playlist {
     std::string imageUrl;
     std::string subtitle;
     std::vector<Link> artists;
+    // Whether imageUrl is settled. Spotify sends the pictures people chose;
+    // the others are made of the covers of the first songs (Mosaic.h).
+    struct {
+        bool known = false, own = false, asking = false;
+        uint64_t askedAtUs = 0, retryAtUs = 0;
+        int failures = 0;
+        int waitedMs = 0;     // until it was known
+    } picture;
 };
 
 // A folder of the Spotify library: the rootlist brackets its playlists with
@@ -72,6 +85,9 @@ struct LibraryEntry {
 struct RemoteTrack {
     std::string uri, name, artist, album, imageUrl;
     int durationMs = 0;
+    bool settled = false;    // the answer came, whatever it says
+    int failures = 0;
+    uint64_t retryAtUs = 0;  // 0: not after a failure
 };
 
 // A page opened over the library or the search results; back pops it.
@@ -125,7 +141,7 @@ class PlaybackScreen: public Screen {
     void showExtra(Tab next);
     bool isSaved(const std::string &uri) const;
     void toggleSaved(const TrackRow &row);
-    void drawTimedLyrics(int ms, float width);
+    void drawTimedLyrics(const PlayerModel::Snapshot &snap, float width);
     void loadLyrics(const std::string &uri);
     std::vector<TrackRow> saved;
     struct SongInfo {
@@ -162,7 +178,7 @@ class PlaybackScreen: public Screen {
     void drawSleepTimer(float avail);
     void drawPlaylistActions(Playlist &pl, const PlayerModel::Snapshot& snap, float avail);
     void drawFastScroll(const Playlist &pl, float y0, float step);
-    void drawListHeader(const Playlist &pl, float avail);
+    void drawListHeader(Playlist *list, const PlayerModel::Snapshot &snap, float avail);
     void drawSearchAll(const std::string &playing, float avail);
     void drawSearchKind(int kind, const std::string &playing, float avail);
     void drawArtist(const std::string &uri, const std::string &playing, float avail);
@@ -209,6 +225,7 @@ class PlaybackScreen: public Screen {
                     std::vector<LibraryEntry> o);
 
     // Network actions (post jobs to the worker).
+    void save(const char *path, std::string data);
     void loadLibrary();
     void openPlaylist(int index);
     // Fetches the track list and the missing titles of playlists[index].
@@ -225,6 +242,7 @@ class PlaybackScreen: public Screen {
     void loadReleases(const std::string &uri, int section);
     void fetchLinks(const std::string &uri);
     void fetchCover(const std::string& url);
+    void prepareNextCover();
 
     // Open playlist: view = its rows after filter and sort.
     void buildView();
@@ -258,11 +276,59 @@ class PlaybackScreen: public Screen {
     void sendRepeat(int mode);
     void reportPlayerError(long status);
 
-    // Cover art. placeholder_tex is the bundled default; cover_art_tex points at
-    // it until a real cover loads, and the old texture is freed on each change.
-    vita2d_texture *placeholder_tex = nullptr;
-    vita2d_texture *cover_art_tex = nullptr;
+    // Cover art, one texture per size it is drawn at: the expanded player, the
+    // now-playing pane or the Aero disc, and the mini player or a row.
+    static constexpr int COVER_LARGE = 378, COVER_PANE = 214, COVER_MINI = 58;
+    struct Cover {
+        vita2d_texture *large = nullptr, *pane = nullptr, *mini = nullptr;
+        ImU32 tint = 0;            // behind the expanded player and the lyrics
+    };
+    struct CoverImages {
+        Picture large, pane, mini;
+        Color tint;
+    };
+    static CoverImages coverImages(const std::string &file);
+    static Cover upload(const CoverImages &images);
+    static void release(Cover *old);
+    void dropCover();
+    // The cover of the track shown, at one of its sizes.
+    Art coverArt(const PlayerModel::Snapshot &snap, vita2d_texture *Cover::*size) const;
+    // The song shown may have a cover this console does not know yet.
+    bool coverUnknown() const;
+    // Any other picture, no bigger than side pixels. waitedMs: already spent
+    // on finding out its address.
+    Art pictureArt(const std::string &url, int side, Blank blank, int waitedMs = 0);
+    Art songArt(const std::string &uri, const std::string &url);
+    Art listArt(Playlist *list, int side);
+    void askPicture(Playlist *list);
+    SongCovers songCovers;
+    // Colour of the cover of the track shown; the last one while it loads.
+    ImU32 pageTint(const PlayerModel::Snapshot &snap) const;
+    // Colour at the top of the page shown, COL_DARK for none.
+    ImU32 headerTint(const PlayerModel::Snapshot &snap);
+    Cover cover;
+    bool coverLoaded = false;
     std::string coverUrl;          // url of the cover shown or being fetched
+    std::string coverOf;           // uri of its track
+    std::string nextCoverAfter;    // uri of the track whose successor has its cover
+    uint64_t coverAskedAtUs = 0, coverRetryAtUs = 0;
+    int coverFailures = 0;
+    ImU32 lastTint = 0;
+    Frames::Transition coverIn{260};
+
+    // Changes of view fade in and rise a little, without delaying a tap: the
+    // touch targets are in place from the first frame.
+    Frames::Transition viewIn{180}, pageIn{140};
+    bool viewExpanded = false;
+    FadingColor headerColor, expandedColor;
+    float pageScroll = 0.0f;       // of the page shown, in the last frame
+
+    // Timed lyrics: the line sung glides to the middle from where it was.
+    Frames::Transition lyricMove{280};
+    int lyricLine = -1;            // active line, and the one before it
+    int lyricBefore = -1;
+    float lyricFrom = 0.0f;        // how far above or below it came from
+    std::vector<float> lyricY;     // top of each line in the last frame
 
     // Library. playlists[0] is always Liked Songs; external lists follow the
     // library's.
@@ -272,6 +338,13 @@ class PlaybackScreen: public Screen {
     LoadState libraryState = LoadState::NONE;
     std::string libraryError;
     bool libraryRefreshed = false;  // the cached library was refreshed this run
+    bool libraryUnsaved = false;    // pictures found since the last save
+    // The Web API token, asked for once cspot runs and again after a failure.
+    void signInWebApi();
+    enum class WebApi { WAITING, ASKING, FAILED, REFUSED };
+    WebApi webApi = WebApi::WAITING;
+    int webApiFailures = 0;
+    uint64_t webApiRetryAtUs = 0;
     int namesLeft = 0;             // names still being resolved (spinner)
     int openFolder = -1;           // folder shown by the library, -1 = root
     int openIndex = -1;            // list the top page shows, else -1 (syncOpen)
@@ -310,7 +383,10 @@ class PlaybackScreen: public Screen {
     // until the next one) and the metadata of the track it names.
     ConnectState remote;
     unsigned connectVersion = 0;
+    // This Vita's player, brought up to date before each frame.
+    PlayerModel::Snapshot local;
     RemoteTrack remoteTrack;
+    RemotePresses presses;         // for the other device, on their way
     bool remoteMode = false;       // the pane shows the other device this frame
     // Who started playing last, in process time: another device (a cluster
     // named it active and playing) or this Vita (its player left pause).

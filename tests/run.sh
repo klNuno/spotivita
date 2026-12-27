@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Offline checks for login, device id and lyrics. Builds with the
-# host compiler in a temp dir, no vitasdk, no network.
+# Offline checks for login, device id, lyrics, clipping and covers. Builds with
+# the host compiler in a temp dir, no vitasdk, no network.
 #   bash tests/run.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,14 +8,55 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cxx=${CXX:-g++}
 cc=${CC:-gcc}
-flags=(-std=c++20 -Wall -Wextra -Werror -g -fsanitize=address,undefined -Iinclude -Icspot/cspot/bell/cJSON)
+flags=(-std=c++20 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -Iinclude -Icspot/cspot/bell/cJSON)
 
 "$cc" -c -O1 -g -fsanitize=address,undefined cspot/cspot/bell/cJSON/cJSON.c -o "$out/cJSON.o"
-"$cxx" "${flags[@]}" tests/pairing_test.cpp src/Pairing.cpp "$out/cJSON.o" -o "$out/pairing_test"
-"$cxx" "${flags[@]}" tests/device_id_test.cpp src/DeviceId.cpp -o "$out/device_id_test"
 
-"$out/pairing_test"
-"$out/device_id_test"
-"$cxx" "${flags[@]}" tests/lyrics_test.cpp src/Lyrics.cpp "$out/cJSON.o" -o "$out/lyrics_test"
-"$out/lyrics_test"
-python3 tests/check_tls.py
+# name, then what it links with.
+check() {
+    local name=$1
+    shift
+    "$cxx" "${flags[@]}" "tests/$name.cpp" "$@" -o "$out/$name" && "$out/$name"
+}
+
+jobs=()
+check pairing_test src/Pairing.cpp "$out/cJSON.o" & jobs+=($!)
+check device_id_test src/DeviceId.cpp & jobs+=($!)
+check lyrics_test src/Lyrics.cpp "$out/cJSON.o" & jobs+=($!)
+check draw_clip_test src/DrawClip.cpp & jobs+=($!)
+check picture_test src/Picture.cpp & jobs+=($!)
+check mosaic_test & jobs+=($!)
+check remote_presses_test & jobs+=($!)
+check input_latch_test & jobs+=($!)
+check utf16_test & jobs+=($!)
+check mdns_test -Ipatch & jobs+=($!)
+check cli_file_test src/CliFile.cpp -Icspot/cspot/include -Icspot/cspot/bell/include -Wl,--wrap=rename -pthread & jobs+=($!)
+# Our replacements first, the rest of the decoder from the submodule. The limits are close to the
+# console's; VORBIS_SERIES picks other damage, the same on every machine.
+vorbis() {
+    local tremor=cspot/cspot/bell/tremor sources=(patch/bell/tremor/*.c) file
+    for file in "$tremor"/*.c; do
+        [[ $file == *example* || $file == *framing* || -e patch/bell/tremor/${file##*/} ]] || sources+=("$file")
+    done
+    "$cc" -g -O2 -w -fsanitize=address,undefined -fno-sanitize-recover=all -fno-sanitize=shift,signed-integer-overflow \
+        -Ipatch/bell/tremor -I"$tremor" tests/vorbis_test.c "${sources[@]}" -lm -Wl,--wrap=malloc,--wrap=calloc -o "$out/vorbis_test"
+    export ASAN_OPTIONS=allocator_may_return_null=1:max_allocation_size_mb=16
+    ulimit -s 256
+    local series runs=() bad=0
+    for series in ${VORBIS_SERIES:-0 1 2 3 4 5 6 7}; do
+        VORBIS_SERIES=$series timeout 120 "$out/vorbis_test" tests/vorbis.ogg 0x685a603e > "$out/vorbis$series.log" 2>&1 &
+        runs+=("$!:$series")
+    done
+    for series in "${runs[@]}"; do
+        wait "${series%%:*}" && continue
+        bad=1
+        echo "vorbis_test, VORBIS_SERIES=${series#*:}:"
+        tr '\r' '\n' < "$out/vorbis${series#*:}.log" | grep -a -v '^damage' | head -30
+    done
+    [[ $bad == 0 ]] && echo "vorbis_test ok"
+}
+vorbis & jobs+=($!)
+failed=0
+for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+python3 tests/check_tls.py || failed=1
+exit $failed

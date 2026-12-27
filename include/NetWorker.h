@@ -6,7 +6,7 @@
 #include <functional>
 #include <mutex>  // NOLINT
 
-// One background thread that owns every blocking HTTP call the UI makes.
+// Background threads that own every blocking HTTP call the UI makes.
 //
 // The GUI thread never waits on the network: it posts a job, keeps rendering,
 // and gets the outcome back as a closure that runs on the GUI thread between
@@ -17,10 +17,12 @@ class NetWorker {
  public:
     using Job = std::function<void()>;
 
-    void start();
+    // The name gives its place among the threads (Threads.h). Jobs start in
+    // order; with several threads they may end in another.
+    void start(const char *name, int threads = 1);
 
-    // Queue work for the worker thread. Urgent jobs (a tap on play/seek) jump
-    // ahead of background fetches such as playlist-name resolution.
+    // Urgent jobs (a tap on play/seek) pass before the others, such as the
+    // titles of a long playlist, and stay in order among themselves.
     void post(Job job, bool urgent = false);
 
     // Called FROM a job: run `done` on the GUI thread at the next drain.
@@ -37,8 +39,10 @@ class NetWorker {
     static void *threadMain(void *arg);
     void loop();
 
+    const char *name_ = "net";
     std::mutex mutex_;
     std::condition_variable cv_;
+    std::deque<Job> urgent_;
     std::deque<Job> jobs_;
     std::mutex resultsMutex_;
     std::deque<Job> results_;

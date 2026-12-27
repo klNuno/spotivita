@@ -12,6 +12,8 @@ ux0:data/cspot/loopback present). One command per call, or several with ';':
   vitactl.py shot out.png         (BMP from the device, converted to PNG when Pillow is present;
                                    under Vita3K the guest framebuffer stays black: use vita3k.ps1 shot)
   vitactl.py log [bytes]
+  vitactl.py perf [seconds]       (CPU time and wake-ups of each thread over that time, default 5,
+                                   late frames and where the slowest one spent its time)
   vitactl.py get ux0:data/cspot/log.txt local.txt
   vitactl.py put local_eboot.bin ux0:app/SPOTIVITA/eboot.bin
   vitactl.py deploy build/dev/eboot.bin   (FTP on port 1337 when it answers: vitacompanion quits,
@@ -44,7 +46,15 @@ TITLE_ID = "SPOTIVITA"
 
 class Link:
     def __init__(self, host, timeout=10.0):
-        self.sock = socket.create_connection((host, PORT), timeout=timeout)
+        # A console with its radio asleep misses the first packets.
+        for last in (False, False, True):
+            try:
+                self.sock = socket.create_connection((host, PORT), timeout=timeout / 3)
+                break
+            except socket.timeout:
+                if last:
+                    raise
+        self.sock.settimeout(timeout)
         self.buf = b""
 
     def _line(self):
@@ -123,12 +133,14 @@ def answers(host):
         return False
 
 
-def listens(host, port=VC_PORT):
-    try:
-        socket.create_connection((host, port), timeout=1.5).close()
-        return True
-    except OSError:
-        return False
+def listens(host, port=VC_PORT, tries=1):
+    for _ in range(tries):   # a console with its radio asleep misses the first packets
+        try:
+            socket.create_connection((host, port), timeout=1.5).close()
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def probe(host):
@@ -196,7 +208,7 @@ def deploy_ftp(host, local):
     On hardware a running app cannot write its own ux0:app folder, so the devkit
     `put` of an eboot only works under Vita3K."""
     remote = "/ux0:/app/%s/eboot.bin" % TITLE_ID
-    companion = listens(host, VC_PORT)
+    companion = listens(host, VC_PORT, 12)
     if companion:
         print(vc(host, "quit " + TITLE_ID) or "OK quit")
         # Right after a quit the app folder still refuses writes ("550 File not found").
@@ -219,6 +231,39 @@ def deploy_ftp(host, local):
     return 0 if ok else 1
 
 
+def perf(host, seconds):
+    """What the app costs from now on, over `seconds`."""
+    link = Link(host)
+
+    def sample():
+        r = link.text("perf")
+        if not r.startswith("OK "):
+            raise OSError(r)
+        return json.loads(r[3:])
+
+    before = sample()
+    time.sleep(seconds)
+    after = sample()
+    span = (after["time_us"] - before["time_us"]) / 1e6
+    old = {t["id"]: t for t in before["threads"]}
+    print("%.1f s at %d MHz (bus %d, GPU %d), heap %.1f MB" % (
+        span, after["arm_mhz"], after["bus_mhz"], after["gpu_mhz"], after["heap"] / 1e6))
+    print("%-18s %4s %7s %8s %9s" % ("thread", "prio", "CPU %", "wakes/s", "preempt/s"))
+    whole = 0
+    for t in sorted(after["threads"], key=lambda t: t["priority"]):
+        o = old.get(t["id"], {"cpu_us": 0, "wakes": 0, "preempted": 0})
+        cpu = (t["cpu_us"] - o["cpu_us"]) / span / 1e4
+        whole += cpu
+        print("%-18s %4d %7.2f %8.1f %9.1f" % (t["name"], t["priority"], cpu, (t["wakes"] - o["wakes"]) / span,
+                                               (t["preempted"] - o["preempted"]) / span))
+    print("%-18s %4s %7.2f  of one core" % ("all", "", whole))
+    n = max(after["frames"], 1)
+    print("%d frames, %d late, longest gap %.1f ms" % (after["frames"], after["late"], after["worst_gap"] / 1e3))
+    for what, frame, share in (("mean", after["sum"], n), ("worst", after["worst"], 1)):
+        print("%-6s" % what + ", ".join("%s %.1f" % (k, v / share / 1e3) for k, v in frame.items()) + " ms")
+    return 0
+
+
 def run(host, argv):
     cmd = argv[0]
     if cmd == "find":
@@ -227,11 +272,13 @@ def run(host, argv):
         ok = wait_ready(host, float(argv[1]) if len(argv) > 1 else 30)
         print("OK ready" if ok else "ERR no answer")
         return 0 if ok else 1
+    if cmd == "perf":
+        return perf(host, float(argv[1]) if len(argv) > 1 else 5.0)
     if cmd == "vc":
         r = vc(host, " ".join(argv[1:]))
         print(r or "OK")
         return 1 if r.lower().startswith(("err", "unknown", "invalid")) else 0
-    if cmd == "deploy" and listens(host, FTP_PORT):
+    if cmd == "deploy" and listens(host, FTP_PORT, 12):
         return deploy_ftp(host, argv[1])
     link = Link(host)
     if cmd == "state":

@@ -4,7 +4,6 @@
 #include <memory>
 #include <vector>
 #include <string>
-#include <iostream>
 #include <ctype.h>
 #include <cstring>
 #include <stdlib.h>
@@ -13,8 +12,6 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <unistd.h>
-#include <sstream>
-#include <fstream>
 #include <netinet/tcp.h>
 #include <BellLogger.h>
 #ifndef VITA

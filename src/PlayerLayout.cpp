@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cfloat>
 #include <string>
+#include <vector>
 #include "Font.h"
+#include "Frames.h"
 #include "Gui.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -33,9 +35,20 @@ void label(ImFont *font, float size, ImVec2 p, ImU32 color, const std::string &t
     dl->AddText(font, size, p, color, text.c_str());
 }
 
-void artwork(ImTextureID image, ImVec2 p, float side) {
-    if (image) ImGui::GetWindowDrawList()->AddImageRounded(
-        image, p, {p.x + side, p.y + side}, {0, 0}, {1, 1}, COL_WHITE, 6);
+// A shorter silence is not worth a spinner.
+constexpr int DRY_MS = 400;
+// Longer than any song takes to start on a link that works.
+constexpr int WAIT_TOLD_MS = 3000;
+
+bool waiting(const PlayerModel::Snapshot &snap) { return snap.loading || snap.waitedMs > DRY_MS; }
+
+// A song playing turns the Aero disc and moves the clock.
+bool running(const PlayerModel::Snapshot &snap) { return !snap.paused && !waiting(snap) && snap.durationMs > 0; }
+
+// What takes the place of the artist's name: why there is no sound.
+std::string notice(const PlayerModel::Snapshot &snap) {
+    if (!snap.issue.empty()) return snap.issue;
+    return snap.waitedMs > WAIT_TOLD_MS ? "Waiting for the network..." : "";
 }
 
 void playGlyph(ImVec2 c, bool paused, bool aqua, bool large) {
@@ -78,6 +91,28 @@ void PlaybackScreen::navigate(Tab next) {
     syncOpen();
 }
 
+ImU32 PlaybackScreen::headerTint(const PlayerModel::Snapshot &snap) {
+    if (tab == Tab::LYRICS) return pageTint(snap);
+    const Page *top = topPage();
+    if (top == nullptr) {
+        const bool home = tab == Tab::LIBRARY && openFolder < 0 && homeTiles;
+        return home || tab == Tab::QUEUE ? IM_COL32(36, 67, 87, 255) : COL_DARK;
+    }
+    if (top->kind != Page::LIST) {
+        auto found = artists.find(top->uri);
+        const ImU32 tint = found == artists.end() ? 0 : thumbs.tint(found->second.info.imageUrl, 160);
+        return tint ? tint : COL_DARK;
+    }
+    if (openIndex < 0 || openIndex >= static_cast<int>(playlists.size())) return COL_DARK;
+    const Playlist &list = playlists[openIndex];
+    if (!list.imageUrl.empty()) {
+        const ImU32 tint = thumbs.tint(list.imageUrl, 160);
+        return tint ? tint : COL_DARK;
+    }
+    if (list.uri == nowLinks.album.uri) return pageTint(snap);
+    return mixColors(COL_DARK, openIndex == 0 ? COL_LIKED : COL_BLANK, 0.5f);
+}
+
 void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
     auto *dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled({8, 8}, {187, 116}, COL_DARK, 9);
@@ -85,9 +120,10 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
     dl->AddRectFilled({195, 8}, {699, 452}, COL_DARK, 9);
     dl->AddRectFilled({707, 8}, {952, 452}, COL_DARK, 9);
 
-    if (tab == Tab::QUEUE || tab == Tab::LYRICS ||
-        (tab == Tab::LIBRARY && openFolder < 0 && !topPage() && homeTiles)) {
-        const ImU32 tint = tab == Tab::LYRICS ? IM_COL32(112, 45, 54, 255) : IM_COL32(36, 67, 87, 255);
+    // The page wears its cover's colour, and loses it as it scrolls away.
+    const float gone = std::min(1.0f, pageScroll / 180.0f);
+    const ImU32 tint = mixColors(headerColor.at(headerTint(snap)), COL_DARK, gone);
+    if (tint != COL_DARK) {
         dl->PushClipRect({195, 8}, {699, 19}, true);
         dl->AddRectFilled({195, 8}, {699, 40}, tint, 9);
         dl->PopClipRect();
@@ -115,33 +151,30 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
     link("Search", ICON_FA_SEARCH, 88, Tab::SEARCH);
     link("Your Library", nullptr, 152, Tab::LIBRARY);
 
-    auto shortcut = [&](int slot, const std::string &name, const RowArt &tile, const std::string &url = "") {
+    auto shortcut = [&](int slot, const std::string &name, const Art &art) {
         float y = 206 + slot * 54;
         ImGui::PushID(slot);
         bool hit = target("##shortcut", {97, y}, 166, 50);
         ImGui::PopID();
-        if (auto *thumb = thumbs.get(url, 96)) {
-            artwork(Render::tex_id(thumb), {20, y - 20}, 40);
-        } else {
-            drawTile({20, y - 20}, {60, y + 20}, tile, 4);
-            label(gui->small_icon_font, 21, {40, y}, tile.fg, tile.icon);
-        }
+        drawArt({20, y - 20}, 40, art, gui->small_icon_font);
         label(gui->font, 19, {70, y}, COL_WHITE, fitText(gui->font, name, 126), false);
         return hit;
     };
-    if (shortcut(0, "Liked Songs", {ICON_FA_HEART, COL_LIKED, COL_WHITE})) {
+    if (shortcut(0, "Liked Songs", listArt(&playlists[0], 96))) {
         tab = Tab::LIBRARY;
         clearPages(0);
         openPlaylist(0);
     }
-    if (shortcut(1, "Saved on Vita", {ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_GREENV})) navigate(Tab::SAVED);
+    if (shortcut(1, "Saved on Vita", iconArt(ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_GREENV))) {
+        navigate(Tab::SAVED);
+    }
     int slot = 2;
     for (const auto &entry : order) {
         if (slot == 5) break;
         const int i = entry.index;
         if (entry.isFolder ? folders[i].parent >= 0 : (i == 0 || playlists[i].folder >= 0)) continue;
-        bool hit = entry.isFolder ? shortcut(slot, folders[i].name, {ICON_FA_FOLDER, COL_CARD, COL_GREY}) :
-                   shortcut(slot, playlists[i].name, recordTile(playlists[i].uri), playlists[i].imageUrl);
+        bool hit = entry.isFolder ? shortcut(slot, folders[i].name, iconArt(ICON_FA_FOLDER, COL_CARD, COL_GREY)) :
+                   shortcut(slot, playlists[i].name, listArt(&playlists[i], 96));
         ++slot;
         if (hit) {
             tab = Tab::LIBRARY;
@@ -204,12 +237,12 @@ void PlaybackScreen::drawSong(const PlayerModel::Snapshot &snap) {
     const bool idle = snap.durationMs == 0 && snap.artist.empty();
     const bool links = !idle && !snap.uri.empty() && snap.uri == nowLinks.uri;
     const ImVec2 center = aqua ? ImVec2(210, 156) : ImVec2(829, 163);
-    auto cover = Render::tex_id(snap.imageUrl.empty() ? placeholder_tex : cover_art_tex);
     if (aqua) {
-        Theme::record(center, 140, cover, snap.positionMs);
+        if (running(snap)) Frames::within(Frames::ANIMATION_MS);
+        Theme::record(center, 140, coverArt(snap, &Cover::pane), snap.positionMs);
     } else {
-        artwork(cover, {722, 56}, 214);
-        artwork(cover, {16, 470}, 58);
+        drawArt({722, 56}, COVER_PANE, coverArt(snap, &Cover::pane), nullptr, 6.0f);
+        drawArt({16, 470}, COVER_MINI, coverArt(snap, &Cover::mini), nullptr, 6.0f);
     }
     float side = aqua ? 280 : 214;
     if (links && target("##cover", center, side, side)) goNowAlbum();
@@ -227,21 +260,26 @@ void PlaybackScreen::drawSong(const PlayerModel::Snapshot &snap) {
     const float middle = aqua ? x : x + width / 2;
     label(gui->font_bold, 30, {x, y}, COL_WHITE, fitText(gui->font_bold, title, width), aqua);
     if (links && target("##song", {middle, y}, width, 34)) goNowAlbum();
-    if (snap.issue.empty()) {
+    const std::string note = notice(snap);
+    if (note.empty()) {
         label(gui->font, 23, {x, y + 34}, aqua ? COL_WHITE : COL_GREY, fitText(gui->font, artist, width), aqua);
         if (links && target("##artist", {middle, y + 34}, width, 32)) goNowArtist();
     } else {
         auto *dl = ImGui::GetWindowDrawList();
-        if (aqua) dl->AddRectFilled({56, y + 17}, {364, y + 61}, IM_COL32(7, 23, 70, 210), 12);
-        dl->AddText(gui->font, 18, {middle - width / 2, y + 19},
-                                            IM_COL32(255, 212, 127, 255), snap.issue.c_str(), nullptr, width);
+        ImVec2 at(middle - width / 2, y + 19);
+        if (aqua) {
+            dl->AddRectFilled({56, y + 17}, {364, y + 61}, IM_COL32(7, 23, 70, 210), 12);
+            const ImVec2 size = gui->font->CalcTextSizeA(18, FLT_MAX, width, note.c_str());
+            at = {middle - size.x / 2, y + 39 - size.y / 2};
+        }
+        dl->AddText(gui->font, 18, at, IM_COL32(255, 212, 127, 255), note.c_str(), nullptr, width);
     }
     if (remoteMode) {
         if (aqua) drawRemoteBar({16, 505}, 388);
         else drawRemoteBar({715, 401}, 229);
         return;
     }
-    if (!aqua && !snap.album.empty() && snap.issue.empty()) {
+    if (!aqua && !snap.album.empty() && note.empty()) {
         label(gui->log_font, 17, {722, 365}, COL_GREY, fitText(gui->log_font, snap.album, 214), false);
     }
     drawSave(snap, aqua ? ImVec2(380, 326) : ImVec2(282, 499));
@@ -274,14 +312,14 @@ void PlaybackScreen::drawExpanded(const PlayerModel::Snapshot &snap) {
     const bool idle = snap.durationMs == 0 && snap.artist.empty();
     const bool links = !idle && !snap.uri.empty() && snap.uri == nowLinks.uri;
     auto *dl = ImGui::GetWindowDrawList();
-    auto cover = Render::tex_id(snap.imageUrl.empty() ? placeholder_tex : cover_art_tex);
     if (aqua) {
-        Theme::record({232, 281}, 188, cover, snap.positionMs);
+        if (running(snap)) Frames::within(Frames::ANIMATION_MS);
+        Theme::record({232, 281}, 188, coverArt(snap, &Cover::large), snap.positionMs);
     } else {
-        ImU32 top = IM_COL32(34, 73, 89, 255);
-        ImU32 base = IM_COL32(5, 9, 12, 255);
+        const ImU32 top = expandedColor.at(pageTint(snap));
+        const ImU32 base = mixColors(IM_COL32(0, 0, 0, 255), top, 0.13f);
         dl->AddRectFilledMultiColor({0, 0}, {960, 544}, top, top, base, base);
-        artwork(cover, {43, 92}, 378);
+        drawArt({43, 92}, COVER_LARGE, coverArt(snap, &Cover::large), nullptr, 6.0f);
     }
     bool close = target("##collapse", {44, 40}, 72, 68);
     if (aqua) Theme::bubble({44, 40}, 29, false);
@@ -296,11 +334,12 @@ void PlaybackScreen::drawExpanded(const PlayerModel::Snapshot &snap) {
     bool album = links && (target("##cover", {232, 281}, 382, 382) ||
                            target("##title", {669, 141}, 366, 50));
     bool credits = false;
-    if (snap.issue.empty()) {
+    const std::string note = notice(snap);
+    if (note.empty()) {
         label(gui->font, 25, {486, 191}, aqua ? COL_WHITE : COL_GREY, fitText(gui->font, artist, 330), false);
         credits = links && target("##artist", {669, 191}, 366, 50);
     } else {
-        dl->AddText(gui->font, 19, {486, 169}, IM_COL32(255, 216, 140, 255), snap.issue.c_str(), nullptr, 367);
+        dl->AddText(gui->font, 19, {486, 169}, IM_COL32(255, 216, 140, 255), note.c_str(), nullptr, 367);
     }
     drawSeek(snap);
     drawTransport(snap);
@@ -380,6 +419,10 @@ void PlaybackScreen::drawSeek(const PlayerModel::Snapshot &snap) {
         }
     }
 
+    // The clock at the next second, the bar at the next pixel.
+    if (running(snap) && !scrubbing) {
+        Frames::within(std::max(50, std::min(1000 - snap.positionMs % 1000, static_cast<int>(snap.durationMs / w))));
+    }
     auto *dl = ImGui::GetWindowDrawList();
     int ms = scrubbing ? static_cast<int>(scrubFrac * snap.durationMs) : snap.positionMs;
     float fraction = snap.durationMs ? std::clamp(static_cast<float>(ms) / snap.durationMs, 0.0f, 1.0f) : 0;
@@ -437,7 +480,8 @@ void PlaybackScreen::drawTransport(const PlayerModel::Snapshot &snap) {
         ctx->NavDisableMouseHover = pad;
     }
     playGlyph(c, snap.paused, aqua, large);
-    if (snap.loading) {
+    if (waiting(snap)) {
+        Frames::within(Frames::ANIMATION_MS);
         float t = static_cast<float>(ImGui::GetTime()) * 6;
         auto *dl = ImGui::GetWindowDrawList();
         dl->PathArcTo(c, play / 2 + 1, t, t + 4.2f, 32);
@@ -457,32 +501,77 @@ void PlaybackScreen::drawTransport(const PlayerModel::Snapshot &snap) {
 
 // Anchor the live line near the center even when a previous line wraps.
 // Drawing the timed window directly also keeps long verses from scrolling it.
-void PlaybackScreen::drawTimedLyrics(int ms, float width) {
+void PlaybackScreen::drawTimedLyrics(const PlayerModel::Snapshot &snap, float width) {
     const bool aqua = Theme::aero();
-    const int active = lyrics.active(ms);
-    const int anchor = std::max(0, active);
-    auto *dl = ImGui::GetWindowDrawList();
-    ImVec2 origin = ImGui::GetCursorScreenPos();
-    float mid = origin.y + ImGui::GetContentRegionAvail().y * 0.46f;
-    float gap = aqua ? 20 : 16;
-    float above = mid, below = mid;
-    for (int step : {1, -1}) {
-        for (int i = anchor - (step < 0); i >= 0 && i < static_cast<int>(lyrics.lines.size()); i += step) {
-            bool live = i == active;
-            const float size = live ? (aqua ? 39 : 34) : 28;
-            std::string text = displayable(gui->font_bold, lyrics.lines[i].text);
-            float wrap = width - 18;
-            float height = gui->font_bold->CalcTextSizeA(size, FLT_MAX, wrap, text.c_str()).y;
-            if (i == anchor) above = below = mid - height / 2;
-            float y = step > 0 ? below : above - gap - height;
-            if (step > 0) below = y + height + gap;
-            else above = y;
-            if (y < origin.y || y + height > ImGui::GetWindowPos().y + ImGui::GetWindowHeight()) break;
-            ImU32 color = live ? (aqua ? COL_GREENV : COL_WHITE) :
-                          aqua ? IM_COL32(213, 242, 255, 215) : COL_GREY;
-            if (aqua) dl->AddText(gui->font_bold, size, {origin.x + 9, y + 2}, IM_COL32(0, 10, 52, 220),
-                                  text.c_str(), nullptr, wrap);
-            dl->AddText(gui->font_bold, size, {origin.x + 8, y}, color, text.c_str(), nullptr, wrap);
-        }
+    const int count = static_cast<int>(lyrics.lines.size());
+    const int active = lyrics.active(snap.positionMs);
+    if (running(snap) && active + 1 < count) {
+        Frames::within(std::max(16, lyrics.lines[active + 1].startMs - snap.positionMs));
     }
+    const float small = 28, large = aqua ? 39 : 34;
+    auto *dl = ImGui::GetWindowDrawList();
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float bottom = ImGui::GetWindowPos().y + ImGui::GetWindowHeight();
+    const float mid = origin.y + ImGui::GetContentRegionAvail().y * 0.46f;
+    const float gap = aqua ? 20 : 16;
+
+    // The next line glides to the middle and grows while the last one shrinks.
+    // A seek to a line that was not on screen just shows it.
+    const float NOWHERE = -10000;
+    if (lyricY.size() != lyrics.lines.size()) {
+        lyricY.assign(lyrics.lines.size(), NOWHERE);
+        lyricLine = active;
+    }
+    bool moved = false;
+    if (active != lyricLine) {
+        lyricBefore = lyricLine;
+        lyricLine = active;
+        moved = active >= 0 && lyricY[active] != NOWHERE;
+        if (moved) lyricMove.start();
+    }
+    const float t = moved ? 0.0f : lyricMove.at();
+
+    struct Placed { std::string text; float size, height; };
+    auto place = [&](int i) {
+        Placed out;
+        out.text = displayable(gui->font_bold, lyrics.lines[i].text);
+        out.size = i == active ? small + (large - small) * t : i == lyricBefore ? large + (small - large) * t : small;
+        // Same line breaks at every size.
+        const float wrap = (width - 18) * out.size / large;
+        out.height = gui->font_bold->CalcTextSizeA(out.size, FLT_MAX, wrap, out.text.c_str()).y;
+        return out;
+    };
+    std::vector<float> tops(lyricY.size(), NOWHERE);
+    auto show = [&](int i, const Placed &line, float y) {
+        tops[i] = y;
+        if (y < origin.y || y + line.height > bottom) return false;
+        const float glow = i == active ? t : i == lyricBefore ? 1 - t : 0;
+        const ImU32 color = mixColors(aqua ? IM_COL32(213, 242, 255, 215) : COL_GREY,
+                                      aqua ? COL_GREENV : COL_WHITE, glow);
+        const float wrap = (width - 18) * line.size / large;
+        if (aqua) dl->AddText(gui->font_bold, line.size, {origin.x + 9, y + 2}, IM_COL32(0, 10, 52, 220),
+                              line.text.c_str(), nullptr, wrap);
+        dl->AddText(gui->font_bold, line.size, {origin.x + 8, y}, color, line.text.c_str(), nullptr, wrap);
+        return true;
+    };
+
+    const int anchor = std::max(0, active);
+    const Placed live = place(anchor);
+    float top = mid - live.height / 2;
+    if (moved) lyricFrom = lyricY[active] - top;
+    if (t < 1) top += lyricFrom * (1 - t);
+    show(anchor, live, top);
+    float y = top + live.height + gap;
+    for (int i = anchor + 1; i < count; ++i) {
+        const Placed line = place(i);
+        if (!show(i, line, y)) break;
+        y += line.height + gap;
+    }
+    y = top;
+    for (int i = anchor - 1; i >= 0; --i) {
+        const Placed line = place(i);
+        y -= line.height + gap;
+        if (!show(i, line, y)) break;
+    }
+    lyricY.swap(tops);
 }

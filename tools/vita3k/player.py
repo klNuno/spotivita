@@ -1,8 +1,9 @@
 """Offline UI and persistence checks on the actual dev VPK in Vita3K."""
+import math
 import re
 import shutil
 from contextlib import contextmanager
-from linux import ADDRESS, DATA, ROOT, boot, command, shot, state, time, vitactl, wait_for
+from linux import ADDRESS, DATA, OUT, ROOT, boot, command, shot, state, time, vitactl, wait_for
 
 VPK = ROOT / "build/dev/spotivita.vpk"
 
@@ -175,6 +176,59 @@ def check_remote(theme):
     print(f"PASS {theme} play/pause via confirm, START and touch on a simulated phone")
 
 
+def paint(seed, side):
+    """A made-up sleeve: a sun over hills, in one of four palettes."""
+    from PIL import Image, ImageDraw, ImageFilter
+    sky, sun, near, far = [((214, 74, 58), (255, 214, 140), (62, 18, 46), (128, 34, 60)),
+                           ((38, 88, 190), (240, 244, 255), (10, 22, 62), (24, 52, 122)),
+                           ((226, 160, 40), (255, 240, 205), (70, 40, 12), (150, 88, 22)),
+                           ((44, 150, 110), (225, 255, 220), (8, 44, 40), (20, 92, 74))][seed % 4]
+    image = Image.new("RGB", (side, side), sky)
+    draw = ImageDraw.Draw(image)
+    for y in range(side):
+        mix = y / side * 0.55
+        draw.line((0, y, side, y), tuple(int(a + (b - a) * mix) for a, b in zip(sky, sun)))
+    r = side * 0.19
+    draw.ellipse((side / 2 - r, side * 0.38 - r, side / 2 + r, side * 0.38 + r), sun)
+    for color, base, height, wave in ((far, 0.66, 0.10, 2.3), (near, 0.80, 0.07, 3.7)):
+        ridge = [(x, side * (base + height * math.sin(x / side * wave * math.pi + seed))) for x in range(0, side + 1, 4)]
+        draw.polygon([(0, side), *ridge, (side, side)], color)
+    return image.filter(ImageFilter.GaussianBlur(side / 900))
+
+
+def check_covers():
+    """Real JPEG files, from the disk caches to the screen."""
+    from PIL import Image
+    expect("cover", None)
+    (DATA / "cache").mkdir(exist_ok=True)
+    (DATA / "thumbs").mkdir(exist_ok=True)
+    paint(0, 640).save(DATA / "cache/ab67616d0000b273fixture", "JPEG", quality=92)
+    for i in range(1, 4):
+        name = 1469598103934665603
+        for byte in f"https://i.scdn.co/image/fixture{i}".encode():
+            name = (name ^ byte) * 1099511628211 % 2**64
+        paint(i, 300).save(DATA / f"thumbs/{name:016x}", "JPEG", quality=92)
+    command("ui fixture covers")
+    wait_for(lambda: state()["view"]["cover"], 4)
+    tint = state()["view"]["cover"]
+    r, g, b = (int(tint[i:i + 2], 16) for i in (1, 3, 5))
+    assert r > 2 * max(g, b), f"A red sleeve gave {tint}"
+    shot("covers")
+    command("press square")
+    expect("expanded", True)
+    shot("covers-expanded")
+    # The sleeve is drawn pixel for pixel, and its colour fills the page.
+    screen = Image.open(OUT / "covers-expanded.png").convert("RGB")
+    sun = screen.getpixel((43 + 189, 92 + 144))
+    assert max(abs(a - b) for a, b in zip(sun, (255, 214, 140))) < 12, sun
+    top = screen.getpixel((500, 2))
+    assert max(abs(a - b) for a, b in zip(top, (r, g, b))) < 6, (top, tint)
+    command("press circle")
+    command("ui fixture")
+    expect("cover", None)
+    print(f"PASS cover and thumbnails from 640 and 300 px JPEG files, page colour {tint}")
+
+
 def check():
     with boot(VPK, "player"):
         wait_for(lambda: state()["screen"] == "login")
@@ -202,6 +256,7 @@ def check():
         expect("saved", 0)
         expect("artist_text", "夜空 • 蓝海 • 서울")
         shot("home")
+        check_covers()
         check_pad()
         check_browse()
         check_expanded()
@@ -263,8 +318,8 @@ def check():
         assert not (DATA / "authBlob.json").exists()
         # Simulate both stages of an interrupted write after startup. No
         # credentials are read from disk on this run.
-        files = [DATA / (name + suffix) for name in ("saved.tsv", "authBlob.json")
-                 for suffix in ("", ".old", ".tmp")]
+        files = [DATA / (name + suffix) for name in ("saved.tsv", "authBlob.json", "playlists.json", "sorts.json")
+                 for suffix in ("", ".old", ".3.tmp")]
         for path in files:
             path.write_text("test")
         command("swipe 445 403 445 60 14")

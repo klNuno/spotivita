@@ -34,10 +34,16 @@ private:
     WrappedMutex currentTrackMutex;
     spotivita::TrackSlots<SpotifyTrack> slots;
     std::atomic<bool> paused{false};
+    // A preload that plays before spirc handled trackAdvanced: its position
+    // would show under the title of the last track.
+    std::atomic<uint32_t> unannouncedId{0};
+    // Given when a track may start or the player stops: the task sleeps on it.
+    WrappedSemaphore wake;
     void runTask();
     SpotifyTrack *playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcmOutLen);
     void wire(SpotifyTrack *track);
     void onPcm(SpotifyTrack *track, uint8_t *data, size_t len);
+    void onSeek(SpotifyTrack *track, uint32_t positionMs);
     void post(uint32_t loadId, std::function<void()> fn);
     void reportFailure(SpotifyTrack *track, const spotivita::TrackFailure &failure);
 
@@ -46,13 +52,17 @@ public:
     ~Player();
     // A track ended by itself and no preload was ready: spirc moves the queue on.
     std::function<void()> endOfFileCallback;
-    // The playing track is within kPreloadLeadMs of its end: spirc may preload().
-    std::function<void()> nearEndCallback;
+    // timeToPreload(): spirc may preload().
+    std::function<void()> preloadCallback;
     // The preload took over without a break. Arguments: its gid, its metadata
     // and whether that metadata arrived (it always has once a key did).
     std::function<void(const std::vector<uint8_t> &, const TrackInfo &, bool)> trackAdvanced;
     // The loading or playing track failed, or its key request is retried.
     std::function<void(const spotivita::TrackFailure &)> trackFailed;
+    // Player thread: drops the PCM queued before a seek, and the position of
+    // the last decoded sample (the sink still has to play what is queued).
+    std::function<void()> flushOutput;
+    std::function<void(uint32_t)> positionDecoded;
     int volume = 255;
     uint32_t logVolume;
     std::atomic<bool> isRunning = false;
@@ -65,7 +75,9 @@ public:
     void handleLoad(std::shared_ptr<TrackReference> track, std::function<void()> &trackLoadedCallback, uint32_t position_ms, bool isPaused);
     // Loads `track` ahead, silently: its failures show only if it gets loaded.
     void preload(std::shared_ptr<TrackReference> track);
-    // The queue changed: forget the preload and ask nearEndCallback again.
+    // Forgets the track that loads and the end of the one that played.
+    void dropLoad();
+    // The queue changed: forget the preload and ask preloadCallback again later.
     void dropPreload();
     // No track decodes (between a natural end and the next load, or stopped).
     bool isIdle();

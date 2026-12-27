@@ -1,6 +1,7 @@
 #pragma once
 
 #include <imgui_vita2d/imgui.h>
+#include "Frames.h"
 #include <string>
 
 // Spotify's dark palette.
@@ -13,6 +14,8 @@ const ImU32 COL_CLEAR  = IM_COL32(0, 0, 0, 0);
 inline ImU32 COL_ROW_HI = IM_COL32(40, 40, 40, 255);
 inline ImU32 COL_CARD   = IM_COL32(40, 40, 40, 255);     // #282828
 const ImU32 COL_DARK   = IM_COL32(18, 18, 18, 255);
+const ImU32 COL_BLANK  = IM_COL32(40, 40, 40, 255);      // #282828, no picture
+const ImU32 COL_SIGN   = IM_COL32(127, 127, 127, 255);   // #7F7F7F, its note or disc
 const ImU32 COL_LIKED  = IM_COL32(80, 56, 200, 255);    // Liked Songs art
 
 // Height of a list row with a subtitle or art.
@@ -30,24 +33,55 @@ bool pillButton(const char *label, ImVec2 size, ImU32 bg, ImU32 fg);
 // Filter chip: green when on, sized to its text.
 bool chipButton(const char *label, bool on, float height);
 
-// Square art at the left of a list row: an icon on a flat tile, standing in
-// for the cover.
-struct RowArt {
-    const char *icon;     // glyph of the small icon font, or nullptr
-    ImU32 bg;
-    ImU32 fg;
-};
-RowArt recordTile(const std::string &uri);
-void drawTile(ImVec2 a, ImVec2 b, const RowArt &tile, float rounding);
+// What Spotify shows for a picture that does not exist: a grey tile with a
+// note for a song or a playlist, a disc for an album, a person for an artist.
+enum class Blank { SONG, ALBUM, ARTIST };
 
-// Full-width list row: optional art (a cover once thumb is loaded, else the
-// icon tile), title, optional grey subtitle, optional grey text at the right
-// end (a duration), highlight while pressed. Long text ends in "...". Rows
-// outside the view only take their space.
+// Square art, a disc for an artist. The picture when there is one, a spinner
+// while it is on its way, the blank of what it pictures once none will come.
+// An icon on a colour instead for the rows that never have a picture.
+struct Art {
+    ImTextureID image = nullptr;
+    int waitedMs = -1;            // since the picture was asked for, -1: settled
+    Blank blank = Blank::SONG;
+    const char *icon = nullptr;   // glyph of the small icon font, on bg
+    ImU32 bg = 0;
+    ImU32 fg = 0;
+    ImU32 shade = COL_WHITE;      // of the picture, to fade it in
+};
+Art iconArt(const char *icon, ImU32 bg, ImU32 fg);
+void drawArt(ImVec2 p, float side, const Art &art, ImFont *iconFont = nullptr, float rounding = 4.0f);
+
+// Full-width list row: optional art, title, optional grey subtitle, optional
+// grey text at the right end (a duration), highlight while pressed. Long text
+// ends in "...". Rows outside the view only take their space.
 bool listRow(const char *id, const std::string &title, const std::string &subtitle,
-             float width, ImU32 fg, ImFont *subFont, const RowArt *art = nullptr,
-             ImFont *artFont = nullptr, const std::string &right = std::string(),
-             ImTextureID thumb = nullptr, bool round = false);
+             float width, ImU32 fg, ImFont *subFont, const Art *art = nullptr,
+             ImFont *artFont = nullptr, const std::string &right = std::string());
+
+ImU32 fade(ImU32 color, float alpha);
+ImU32 mixColors(ImU32 from, ImU32 to, float t);
+
+// A colour that slides to its next value instead of jumping.
+class FadingColor {
+ public:
+    ImU32 at(ImU32 want) {
+        if (want != to_) {
+            from_ = to_ ? mixColors(from_, to_, move_.at()) : want;
+            to_ = want;
+            move_.start();
+        }
+        return mixColors(from_, to_, move_.at());
+    }
+
+ private:
+    ImU32 from_ = 0, to_ = 0;
+    Frames::Transition move_{260};
+};
+
+// Shows what was drawn in dl since vertex `first` at the moment t (0 to 1) of
+// its entrance: see-through at first, and up to `rise` pixels too low.
+void enter(ImDrawList *dl, int first, float t, float rise);
 
 std::string fmtTime(int ms);
 // Spinning arc + label, drawn inline.

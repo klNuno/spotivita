@@ -54,11 +54,11 @@ class AudioKeyTable {
         }
     }
 
-    // Moves out the requests sent `timeoutMs` or more before `nowMs`.
-    void takeExpired(uint64_t nowMs, uint64_t timeoutMs,
-                     std::vector<std::pair<uint32_t, Entry>> *expired) {
+    // Moves out the requests whose date is `late`.
+    template <class Late>
+    void takeExpired(Late late, std::vector<std::pair<uint32_t, Entry>> *expired) {
         for (auto it = entries_.begin(); it != entries_.end();) {
-            if (nowMs >= it->second.sentAtMs + timeoutMs) {
+            if (late(it->second.sentAtMs)) {
                 expired->emplace_back(it->first, std::move(it->second));
                 it = entries_.erase(it);
             } else {
@@ -119,6 +119,15 @@ class DeferredCalls {
             return true;
         }
         return false;
+    }
+
+    // Milliseconds until the earliest call is due, `maxMs` at most.
+    uint32_t dueInMs(uint64_t nowMs, uint32_t maxMs) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (items_.empty()) return maxMs;
+        const uint64_t due = items_.begin()->first;
+        if (due <= nowMs) return 0;
+        return due - nowMs < maxMs ? static_cast<uint32_t>(due - nowMs) : maxMs;
     }
 
     size_t size() {

@@ -1,7 +1,9 @@
 #include "Widgets.h"
 #include "Font.h"
+#include "Frames.h"
 #include "SystemGlyphs.h"
 #include <imgui_vita2d/imgui_internal.h>
+#include <algorithm>
 #include <cfloat>
 #include <cstdio>
 #include <cstring>
@@ -11,18 +13,31 @@
 // '?' boxes, and the spaces left around them. A name made only of such
 // characters stays "?".
 std::string displayable(ImFont *font, const std::string &text) {
+    const char *start = text.c_str(), *end = start + text.size();
+    auto next = [&](const char *p, unsigned int *c) {
+        *c = static_cast<unsigned char>(*p);
+        return *c < 0x80 ? 1 : ImTextCharFromUtf8(c, p, end);
+    };
+    auto drawn = [font](unsigned int c) {
+        return c < 0x80 || (c <= 0xFFFF && font->FindGlyphNoFallback(static_cast<ImWchar>(c)) != nullptr);
+    };
+    // Nearly every name passes whole: look before copying anything.
+    const char *p = start;
+    unsigned int c = 0;
+    while (p < end) {
+        int len = next(p, &c);
+        if (len <= 0 || !drawn(c)) break;
+        p += len;
+    }
+    if (p >= end) return text;
+
     std::string out;
     bool dropped = false;
-    const char *p = text.c_str(), *end = p + text.size();
-    while (p < end) {
-        unsigned int c = 0;
-        int len = ImTextCharFromUtf8(&c, p, end);
+    for (p = start; p < end;) {
+        int len = next(p, &c);
         if (len <= 0) break;
-        bool keep = c < 0x80 || (c <= 0xFFFF &&
-                    font->FindGlyphNoFallback(static_cast<ImWchar>(c)) != nullptr);
-        if (keep && !(c == ' ' && (out.empty() || out.back() == ' '))) {
-            out.append(p, len);
-        }
+        const bool keep = drawn(c);
+        if (keep && !(c == ' ' && (out.empty() || out.back() == ' '))) out.append(p, len);
         if (!keep) SystemGlyphs::request(c);
         dropped |= !keep;
         p += len;
@@ -35,19 +50,25 @@ std::string displayable(ImFont *font, const std::string &text) {
 // Cuts text to maxW pixels with a trailing "...", on UTF-8 boundaries.
 std::string fitText(ImFont *font, const std::string &raw, float maxW) {
     std::string text = displayable(font, raw);
-    float size = font->FontSize;
-    if (font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x <= maxW) return text;
-    const float dots = font->CalcTextSizeA(size, FLT_MAX, 0.0f, "...").x;
-    size_t end = text.size();
-    while (end > 0) {
-        do {
-            end--;
-        } while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80);
-        float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str(), text.c_str() + end).x;
-        if (w + dots <= maxW) break;
+    // One pass over the advances, which is what CalcTextSizeA adds up at the
+    // font's own size.
+    const float dots = 3.0f * font->GetCharAdvance('.');
+    const char *start = text.c_str(), *end = start + text.size();
+    const char *cut = start;   // the last place that leaves room for the dots
+    float width = 0.0f;
+    for (const char *p = start; p < end;) {
+        unsigned int c = static_cast<unsigned char>(*p);
+        int len = c < 0x80 ? 1 : ImTextCharFromUtf8(&c, p, end);
+        if (len <= 0) break;
+        p += len;
+        if (c != '\r' && c != '\n') width += font->GetCharAdvance(static_cast<ImWchar>(c));
+        if (width > maxW) {
+            while (cut > start && cut[-1] == ' ') cut--;
+            return std::string(start, cut) + "...";
+        }
+        if (width + dots <= maxW) cut = p;
     }
-    while (end > 0 && text[end - 1] == ' ') end--;
-    return text.substr(0, end) + "...";
+    return text;
 }
 
 // Flat icon button with explicit glyph/background colors.
@@ -61,34 +82,100 @@ bool iconButton(const char* label, ImVec2 size, ImU32 fg, ImU32 bg) {
     return r;
 }
 
-RowArt recordTile(const std::string &uri) {
-    // Keep an unillustrated playlist recognisable in both the rail and the grid.
-    static const ImU32 colors[] = {
-        IM_COL32(224, 61, 110, 255), IM_COL32(17, 162, 146, 255), IM_COL32(246, 122, 57, 255),
-        IM_COL32(56, 121, 218, 255), IM_COL32(172, 87, 205, 255), IM_COL32(209, 146, 40, 255),
-    };
-    unsigned int key = 0;
-    for (unsigned char c : uri) key = key * 31 + c;
-    return {ICON_FA_COMPACT_DISC, colors[key % IM_ARRAYSIZE(colors)], COL_WHITE};
+Art iconArt(const char *icon, ImU32 bg, ImU32 fg) {
+    Art art;
+    art.icon = icon;
+    art.bg = bg;
+    art.fg = fg;
+    return art;
 }
 
-void drawTile(ImVec2 a, ImVec2 b, const RowArt &tile, float rounding) {
+namespace {
+// A picture from the memory card is there within a frame or two: no spinner.
+const int SPINNER_AFTER_MS = 200;
+// Past that the link is down. The spinner would keep the console busy for
+// nothing; the picture still shows if it comes.
+const int SPINNER_UNTIL_MS = 25000;
+
+// ImGui 1.79 rounds a corner with three edges, which shows on a large disc.
+void imageDisc(ImDrawList *dl, ImTextureID image, ImVec2 p, float side, ImU32 shade) {
+    const float r = side * 0.5f;
+    dl->PushTextureID(image);
+    const int first = dl->VtxBuffer.Size;
+    dl->PathArcTo({p.x + r, p.y + r}, r, 0.0f, 2.0f * IM_PI, 48);
+    dl->PathFillConvex(shade);
+    ImGui::ShadeVertsLinearUV(dl, first, dl->VtxBuffer.Size, p, {p.x + side, p.y + side}, {0, 0}, {1, 1}, true);
+    dl->PopTextureID();
+}
+
+// Drawn, not written: a glyph of the atlas is 24 px high, a cover up to 378.
+void drawSign(ImDrawList *dl, ImVec2 c, float side, Blank blank, ImU32 color) {
+    const float u = side / 24.0f;
+    auto at = [&](float x, float y) { return ImVec2(c.x + (x - 12.0f) * u, c.y + (y - 12.0f) * u); };
+    switch (blank) {
+        case Blank::SONG:
+            dl->AddRectFilled(at(7, 3), at(21, 5.6f), color);
+            dl->AddRectFilled(at(7, 3), at(9, 18.5f), color);
+            dl->AddRectFilled(at(19, 3), at(21, 18.5f), color);
+            for (float x : {6.0f, 18.0f}) dl->AddCircle(at(x, 18.5f), 2.1f * u, color, 24, 1.9f * u);
+            break;
+        case Blank::ALBUM:
+            dl->AddCircle(c, 9.5f * u, color, 48, 2.0f * u);
+            dl->AddCircle(c, 2.6f * u, color, 24, 2.0f * u);
+            break;
+        case Blank::ARTIST:
+            dl->AddCircle(at(12, 7.6f), 3.9f * u, color, 32, 2.0f * u);
+            dl->PathArcTo(at(12, 21), 7.4f * u, IM_PI, 2.0f * IM_PI, 24);
+            dl->PathStroke(color, true, 2.0f * u);
+            break;
+    }
+}
+
+void drawSpinner(ImDrawList *dl, ImVec2 c, float r, ImU32 color) {
+    Frames::within(Frames::ANIMATION_MS);
+    const float turn = static_cast<float>(ImGui::GetTime()) * 6.0f;
+    dl->PathArcTo(c, r, turn, turn + 4.2f, 28);
+    dl->PathStroke(color, false, std::max(2.0f, r * 0.22f));
+}
+}  // namespace
+
+void drawArt(ImVec2 p, float side, const Art &art, ImFont *iconFont, float rounding) {
     auto *dl = ImGui::GetWindowDrawList();
-    if (tile.bg == COL_LIKED) {
-        dl->AddRectFilledMultiColor(a, b, IM_COL32(61, 10, 232, 255), tile.bg,
-                                    IM_COL32(173, 206, 214, 255), tile.bg);
-    } else {
-        dl->AddRectFilled(a, b, tile.bg, rounding);
-        if (tile.icon && strcmp(tile.icon, ICON_FA_COMPACT_DISC) == 0) {
-            dl->AddTriangleFilled({a.x, b.y}, {b.x, a.y}, b, IM_COL32(16, 8, 49, 80));
+    const ImVec2 end(p.x + side, p.y + side), c(p.x + side * 0.5f, p.y + side * 0.5f);
+    const bool disc = art.blank == Blank::ARTIST || rounding >= side * 0.5f;
+    if (art.image != nullptr) {
+        if (disc) imageDisc(dl, art.image, p, side, art.shade);
+        else dl->AddImageRounded(art.image, p, end, {0, 0}, {1, 1}, art.shade, rounding);
+        return;
+    }
+    if (art.icon != nullptr) {
+        if (art.bg == COL_LIKED) {
+            dl->AddRectFilledMultiColor(p, end, IM_COL32(61, 10, 232, 255), art.bg,
+                                        IM_COL32(173, 206, 214, 255), art.bg);
+        } else {
+            dl->AddRectFilled(p, end, art.bg, rounding);
         }
+        if (iconFont == nullptr) return;
+        const float size = std::min(iconFont->FontSize, side * 0.52f);
+        const ImVec2 box = iconFont->CalcTextSizeA(size, FLT_MAX, 0.0f, art.icon);
+        dl->AddText(iconFont, size, {c.x - box.x * 0.5f, c.y - box.y * 0.5f}, art.fg, art.icon);
+        return;
+    }
+    if (disc) dl->AddCircleFilled(c, side * 0.5f, COL_BLANK, 48);
+    else dl->AddRectFilled(p, end, COL_BLANK, rounding);
+    if (art.waitedMs < 0 || art.waitedMs > SPINNER_UNTIL_MS) {
+        drawSign(dl, c, std::max(side * 0.36f, 22.0f), art.blank, COL_SIGN);
+    } else if (art.waitedMs < SPINNER_AFTER_MS) {
+        Frames::within(SPINNER_AFTER_MS - art.waitedMs);
+    } else {
+        drawSpinner(dl, c, std::min(std::max(side * 0.1f, 9.0f), 22.0f), COL_SIGN);
     }
 }
 
 bool listRow(const char *id, const std::string &title, const std::string &subtitle,
-             float width, ImU32 fg, ImFont *subFont, const RowArt *art,
-             ImFont *artFont, const std::string &right, ImTextureID thumb, bool round) {
-    const float h = (subtitle.empty() && art == nullptr && thumb == nullptr) ? 50.0f : LIST_ROW_H;
+             float width, ImU32 fg, ImFont *subFont, const Art *art, ImFont *artFont,
+             const std::string &right) {
+    const float h = (subtitle.empty() && art == nullptr) ? 50.0f : LIST_ROW_H;
     ImVec2 p = ImGui::GetCursorScreenPos();
     bool clicked = ImGui::InvisibleButton(id, ImVec2(width, h));
     if (!ImGui::IsItemVisible()) return clicked;
@@ -99,22 +186,10 @@ bool listRow(const char *id, const std::string &title, const std::string &subtit
         dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), COL_ROW_HI, 6.0f);
     }
     float tx = p.x + 8.0f;
-    if (art != nullptr || thumb != nullptr) {
+    if (art != nullptr) {
         const float side = 48.0f;
-        ImVec2 a(p.x + 6.0f, p.y + (h - side) * 0.5f);
-        ImVec2 b(a.x + side, a.y + side);
-        float rounding = round ? side * 0.5f : 4.0f;
-        if (thumb != nullptr) {
-            dl->AddImageRounded(thumb, a, b, ImVec2(0, 0), ImVec2(1, 1), COL_WHITE, rounding);
-        } else {
-            drawTile(a, b, *art, rounding);
-        }
-        if (thumb == nullptr && art->icon != nullptr && artFont != nullptr) {
-            ImVec2 isz = artFont->CalcTextSizeA(artFont->FontSize, FLT_MAX, 0.0f, art->icon);
-            dl->AddText(artFont, artFont->FontSize,
-                        ImVec2(a.x + (side - isz.x) * 0.5f, a.y + (side - isz.y) * 0.5f),
-                        art->fg, art->icon);
-        }
+        const ImVec2 a(p.x + 6.0f, p.y + (h - side) * 0.5f);
+        drawArt(a, side, *art, artFont);
         tx = a.x + side + 12.0f;
     }
     float maxW = p.x + width - 8.0f - tx;
@@ -159,6 +234,29 @@ bool pillButton(const char *label, ImVec2 size, ImU32 bg, ImU32 fg) {
     return r;
 }
 
+ImU32 fade(ImU32 color, float alpha) {
+    const float a = static_cast<float>(color >> IM_COL32_A_SHIFT) * alpha + 0.5f;
+    return (color & ~IM_COL32_A_MASK) | static_cast<ImU32>(a) << IM_COL32_A_SHIFT;
+}
+
+ImU32 mixColors(ImU32 from, ImU32 to, float t) {
+    ImU32 out = 0;
+    for (int shift = 0; shift < 32; shift += 8) {
+        const float a = static_cast<float>((from >> shift) & 0xFF), b = static_cast<float>((to >> shift) & 0xFF);
+        out |= static_cast<ImU32>(a + (b - a) * t + 0.5f) << shift;
+    }
+    return out;
+}
+
+void enter(ImDrawList *dl, int first, float t, float rise) {
+    if (t >= 1.0f) return;
+    for (int i = first; i < dl->VtxBuffer.Size; i++) {
+        ImDrawVert &v = dl->VtxBuffer[i];
+        v.pos.y += (1.0f - t) * rise;
+        v.col = fade(v.col, t);
+    }
+}
+
 std::string fmtTime(int ms) {
     if (ms < 0) ms = 0;
     int s = ms / 1000;
@@ -171,6 +269,7 @@ std::string fmtTime(int ms) {
 
 // Spinning arc + label, drawn inline.
 void Spinner(const char* label) {
+    Frames::within(Frames::ANIMATION_MS);
     ImVec2 p = ImGui::GetCursorScreenPos();
     float r = 9.0f;
     float cx = p.x + r, cy = p.y + r + 4.0f;

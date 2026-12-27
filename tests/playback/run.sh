@@ -1,22 +1,99 @@
 #!/usr/bin/env bash
-# Offline checks for the audio path (ring, output queue, playback rules).
-# Host compiler only, no vitasdk, no network, no Spotify account. Each test
-# runs once under ASan and UBSan, then once under TSan for the threads.
-#   bash tests/playback/run.sh
+# Offline checks for the audio path (ring, output queue, playback rules, chunk
+# downloads, position on screen). Host compiler only, no vitasdk, no network, no Spotify account.
+# Each test runs once under ASan and UBSan, then once under TSan for the
+# threads; the runs are independent and go side by side.
+#   bash tests/playback/run.sh [test name]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-cxx=${CXX:-g++}
-flags=(-std=c++17 -Wall -Wextra -Werror -g -O1 -pthread -Iinclude -Ipatch)
+cxx="${CXX:-g++} -std=c++17"
+only=${1:-}
+jobs=()
+
+# A test that hangs is a failure, not a stuck build.
+one() {
+    local name=$1 sanitizer=$2; shift 2
+    $cxx -g -O1 -pthread "-fsanitize=$sanitizer" "$@" -o "$out/$name.$sanitizer" &&
+        timeout "${TEST_TIMEOUT:-60}" "$out/$name.$sanitizer"
+}
 
 build_and_run() {
     local name=$1; shift
-    "$cxx" "${flags[@]}" -fsanitize=address,undefined "$@" -o "$out/$name"
-    "$out/$name"
-    "$cxx" "${flags[@]}" -fsanitize=thread "$@" -o "$out/$name.tsan"
-    "$out/$name.tsan"
+    if [[ -n "$only" && "$only" != "$name" ]]; then return; fi
+    for sanitizer in address,undefined thread; do
+        one "$name" "$sanitizer" "$@" > "$out/$name.$sanitizer.log" 2>&1 &
+        jobs+=("$! $name.$sanitizer")
+    done
 }
 
-build_and_run audio_queue_test tests/playback/audio_queue_test.cpp src/CircularBuffer.cpp
-build_and_run playback_rules_test tests/playback/playback_rules_test.cpp
+strict=(-Wall -Wextra -Werror -Iinclude -Ipatch)
+build_and_run audio_queue_test "${strict[@]}" tests/playback/audio_queue_test.cpp src/CircularBuffer.cpp
+build_and_run playback_rules_test "${strict[@]}" tests/playback/playback_rules_test.cpp
+build_and_run connect_test "${strict[@]}" tests/playback/connect_test.cpp
+build_and_run player_model_test "${strict[@]}" -Itests/playback/stubs tests/playback/player_model_test.cpp
+
+# The patches that replace cspot files, next to stand-ins for the access point,
+# the crypto and the Vita queue: a copy, since they include each other by name.
+src="$out/cspot"
+mkdir -p "$src/platform"
+cp patch/AudioChunk.* patch/AudioChunkManager.* patch/ChunkedByteStream.* patch/bell/Task.h \
+   patch/bell/WrappedSemaphore.cpp cspot/cspot/include/Utils.h cspot/cspot/src/Utils.cpp \
+   cspot/cspot/bell/include/ByteStream.h tests/playback/stubs/*.h "$src/"
+cp cspot/cspot/bell/include/platform/WrappedSemaphore.h "$src/platform/"
+build_and_run chunk_stream_test -I"$src" -include cstdint -include cstring tests/playback/chunk_stream_test.cpp \
+    "$src"/AudioChunk.cpp "$src"/AudioChunkManager.cpp "$src"/ChunkedByteStream.cpp \
+    "$src"/WrappedSemaphore.cpp "$src"/Utils.cpp
+
+build_and_run task_test -Ipatch/bell -Wl,--wrap=pthread_attr_init,--wrap=pthread_create \
+    tests/playback/task_test.cpp
+
+# The same way, the real MercuryManager on a link the test cuts.
+link="$out/link"
+mkdir -p "$link/platform"
+cp "$src"/{AudioChunk,AudioChunkManager,Utils}.* "$src"/{Task,ByteStream,BellLogger,Crypto,Logger,Queue}.h \
+   "$src/WrappedSemaphore.cpp" patch/MercuryManager.* patch/MercuryManagerSupport.h patch/PlayerSupport.h \
+   cspot/cspot/include/Packet.h cspot/cspot/src/Packet.cpp "$link/"
+cp "$src/platform/WrappedSemaphore.h" "$link/platform/"
+cp -r tests/playback/link/* "$link/"
+timeouts=(-DPING_TIMEOUT_MS=Server::pingLimitMs -DAUDIOCHUNK_TIMEOUT_MS=1000 -DLINK_SILENCE_MS=3000 -DRECONNECTION_RETRY_MS=50 -DAUDIO_KEY_TIMEOUT_MS=300)
+build_and_run link_test "${timeouts[@]}" -I"$link" -include cstdint -include cstring tests/playback/link_test.cpp "$link"/*.cpp
+
+# And the real SpircController, between a player and a link that the test holds.
+spirc="$out/spirc"
+mkdir -p "$spirc"
+cp patch/SpircController.* patch/PlayerSupport.h cspot/cspot/{include,src}/{PlayerState,TrackReference,Utils}.* \
+   cspot/cspot/include/{ConstantParameters,CspotAssert}.h "$spirc/"
+cp -r tests/playback/spirc/* "$spirc/"
+build_and_run spirc_test -I"$spirc" -include cstdint -include cstring tests/playback/spirc_test.cpp "$spirc"/*.cpp
+
+# The connection itself, over a pair of sockets.
+wire="$out/wire"
+mkdir -p "$wire"
+cp patch/{PlainConnection,ShannonConnection,Shannon}.* patch/NetConnect.h tests/playback/stubs/{Logger,Queue}.h \
+   cspot/cspot/include/{ShannonConnection,Packet,Utils}.h cspot/cspot/src/{Packet,Utils}.cpp "$wire/"
+cp -r cspot/cspot/bell/include/platform "$wire/"
+build_and_run wire_test -I"$wire" -include cstdint -include cstring -include arpa/inet.h -Wl,--wrap=send,--wrap=recv \
+    tests/playback/wire_test.cpp "$wire"/{PlainConnection,ShannonConnection,Shannon,Packet,Utils}.cpp
+
+# The decoder: Tremor with the files of patch/ over it, in C.
+tremor="$out/tremor"
+cp -r cspot/cspot/bell/tremor "$tremor"
+cp patch/bell/tremor/* "$tremor/"
+rm "$tremor/ivorbisfile_example.c"
+cxx="${CC:-gcc} -x c -std=gnu11" \
+    build_and_run vorbis_test -w -fno-sanitize=shift,signed-integer-overflow -I"$tremor" tests/playback/vorbis_test.c "$tremor"/*.c -x none -lm
+
+failed=0
+for job in "${jobs[@]}"; do
+    read -r pid name <<< "$job"
+    if wait "$pid"; then
+        echo "$name: $(tail -n 1 "$out/$name.log")"
+    else
+        echo "$name FAILED"
+        head -n 40 "$out/$name.log"
+        failed=1
+    fi
+done
+exit "$failed"

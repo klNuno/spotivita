@@ -1,4 +1,5 @@
 #include "Input.h"
+#include "InputLatch.h"
 
 #include <psp2/apputil.h>
 #include <psp2/ctrl.h>
@@ -15,12 +16,7 @@
 namespace Input {
 namespace {
 
-struct Frame {
-    bool touch = false;
-    float x = 0.0f, y = 0.0f;
-    uint32_t buttons = 0;
-    uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
-};
+using Frame = InputFrame;
 
 // A finger has to travel this far before a press becomes a scroll.
 const float SCROLL_SLOP = 14.0f;
@@ -35,6 +31,8 @@ uint32_t g_confirm = SCE_CTRL_CROSS;
 uint32_t g_cancel = SCE_CTRL_CIRCLE;
 uint64_t g_lastTime = 0;
 
+InputLatch g_hardware;
+Frame g_polled;                // as of the last poll()
 Frame g_prev;
 uint32_t g_pressed = 0;
 bool g_squareAlone = false;
@@ -52,23 +50,28 @@ float g_inertia = 0.0f;
 float g_stickY = 0.0f;
 int g_stickHold = 0;           // frames the right stick has been held
 
-Frame sampleHardware() {
-    Frame f;
-    SceCtrlData pad;
-    if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
-        f.buttons = pad.buttons;
-        f.lx = pad.lx; f.ly = pad.ly;
-        f.rx = pad.rx; f.ry = pad.ry;
+// A quarter of a second of samples: more than the slowest frame.
+const int SAMPLES = 16;
+
+void readHardware() {
+    static SceCtrlData pads[SAMPLES];
+    static SceTouchData panels[SAMPLES];
+    g_hardware.look();
+    const int pad = sceCtrlPeekBufferPositive(0, pads, SAMPLES);
+    for (int i = 0; i < pad; i++) {
+        g_hardware.pad(pads[i].timeStamp, pads[i].buttons, pads[i].lx, pads[i].ly, pads[i].rx, pads[i].ry);
     }
-    SceTouchData touch;
-    if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) > 0 && touch.reportNum > 0) {
+    const int panel = sceTouchPeek(SCE_TOUCH_PORT_FRONT, panels, SAMPLES);
+    for (int i = 0; i < panel; i++) {
         // The front panel reports in 1920x1088 units: half of that is pixels.
-        f.touch = true;
-        f.x = touch.report[0].x * 0.5f;
-        f.y = touch.report[0].y * 0.5f;
+        g_hardware.panel(panels[i].timeStamp, panels[i].reportNum > 0, panels[i].report[0].x * 0.5f,
+                         panels[i].report[0].y * 0.5f);
     }
-    return f;
 }
+
+// Left alone, a stick trembles by a few units.
+bool stickMoved(uint8_t a, uint8_t b) { return (a & 0xF0) != (b & 0xF0); }
+bool stickPushed(uint8_t v) { return v < 0x60 || v > 0xAF; }
 
 float stickAxis(uint8_t v) {
     float a = (static_cast<float>(v) - 128.0f) / 127.0f;
@@ -102,6 +105,23 @@ void init() {
     io.MouseDrawCursor = false;
 }
 
+bool poll() {
+    readHardware();
+    const Frame &now = g_hardware.now();
+    const Frame before = g_polled;
+    g_polled = now;
+    return g_hardware.pending() || now.buttons != 0 || now.buttons != before.buttons ||
+           now.touch || now.touch != before.touch ||
+           stickPushed(now.lx) || stickPushed(now.ly) || stickPushed(now.rx) || stickPushed(now.ry) ||
+           stickMoved(now.lx, before.lx) || stickMoved(now.ly, before.ly) ||
+           stickMoved(now.rx, before.rx) || stickMoved(now.ry, before.ry);
+}
+
+void forget() {
+    readHardware();
+    g_hardware.forget();
+}
+
 void new_frame(bool acceptInput) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(960.0f, 544.0f);
@@ -121,9 +141,8 @@ void new_frame(bool acceptInput) {
             injected = true;
         }
     }
-    if (!injected) {
-        f = acceptInput ? sampleHardware() : Frame();
-    }
+    if (!injected && acceptInput) f = g_hardware.take(g_prev);
+    if (!acceptInput) g_hardware.forget();
 
     g_pressed = f.buttons & ~g_prev.buttons;
     // Square is also the display modifier. Only open the player on release

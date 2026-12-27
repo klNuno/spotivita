@@ -1,19 +1,23 @@
 #include "Gui.h"
 #include "Theme.h"
 #include "SystemGlyphs.h"
-#include <psp2/ctrl.h>
-#include <psp2/touch.h>
+#include "FontCache.h"
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
+#include <algorithm>
 #include <cstdint>
 #include <cfloat>
 #include <cstdio>
 #include <string>
+#include <tuple>
+#include <vector>
 #include <Logger.h>
 #include "DevKit.h"
+#include "Frames.h"
 #include "GuiUtils.h"
 #include "Input.h"
 #include "Keyboard.h"
+#include "Perf.h"
 #include "Render.h"
 #include "Utils.h"
 #include "Font.h"
@@ -22,51 +26,15 @@
 
 namespace {
 
-// Dear ImGui 1.79 has no idle-frame helper, so frame-gate by hand. After the last input event, keep rendering a few
-// frames (popups/combos take ~4 to settle), then stop building until something
-// changes. This -- not a lighter toolkit or a slower clock -- is what makes the
-// app sip power: a static UI does ~no CPU build and ~no GPU work.
+// Dear ImGui 1.79 has no idle-frame helper, so frame-gate by hand: draw while
+// the user acts, a few frames more (popups take ~4 to settle), then only when
+// something on screen changes (Frames.h). This, not a slower clock, is what
+// makes the app sip power.
 const int WAKE_FRAMES = 4;
-const uint64_t IDLE_FRAME_US = 100000;    // ~10 fps full rebuild when static
-const uint64_t MAX_NAP_US = 33000;        // re-probe input at >= 30 Hz
-
-struct InputSnapshot {
-    uint32_t buttons = 0;
-    uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
-    uint16_t touchNum = 0, tx = 0, ty = 0;
-    bool operator!=(const InputSnapshot& o) const {
-        return buttons != o.buttons || lx != o.lx || ly != o.ly || rx != o.rx ||
-               ry != o.ry || touchNum != o.touchNum || tx != o.tx || ty != o.ty;
-    }
-};
-
-InputSnapshot sampleInput() {
-    InputSnapshot s;
-    SceCtrlData pad;
-    if (sceCtrlPeekBufferPositive(0, &pad, 1) > 0) {
-        s.buttons = pad.buttons;
-        // Mask the low bits so resting analog jitter isn't read as movement.
-        s.lx = pad.lx & 0xF0; s.ly = pad.ly & 0xF0;
-        s.rx = pad.rx & 0xF0; s.ry = pad.ry & 0xF0;
-    }
-    SceTouchData touch;
-    if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) > 0) {
-        s.touchNum = touch.reportNum;
-        if (touch.reportNum > 0) {
-            s.tx = touch.report[0].x & 0xFFF0;
-            s.ty = touch.report[0].y & 0xFFF0;
-        }
-    }
-    return s;
-}
-
-// True while the user is actively holding/touching: keep rendering so scroll and
-// drag stay smooth instead of settling after WAKE_FRAMES.
-bool inputActive(const InputSnapshot& s) {
-    bool stick = s.lx < 0x60 || s.lx > 0xA0 || s.ly < 0x60 || s.ly > 0xA0 ||
-                 s.rx < 0x60 || s.rx > 0xA0 || s.ry < 0x60 || s.ry > 0xA0;
-    return s.buttons != 0 || stick || s.touchNum > 0;
-}
+// Between frames, look at the pad and the panel as often as the screen could
+// show the answer.
+const uint64_t INPUT_POLL_US = 16000;
+const uint64_t TOAST_US = 3500000;
 
 void applySpotifyTheme() {
     ImGui::StyleColorsDark();
@@ -121,6 +89,34 @@ void GUI::init() {
     io.IniFilename = NULL;   // no imgui.ini written next to the app
     io.LogFilename = NULL;
 
+    const uint64_t before = sceKernelGetProcessTimeWide();
+    const std::vector<ImFont *> saved = FontCache::load();
+    if (saved.size() == 4) {
+        font = saved[0];
+        log_font = saved[1];
+        font_bold = saved[2];
+        small_icon_font = saved[3];
+        Render::upload_fonts();
+    } else {
+        buildFonts();
+    }
+    CSPOT_LOG(info, "Fonts ready in %u ms%s", static_cast<unsigned>((sceKernelGetProcessTimeWide() - before) / 1000),
+              saved.empty() ? "" : ", from the memory card");
+
+    applySpotifyTheme();
+    Theme::init();
+    Input::init();
+
+    net.start("net");
+    images.start("covers", 2);
+
+    login_screen = new LoginScreen(this);
+    playback_screen = new PlaybackScreen(this);
+}
+
+void GUI::buildFonts() {
+    ImGuiIO &io = ImGui::GetIO();
+    io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
     font = AddTextFont("app0:PlusJakartaSans-Medium.ttf", "app0:Roboto-Regular.ttf", 23.0f);
     log_font = AddDefaultFont(17);
 
@@ -161,30 +157,26 @@ void GUI::init() {
         0,
     };
     small_icon_font = io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 24.0f, NULL, small_ranges);
-    SystemGlyphs::reserve();
+    const int glyphs = SystemGlyphs::reserve();
     io.Fonts->Build();
+    net.post([file = FontCache::pack(glyphs)] { FontCache::save(file); });
     Render::upload_fonts();
-
-    applySpotifyTheme();
-    Theme::init();
-    Input::init();
-
-    net.start();
-    images.start();
-
-    login_screen = new LoginScreen(this);
-    playback_screen = new PlaybackScreen(this);
 }
 
 void GUI::toast(const std::string &msg) {
     toastText = msg;
-    toastUntilUs = sceKernelGetProcessTimeWide() + 3500000;
+    toastUntilUs = sceKernelGetProcessTimeWide() + TOAST_US;
+    Frames::within(0);
 }
 
 void GUI::drawToast() {
-    if (toastText.empty() || sceKernelGetProcessTimeWide() >= toastUntilUs) {
-        return;
-    }
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (toastText.empty() || now >= toastUntilUs) return;
+    // Fades in and out over an eighth of a second.
+    const uint64_t left = toastUntilUs - now;
+    const float shade = std::min(1.0f, static_cast<float>(std::min(left, TOAST_US - left)) / 125000.0f);
+    if (shade < 1.0f) Frames::within(0);
+    else Frames::within(static_cast<int64_t>(left / 1000) - 125);
     const float wrap = 760.0f;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImVec2 ts = font->CalcTextSizeA(font->FontSize, FLT_MAX, wrap, toastText.c_str());
@@ -196,9 +188,10 @@ void GUI::drawToast() {
     if (x + size.x > 944.0f) x = 944.0f - size.x;
     if (x < 16.0f) x = 16.0f;
     ImVec2 p0(x, 544.0f - size.y - 96.0f);
-    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(48, 48, 48, 245), 10.0f);
+    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
+                      IM_COL32(48, 48, 48, static_cast<int>(245 * shade)), 10.0f);
     dl->AddText(font, font->FontSize, ImVec2(p0.x + pad.x, p0.y + pad.y),
-                IM_COL32(255, 255, 255, 255), toastText.c_str(), NULL, wrap);
+                IM_COL32(255, 255, 255, static_cast<int>(255 * shade)), toastText.c_str(), NULL, wrap);
 }
 
 std::string GUI::debugState() {
@@ -208,6 +201,7 @@ std::string GUI::debugState() {
                      : current == playback_screen ? "playback" : "other";
     PlayerModel::Snapshot snap = player.snapshot();
     std::string toastNow = sceKernelGetProcessTimeWide() < toastUntilUs ? toastText : "";
+    const Render::Stats &drawn = Render::stats();
     std::string out = "{\"screen\":" + json_quote(name) +
         ",\"app_paused\":" + (paused ? "true" : "false") +
         ",\"cspot\":" + (cspot_started ? "true" : "false") +
@@ -222,6 +216,11 @@ std::string GUI::debugState() {
         ",\"duration_ms\":" + std::to_string(snap.durationMs) +
         ",\"paused\":" + (snap.paused ? "true" : "false") +
         ",\"volume\":" + std::to_string(snap.volume) + "}" +
+        ",\"render\":{\"frames\":" + std::to_string(drawn.frames) +
+        ",\"draws\":" + std::to_string(drawn.draws) +
+        ",\"vertices\":" + std::to_string(drawn.vertices) +
+        ",\"build_us\":" + std::to_string(buildUs) +
+        ",\"submit_us\":" + std::to_string(submitUs) + "}" +
         ",\"connect\":" + connect.debugJson() +
         ",\"view\":" + (current ? current->debugState() : std::string("{}")) + "}";
     return out;
@@ -247,9 +246,13 @@ bool GUI::debugCommand(const std::string &cmd, const std::string &arg) {
 }
 
 void GUI::start() {
-    InputSnapshot prev = sampleInput();
     int wake = WAKE_FRAMES;
-    uint64_t last_present = 0;
+    // What other threads change on screen.
+    auto shared = [this] {
+        return std::make_tuple(player.version(), connect.version(), screen.load(), cspot_started.load());
+    };
+    auto shown = shared();
+    bool drew = false;   // the last turn drew a frame
 
     while (isRunning) {
         // Debug server requests are answered even while backgrounded.
@@ -260,29 +263,35 @@ void GUI::start() {
         // The next part of a long queue and the sleep timer still run.
         if (paused) {
             static_cast<PlaybackScreen*>(playback_screen)->tickPlayback();
+            clock.update(false, sceKernelGetProcessTimeWide());
+            Input::forget();
             sceKernelDelayThread(100000);
+            wake = WAKE_FRAMES;
+            drew = false;
             continue;
         }
 
+        const uint64_t woke = sceKernelGetProcessTimeWide();
         // Finished network jobs apply their results here, between frames.
         bool changed = net.drainResults();
         changed |= images.drainResults();
+        changed |= SystemGlyphs::update();
         changed |= devkit;
         static_cast<PlaybackScreen*>(playback_screen)->tick();
 
-        uint64_t now = sceKernelGetProcessTimeWide();
-        InputSnapshot cur = sampleInput();
+        const bool input = Input::poll();
         bool dialog = Keyboard::Active();
-        if (cur != prev || inputActive(cur) || changed || dialog || Input::animating()) {
+        auto current_shared = shared();
+        if (input || changed || dialog || current_shared != shown || Input::animating()) {
             wake = WAKE_FRAMES;
         }
-        prev = cur;
+        shown = current_shared;
 
-        // Interaction: render every vsync'd frame (60 fps). Static UI: drop to
-        // ~10 fps full rebuilds (spinners and the scrubber still move).
-        if (wake > 0 || (now - last_present) >= IDLE_FRAME_US) {
+        const uint64_t now = sceKernelGetProcessTimeWide();
+        clock.update(wake > 0 || net.busy() || images.busy(), now);
+        if (wake > 0 || now >= Frames::due()) {
+            Frames::begin();
             // While the IME is up it owns the touch screen and the buttons.
-            SystemGlyphs::update();
             Input::new_frame(!dialog);
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
             ImGui::SetNextWindowSize(ImVec2(960.0f, 544.0f), ImGuiCond_Always);
@@ -301,19 +310,24 @@ void GUI::start() {
             if (player) ImGui::PopStyleVar();
             drawToast();
             ImGui::Render();
+            const uint64_t built = sceKernelGetProcessTimeWide();
             Render::begin_frame();
+            const uint64_t started = sceKernelGetProcessTimeWide();
             Render::draw(ImGui::GetDrawData());
+            const uint64_t submitted = sceKernelGetProcessTimeWide();
+            buildUs += built - now;
+            submitUs += submitted - started;
             Render::end_frame(dialog);
+            Perf::add_frame({now - woke, built - now, started - built, submitted - started,
+                             sceKernelGetProcessTimeWide() - submitted}, drew);
+            drew = true;
             if (dialog) {
                 Keyboard::Poll();
             }
-            last_present = now;
             if (wake > 0) wake--;
         } else {
-            uint64_t nap = MAX_NAP_US;
-            uint64_t until_frame = last_present + IDLE_FRAME_US - now;
-            if (until_frame < nap) nap = until_frame;
-            sceKernelDelayThread(static_cast<SceUInt32>(nap));
+            drew = false;
+            sceKernelDelayThread(static_cast<SceUInt32>(std::min(INPUT_POLL_US, Frames::due() - now)));
         }
     }
 

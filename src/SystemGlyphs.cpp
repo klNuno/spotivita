@@ -8,6 +8,9 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include <utility>
+#include "Frames.h"
+#include "NetWorker.h"
 #include "Render.h"
 #include <Logger.h>
 #include <bitset>
@@ -23,6 +26,10 @@ std::vector<ImWchar> pending;
 std::array<FT_Face, 3> faces{};
 std::array<bool, 3> opened{};
 std::bitset<65536> missing;
+std::bitset<65536> asked;      // waiting or being drawn
+NetWorker worker;
+bool started = false;
+bool drawing = false;          // the worker has some: one batch at a time
 FT_Library library = nullptr;
 int firstIndex[3] = {};
 
@@ -97,86 +104,144 @@ FT_GlyphSlot raster(ImWchar code) {
     }
     return nullptr;
 }
-}  // namespace
 
-void reserve() {
-    auto *atlas = ImGui::GetIO().Fonts;
-    atlas->TexDesiredWidth = 1024;
-    region = atlas->AddCustomRectRegular(cell * columns, cell * (slots / columns));
+// One character, drawn by the worker: the firmware's fonts are read from the
+// console's memory, which took up to a third of a second of one frame.
+struct Sign {
+    ImWchar code = 0;
+    bool found = false;
+    int w = 0, h = 0, top = 0;
+    std::vector<uint8_t> pixels;
+};
+
+Sign draw(ImWchar code) {
+    Sign sign;
+    sign.code = code;
+    const FT_GlyphSlot glyph = raster(code);
+    if (!glyph) return sign;
+    const auto &bitmap = glyph->bitmap;
+    sign.found = true;
+    sign.w = static_cast<int>(bitmap.width);
+    sign.h = static_cast<int>(bitmap.rows);
+    sign.top = glyph->bitmap_top;
+    sign.pixels.resize(static_cast<size_t>(sign.w) * sign.h);
+    for (int row = 0; row < sign.h; ++row) {
+        std::copy_n(bitmap.buffer + row * bitmap.pitch, sign.w, sign.pixels.data() + row * sign.w);
+    }
+    return sign;
 }
 
-void request(unsigned int c) {
-    if (!((c >= 0x3000 && c <= 0x318f) || (c >= 0x3400 && c <= 0x9fff) ||
-          (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff01 && c <= 0xffef))) return;
-    if (!missing[c] && pending.size() < slots && std::find(pending.begin(), pending.end(), c) == pending.end())
-        pending.push_back(static_cast<ImWchar>(c));
+// Puts a glyph in the font's own tables. ImFont::BuildLookupTable makes them
+// again from all its glyphs, three times over for one character.
+void enter(ImFont *font, int *first, int slot, const ImFontGlyph &glyph) {
+    if (*first == 0) {
+        *first = font->Glyphs.Size;
+        // The fallback glyph is a pointer into this array, which must not move.
+        font->Glyphs.reserve(*first + slots);
+        font->FallbackGlyph = font->FindGlyphNoFallback(font->FallbackChar);
+    }
+    const int index = *first + slot;
+    if (index < font->Glyphs.Size) {
+        const unsigned old = font->Glyphs[index].Codepoint;
+        font->IndexLookup[old] = static_cast<ImWchar>(-1);
+        font->IndexAdvanceX[old] = font->FallbackAdvanceX;
+        font->Glyphs[index] = glyph;
+    } else {
+        font->Glyphs.push_back(glyph);
+    }
+    const int code = glyph.Codepoint, known = font->IndexLookup.Size;
+    font->GrowIndex(code + 1);
+    for (int i = known; i < font->IndexAdvanceX.Size; ++i) font->IndexAdvanceX[i] = font->FallbackAdvanceX;
+    font->IndexLookup[code] = static_cast<ImWchar>(index);
+    font->IndexAdvanceX[code] = glyph.AdvanceX;
+    font->Used4kPagesMap[code / 4096 / 8] |= 1 << (code / 4096 % 8);
 }
 
-void update() {
-    if (pending.empty()) return;
+// Between frames only: a draw list holds what this changes.
+void place(const std::vector<Sign> &signs) {
     auto *atlas = ImGui::GetIO().Fonts;
     auto *rect = atlas->GetCustomRectByIndex(region);
     auto *tex = static_cast<vita2d_texture *>(atlas->TexID);
     if (!tex || !rect->IsPacked()) return;
     auto *pixels = static_cast<uint8_t *>(vita2d_texture_get_datap(tex));
     const unsigned stride = vita2d_texture_get_stride(tex);
-    const int count = std::min<int>(pending.size(), 32);
-    // Mutate pixels and glyph indices only between frames, never in a draw list.
     vita2d_wait_rendering_done();
-    for (int n = 0; n < count; ++n) {
-        ImWchar c = pending[n];
-        auto *glyph = raster(c);
-        if (!glyph) {
-            missing.set(c);
+    for (const Sign &sign : signs) {
+        asked.reset(sign.code);
+        if (!sign.found) {
+            missing.set(sign.code);
             continue;
         }
-        int slot = cursor++ % slots;
-        int x = rect->X + cell * (slot % columns);
-        int y = rect->Y + cell * (slot / columns);
-        const auto &bm = glyph->bitmap;
+        const int slot = cursor++ % slots;
+        const int x = rect->X + cell * (slot % columns);
+        const int y = rect->Y + cell * (slot / columns);
         for (int row = 0; row < cell; ++row) {
-            uint8_t *dst = pixels + (y + row) * stride + x * 4;
-            memset(dst, 0, cell * 4);
-            if (row == 0 || row > static_cast<int>(bm.rows)) continue;
-            for (unsigned col = 0; col < bm.width; ++col) {
-                auto *px = dst + (col + 1) * 4;
-                px[0] = px[1] = px[2] = 255;
-                px[3] = bm.buffer[(row - 1) * bm.pitch + col];
-            }
+            uint8_t *dst = pixels + (y + row) * stride + x;
+            memset(dst, 0, cell);
+            if (row == 0 || row > sign.h) continue;
+            memcpy(dst + 1, sign.pixels.data() + (row - 1) * sign.w, sign.w);
         }
         // Regular, small and bold share the same pixels at their own scale.
         for (int i = 0; i < 3; ++i) {
-            ImFont *f = atlas->Fonts[i];
-            if (f->Glyphs.back().Codepoint == '\t') f->Glyphs.pop_back();
-            if (!firstIndex[i]) firstIndex[i] = f->Glyphs.Size;
-            const float scale = f->FontSize / 26.0f;
+            ImFont *font = atlas->Fonts[i];
+            const float scale = font->FontSize / 26.0f;
             ImFontGlyph g{};
-            g.Codepoint = c;
+            g.Codepoint = sign.code;
             g.Visible = true;
             g.AdvanceX = 23.0f * scale;
-            g.X0 = (22 - static_cast<int>(bm.width)) * scale * 0.5f;
-            g.X1 = g.X0 + bm.width * scale;
-            g.Y0 = (21 - glyph->bitmap_top) * scale;
-            g.Y1 = g.Y0 + bm.rows * scale;
+            g.X0 = (22 - sign.w) * scale * 0.5f;
+            g.X1 = g.X0 + sign.w * scale;
+            g.Y0 = (21 - sign.top) * scale;
+            g.Y1 = g.Y0 + sign.h * scale;
             g.U0 = (x + 1) * atlas->TexUvScale.x;
-            g.U1 = (x + 1 + bm.width) * atlas->TexUvScale.x;
+            g.U1 = (x + 1 + sign.w) * atlas->TexUvScale.x;
             g.V0 = (y + 1) * atlas->TexUvScale.y;
-            g.V1 = (y + 1 + bm.rows) * atlas->TexUvScale.y;
-            int index = firstIndex[i] + slot;
-            if (index == f->Glyphs.Size) f->Glyphs.push_back(g);
-            else f->Glyphs[index] = g;
+            g.V1 = (y + 1 + sign.h) * atlas->TexUvScale.y;
+            enter(font, &firstIndex[i], slot, g);
         }
     }
-    for (int i = 0; i < 3; ++i) {
-        ImFont *font = atlas->Fonts[i];
-        font->IndexLookup.resize(0);
-        font->IndexAdvanceX.resize(0);
-        font->BuildLookupTable();
+}
+}  // namespace
+
+int reserve() {
+    auto *atlas = ImGui::GetIO().Fonts;
+    atlas->TexDesiredWidth = 1024;
+    region = atlas->AddCustomRectRegular(cell * columns, cell * (slots / columns));
+    return region;
+}
+
+void reserved(int rect) { region = rect; }
+
+void request(unsigned int c) {
+    if (!((c >= 0x3000 && c <= 0x318f) || (c >= 0x3400 && c <= 0x9fff) ||
+          (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff01 && c <= 0xffef))) return;
+    if (missing[c] || asked[c] || pending.size() >= slots) return;
+    asked.set(c);
+    pending.push_back(static_cast<ImWchar>(c));
+    Frames::within(0);
+}
+
+bool update() {
+    if (!pending.empty() && !drawing) {
+        if (!started) worker.start("glyphs");
+        started = drawing = true;
+        const size_t count = std::min<size_t>(pending.size(), 16);
+        std::vector<ImWchar> codes(pending.begin(), pending.begin() + count);
+        pending.erase(pending.begin(), pending.begin() + count);
+        worker.post([codes = std::move(codes)] {
+            std::vector<Sign> signs;
+            for (ImWchar code : codes) signs.push_back(draw(code));
+            worker.deliver([signs = std::move(signs)] {
+                drawing = false;
+                place(signs);
+            });
+        });
     }
-    pending.erase(pending.begin(), pending.begin() + count);
+    return started && worker.drainResults();
 }
 
 void shutdown() {
+    if (drawing) return;   // the worker still reads the fonts
     for (auto face : faces) if (face) FT_Done_Face(face);
     if (library) FT_Done_FreeType(library);
 }

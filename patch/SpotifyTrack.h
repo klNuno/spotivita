@@ -3,11 +3,9 @@
 
 #include <memory>
 #include <vector>
-#include <iostream>
 #include "MercuryManager.h"
 #include "Utils.h"
 #include "MercuryResponse.h"
-#include <fstream>
 #include "Crypto.h"
 #include <functional>
 #include "ChunkedAudioStream.h"
@@ -41,8 +39,9 @@ private:
     std::shared_ptr<MercuryManager> manager;
     void trackInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
     void episodeInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
-    void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, int32_t trackDuration, uint32_t position_ms, bool isPaused);
+    void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused);
     void sendKeyRequest();
+    void openStream();
     void onAudioKey(bool success, const std::vector<uint8_t> &res);
     void fail(const spotivita::TrackFailure &failure);
     void publishInfo(const TrackInfo &simpleTrackInfo);
@@ -55,11 +54,8 @@ private:
     std::vector<uint8_t> currentChunkData;
     std::vector<uint8_t> currentChunkHeader;
 
-    // Arguments of the key request, kept for its retries.
+    // Argument of the key request, kept for its retries.
     std::vector<uint8_t> keyTrackId;
-    int32_t keyTrackDuration = 0;
-    uint32_t keyPositionMs = 0;
-    bool keyPaused = false;
     int keyAttempts = 0;
     int keyFailures = 0;
 public:
@@ -77,7 +73,7 @@ public:
     // Spotivita
     std::vector<uint8_t> gid;            // queue gid this track was loaded for
     std::atomic<uint32_t> loadId{0};     // set by the player's TrackSlots
-    std::atomic<bool> keyReady{false};   // key arrived and audioStream exists
+    std::atomic<bool> keyReady{false};   // audioStream has its key
     std::atomic<bool> failed{false};     // gave up: see failureCallback
     // Kept for a preloaded track, which reports it only once it plays.
     TrackInfo info;
@@ -86,7 +82,8 @@ public:
     std::atomic<uint32_t> durationMs{0};
     std::atomic<uint32_t> positionBaseMs{0};
     std::atomic<uint64_t> pcmBytes{0};
-    std::atomic<bool> nearEndSent{false};
+    std::atomic<bool> preloadAsked{false};
+    std::atomic<uint64_t> preloadSince{0};   // pcmBytes when the queue changed
     // Key retries and failures, on the cspot thread. Must not delete the track.
     std::function<void(const spotivita::TrackFailure &)> failureCallback;
     // The failure that made `failed` true (cspot thread).

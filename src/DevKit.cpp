@@ -1,6 +1,7 @@
 #include "DevKit.h"
 
 // Standard headers stay outside the #ifdef: cpplint does not look inside it.
+#include <atomic>
 #include <condition_variable>  // NOLINT
 #include <cstdint>
 #include <cstdlib>
@@ -9,7 +10,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>  // NOLINT
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,15 +22,22 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/net/net.h>
+#include <psp2/net/netctl.h>
+#include <psp2/power.h>
+#include <psp2/registrymgr.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <sstream>
 #include <Logger.h>
 #include "Gui.h"
 #include "GuiUtils.h"
 #include "Input.h"
+#include "Perf.h"
+#include "Threads.h"
 #include "Utils.h"
 
 bool devkit_drop_link(bool writeOnly);   // main.cpp
@@ -186,6 +193,72 @@ uint32_t buttonMask(const std::string &names) {
     return mask;
 }
 
+std::atomic<int> g_kickMs{0};
+
+// One byte to the router now and then, to the port that drops what it gets:
+// does sending keep the console's radio from sleeping through what it receives?
+void *kickMain(void *) {
+    Threads::enter("devkit");
+    SceNetCtlInfo info{};
+    sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_DEFAULT_ROUTE, &info);
+    sockaddr_in router{};
+    router.sin_family = AF_INET;
+    router.sin_port = htons(9);
+    router.sin_addr.s_addr = inet_addr(info.default_route);
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    while (g_kickMs > 0) {
+        sendto(fd, "", 1, 0, reinterpret_cast<sockaddr *>(&router), sizeof(router));
+        sceKernelDelayThread(g_kickMs * 1000);
+    }
+    close(fd);
+    g_kickMs = -1;
+    return nullptr;
+}
+
+// wifi: the link and the console's settings about it. wifi kick MS (0: off).
+std::string wifi(const std::string &sub, int value) {
+    if (sub == "kick") {
+        const bool running = g_kickMs > 0;
+        g_kickMs = value;
+        if (value > 0 && !running) start_pthread(kickMain, nullptr, 0x4000);
+        return "OK\n";
+    }
+    if (sub == "using") return "OK " + std::to_string(scePowerSetUsingWireless(value ? SCE_TRUE : SCE_FALSE)) + "\n";
+    std::string out = "OK {";
+    auto info = [&out](const char *name, int code) {
+        SceNetCtlInfo i{};
+        const int err = sceNetCtlInetGetInfo(code, &i);
+        out += std::string("\"") + name + "\":" + std::to_string(err < 0 ? err : static_cast<int>(i.channel)) + ",";
+    };
+    info("rssi_dbm", SCE_NETCTL_INFO_GET_RSSI_DBM);
+    info("rssi_percent", SCE_NETCTL_INFO_GET_RSSI_PERCENTAGE);
+    info("channel", SCE_NETCTL_INFO_GET_CHANNEL);
+    for (const char *name : {"wifi_power_save", "wlan_power_save", "power_save", "wifi_flag"}) {
+        for (const char *place : {"/CONFIG/NET", "/CONFIG/NET/", "/CONFIG/POWER_SAVING", "/CONFIG/SYSTEM"}) {
+            int found = 0;
+            const int err = sceRegMgrGetKeyInt(place, name, &found);
+            if (err >= 0) out += std::string("\"") + place + " " + name + "\":" + std::to_string(found) + ",";
+        }
+    }
+    return out + "\"using\":" + std::to_string(scePowerGetUsingWireless()) + "}\n";
+}
+
+// dns NAME [TIMEOUT RETRY]: what a lookup says and how long it takes, with the
+// limits the console's resolver gets (0 0: its own, those of gethostbyname).
+std::string dns(const std::string &name, int timeout, int retry) {
+    const int id = sceNetResolverCreate("devkit", nullptr, 0);
+    if (id < 0) return "ERR " + std::to_string(id) + "\n";
+    SceNetInAddr address{};
+    const uint64_t from = sceKernelGetProcessTimeWide();
+    const int found = sceNetResolverStartNtoa(id, name.c_str(), &address, timeout, retry, 0);
+    const uint64_t took = sceKernelGetProcessTimeWide() - from;
+    sceNetResolverDestroy(id);
+    struct in_addr ip;
+    ip.s_addr = address.s_addr;
+    return "OK {\"found\":" + std::to_string(found) + ",\"ms\":" + std::to_string(took / 1000) +
+           ",\"address\":\"" + inet_ntoa(ip) + "\"}\n";
+}
+
 // One client connection: commands until it closes. Returns false to stop.
 void serve(int fd) {
     std::string line;
@@ -203,6 +276,19 @@ void serve(int fd) {
         } else if (cmd == "state") {
             std::string s = callOnGui([] { return g_gui->debugState(); });
             sendText(fd, "OK " + s + "\n");
+        } else if (cmd == "perf") {
+            std::string s = callOnGui([] { return Perf::report(); });
+            sendText(fd, "OK " + s + "\n");
+        } else if (cmd == "dns") {
+            std::string name;
+            int timeout = 0, retry = 0;
+            in >> name >> timeout >> retry;
+            sendText(fd, dns(name, timeout, retry));
+        } else if (cmd == "wifi") {
+            std::string sub;
+            int value = 0;
+            in >> sub >> value;
+            sendText(fd, wifi(sub, value));
         } else if (cmd == "tap") {
             int x = 0, y = 0;
             in >> x >> y;
@@ -332,6 +418,7 @@ void serve(int fd) {
 }
 
 void *serverMain(void *) {
+    Threads::enter("devkit");
     int listener = socket(AF_INET, SOCK_STREAM, 0);
     if (listener < 0) {
         CSPOT_LOG(error, "devkit: socket failed");

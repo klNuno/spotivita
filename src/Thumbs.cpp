@@ -1,10 +1,9 @@
 #include "Thumbs.h"
+#include "CliFile.h"
 #include "NetWorker.h"
 #include "Utils.h"
-#include <psp2/io/dirent.h>
-#include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
-#include <Logger.h>
+#include <psp2/kernel/processmgr.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +16,7 @@ namespace {
 const char *THUMB_DIR = "ux0:data/cspot/thumbs";
 // Textures kept: a 96 px thumbnail is 36 KB of GPU memory.
 const size_t THUMB_KEEP = 96;
-const int THUMB_DIR_MAX_FILES = 800;
+const size_t THUMB_DIR_MAX_FILES = 800;
 
 // Covers from pickasso all end in "/en" or "/fr", so the file name is a hash
 // of the whole URL, not its last segment.
@@ -32,65 +31,69 @@ std::string thumbPath(const std::string &url) {
     return std::string(THUMB_DIR) + "/" + name;
 }
 
-bool readFile(const std::string &path, std::string *out) {
-    FILE *f = fopen(path.c_str(), "rb");
-    if (!f) return false;
-    char buf[8192];
-    size_t n;
-    out->clear();
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out->append(buf, n);
-    fclose(f);
-    return !out->empty();
-}
-
 }  // namespace
 
 ThumbCache::~ThumbCache() {
     for (auto &e : entries_) Render::free_texture(e.second.tex);
 }
 
-vita2d_texture *ThumbCache::get(const std::string &url, int maxSide) {
-    if (url.empty()) return nullptr;
+Thumb ThumbCache::get(const std::string &url, int maxSide) {
+    if (url.empty()) return {};
+    const Entry &e = load(url, maxSide);
+    if (e.tex != nullptr) return {e.tex, -1};
+    return {nullptr, static_cast<int>((sceKernelGetProcessTimeWide() - e.askedAtUs) / 1000)};
+}
+
+ImU32 ThumbCache::tint(const std::string &url, int maxSide) {
+    return url.empty() ? 0 : load(url, maxSide).tint;
+}
+
+ThumbCache::Entry &ThumbCache::load(const std::string &url, int maxSide) {
     std::string key = std::to_string(maxSide) + ":" + url;
-    auto it = entries_.find(key);
-    if (it != entries_.end()) {
-        it->second.used = frame_;
-        return it->second.tex;
-    }
+    const uint64_t now = sceKernelGetProcessTimeWide();
     Entry &e = entries_[key];
     e.used = frame_;
+    if (e.askedAtUs == 0) e.askedAtUs = now;
+    if (e.tex == nullptr && !e.loading && now >= e.retryAtUs) {
+        e.loading = true;
+        fetch(key, url, maxSide);
+    }
+    return e;
+}
+
+void ThumbCache::fetch(const std::string &key, const std::string &url, int maxSide) {
     NetWorker *w = worker_;
     worker_->post([this, w, key, url, maxSide] {
         std::string bytes;
         std::string path = thumbPath(url);
-        bool cached = readFile(path, &bytes);
+        bool cached = read_file(path, &bytes);
         if (!cached) {
             uint8_t *buf = nullptr;
             int len = image_get(url.c_str(), &buf);
             if (len > 0 && buf != nullptr) bytes.assign(reinterpret_cast<char*>(buf), len);
             free(buf);
         }
-        int iw = 0, ih = 0;
-        uint8_t *rgba = bytes.empty() ? nullptr
-            : decode_image(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), maxSide, &iw, &ih);
-        if (rgba != nullptr && !cached) {
+        Picture image = decode_image(bytes, maxSide);
+        if (!image.empty() && !cached) {
             sceIoMkdir(THUMB_DIR, 0777);
-            FILE *f = fopen(path.c_str(), "wb");
-            if (f) {
-                fwrite(bytes.data(), 1, bytes.size(), f);
-                fclose(f);
-            }
+            CliFile().writeFile(path, bytes);
         }
-        w->deliver([this, key, rgba, iw, ih] {
+        const Color tint = coverTint(image);
+        w->deliver([this, key, tint, image = std::move(image)] {
             auto found = entries_.find(key);
-            if (found != entries_.end()) {
-                found->second.loading = false;
-                if (rgba != nullptr) found->second.tex = Render::texture_from_rgba(rgba, iw, ih);
+            if (found == entries_.end()) return;
+            Entry &e = found->second;
+            e.loading = false;
+            e.tex = Render::texture_from_rgba(image.rgba.data(), image.w, image.h);
+            if (e.tex != nullptr) {
+                e.tint = IM_COL32(tint.r, tint.g, tint.b, 255);
+                return;
             }
-            free(rgba);
+            // 1 s, then twice as long each time, up to about a minute.
+            e.retryAtUs = sceKernelGetProcessTimeWide() + (1000000ULL << e.failures);
+            if (e.failures < 6) e.failures++;
         });
     });
-    return nullptr;
 }
 
 void ThumbCache::trim() {
@@ -110,16 +113,4 @@ void ThumbCache::trim() {
     }
 }
 
-void prune_thumb_cache() {
-    SceUID d = sceIoDopen(THUMB_DIR);
-    if (d < 0) return;
-    std::vector<std::string> names;
-    SceIoDirent e;
-    while (sceIoDread(d, &e) > 0) {
-        if (!SCE_S_ISDIR(e.d_stat.st_mode)) names.push_back(e.d_name);
-    }
-    sceIoDclose(d);
-    if (static_cast<int>(names.size()) <= THUMB_DIR_MAX_FILES) return;
-    for (const auto &n : names) sceIoRemove((std::string(THUMB_DIR) + "/" + n).c_str());
-    CSPOT_LOG(info, "thumbnail cache pruned (%d files)", static_cast<int>(names.size()));
-}
+void prune_thumb_cache() { prune_dir(THUMB_DIR, THUMB_DIR_MAX_FILES); }

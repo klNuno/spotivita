@@ -1,6 +1,7 @@
 #pragma once
 
 #include <psp2/appmgr.h>
+#include "Picture.h"
 #include "Render.h"
 #include <string>
 #include <vector>
@@ -26,14 +27,17 @@ typedef std::vector<std::string> Headers;
 
 // GUI thread: PNG/JPEG file to a new texture.
 bool LoadTextureFromFile(const char* filename, vita2d_texture** out_texture, int* out_width, int* out_height);
-// Decode PNG/JPEG to RGBA8 on any thread, shrinking by an integer factor until
-// neither side exceeds max_side. Free the result with free().
-uint8_t *decode_image(const uint8_t *buf, size_t len, int max_side, int *w, int *h);
+// PNG or JPEG file contents, at most maxSide pixels a side (any thread). Empty
+// when they are neither.
+Picture decode_image(const std::string &bytes, int maxSide);
+// A whole file, as CliFile saved it. False when it is missing, unreadable or empty.
+bool read_file(const std::string &path, std::string *out);
+// The files of a directory: all of them, or `name` with what an interrupted
+// save of it left (name.old, name.3.tmp).
+void remove_files(const std::string &dir, const std::string &name = "");
+// Past `keep` files, removes the oldest until half of that is left.
+void prune_dir(const char *dir, size_t keep);
 bool init_network();
-// Synchronous boot-stage marker: appends a line to ux0:data/cspot/stage.txt with
-// sceIo (open/write/close) so the trail survives a hang/GPU-wedge, unlike the
-// buffered text logger. Used to pin down where startup blocks on-device.
-void dbg_mark(const char *s);
 // True when ux0:data/cspot/loopback exists: every listening socket stays on
 // 127.0.0.1 and Zeroconf is skipped. Used under Vita3K, where a socket bound to
 // all interfaces would raise the Windows firewall prompt on the host.
@@ -60,7 +64,6 @@ int download(const char *url, uint8_t **return_buffer, const char *method = "GET
 int spclient_get(const char *url, const std::string &bearer, uint8_t **return_buffer,
                  long *status = nullptr, const char *accept = nullptr,
                  const std::string *body = nullptr, const char *contentType = nullptr);
-// An image over the image worker's own persistent handle (image worker only).
+// An image, over connections of their own (any thread).
 int image_get(const char *url, uint8_t **return_buffer);
-bool cache_cover_art(const std::string &url, const uint8_t *buffer, uint32_t length);
 std::string cover_art_path(const std::string &url);

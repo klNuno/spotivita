@@ -8,6 +8,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/net/netctl.h>
 
 #include <curl/curl.h>
 
@@ -18,7 +19,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>  // NOLINT
@@ -47,6 +47,7 @@
 #include "Login5.h"
 #include "Pairing.h"
 #include "PlaybackScreen.h"
+#include "Threads.h"
 #include "Utils.h"
 #include "VitaAudioSink.h"
 
@@ -78,10 +79,14 @@ std::mutex cspot_cmd_mutex;
 std::deque<std::function<void()>> cspot_cmds;
 
 void queue_cspot(std::function<void()> fn) {
-    std::lock_guard<std::mutex> g(cspot_cmd_mutex);
-    if (cspot_cmds.size() < 32) {
+    {
+        std::lock_guard<std::mutex> g(cspot_cmd_mutex);
+        if (cspot_cmds.size() >= 32) return;
         cspot_cmds.push_back(std::move(fn));
     }
+    // The cspot thread sleeps in updateQueue: a tap must not wait for it.
+    std::shared_ptr<MercuryManager> m = mercuryManager;
+    if (m != nullptr) m->wake();
 }
 
 void run_cspot_cmds() {
@@ -99,10 +104,20 @@ void run_cspot_cmds() {
 // System events
 // ---------------------------------------------------------------------------
 
+// sceAppMgrReceiveEvent does not wait. This often, the app draws again as soon
+// as it comes back to the front.
+constexpr SceUInt APP_EVENT_POLL_US = 200 * 1000;
+// Auto suspend starts at one minute at the shortest.
+constexpr uint64_t POWER_TICK_US = 10 * 1000 * 1000;
+constexpr uint64_t LOG_FLUSH_US = 2 * 1000 * 1000;
+
 // Quit ends the GUI loop; leaving and coming back to the app pauses and
-// resumes drawing. The power tick keeps the console awake while it plays.
+// resumes drawing. The power tick keeps the console awake while it plays and
+// while a login code waits for the phone. Paused, the console may sleep.
 int app_events_main(SceSize, void *argp) {
+    Threads::enter("events");
     GUI *gui = *static_cast<GUI **>(argp);
+    uint64_t tickAt = 0, flushAt = 0;
     while (gui->isRunning) {
         SceAppMgrEvent ev;
         // No pending event leaves ev untouched: only act on a real one.
@@ -118,8 +133,21 @@ int app_events_main(SceSize, void *argp) {
                 gui->paused = false;
             }
         }
-        sceKernelDelayThread(1000 * 1000);
-        sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+        uint64_t now = sceKernelGetProcessTimeWide();
+#ifdef SPOTIVITA_DEVKIT
+        const bool awake = true;   // a console asleep answers no test
+#else
+        const bool awake = gui->player.playing() || !gui->cspot_started;
+#endif
+        if (now >= tickAt && awake) {
+            sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
+            tickAt = now + POWER_TICK_US;
+        }
+        if (now >= flushAt) {
+            flush_logger();   // writes nothing when nothing was logged
+            flushAt = now + LOG_FLUSH_US;
+        }
+        sceKernelDelayThread(APP_EVENT_POLL_US);
     }
     return 0;
 }
@@ -150,6 +178,8 @@ bool begin_login(GUI *gui, std::shared_ptr<LoginBlob> credentials, bool fromCode
     if (!fromCode) {
         pairing::controller().cancel();
     }
+    // Once in, the phone finds the console through Spotify.
+    spotivita_advertise(false);
     gui->set_screen(gui->playback_screen);
     start_cspot_thread(gui);
     return true;
@@ -158,22 +188,27 @@ bool begin_login(GUI *gui, std::shared_ptr<LoginBlob> credentials, bool fromCode
 // Zeroconf login: the Vita answers mDNS and serves /spotify_info; a phone that
 // picks "Spotivita" posts an encrypted blob of stored credentials (authType
 // STORED_SPOTIFY_CREDENTIALS, still accepted by the access point).
-int zeroconf_main(SceSize, void *argp) {
-    GUI *gui = *static_cast<GUI **>(argp);
+void *zeroconf_main(void *arg) {
+    Threads::enter("zeroconf");
+    GUI *gui = static_cast<GUI *>(arg);
     httpServer = std::make_shared<bell::HTTPServer>(2137);
     zeroconfAuth = std::make_shared<ZeroconfAuthenticator>(
         [gui](std::shared_ptr<LoginBlob> b) { begin_login(gui, std::move(b), false); }, httpServer);
     zeroconfAuth->registerHandlers();
     httpServer->listen();  // blocks, serving HTTP until the process exits
-    return 0;
+    return nullptr;
 }
 
 void start_zeroconf_thread(GUI *gui) {
-    if (zeroconf_started.exchange(true)) return;
+    if (zeroconf_started.exchange(true)) {
+        spotivita_advertise(true);   // back from a login that failed
+        return;
+    }
     // 128 KB: the Zeroconf handshake runs a DH exchange and AES on this stack.
-    int id = sceKernelCreateThread("zeroconf", (SceKernelThreadEntry)zeroconf_main, 0x10000100, 0x20000, 0, 0,
-                                   NULL);
-    sceKernelStartThread(id, sizeof(GUI *), &gui);
+    if (!start_pthread(zeroconf_main, gui, 0x20000)) {
+        CSPOT_LOG(error, "Could not start the Zeroconf thread");
+        zeroconf_started = false;
+    }
 }
 
 // spotify.com/pair over curl, with the bundled CA store (download()).
@@ -192,6 +227,7 @@ pairing::HttpReply https_post_form(const std::string &url, const std::string &fo
 }
 
 void *pairing_thread_main(void *arg) {
+    Threads::enter("pairing");
     std::unique_ptr<std::function<void()>> job(static_cast<std::function<void()> *>(arg));
     (*job)();
     return nullptr;
@@ -227,6 +263,23 @@ void setup_pairing(GUI *gui) {
     pairing::controller().configure(std::move(p));
 }
 
+// The reusable credentials of the access point's welcome packet. They replace
+// whatever logged in, for reconnects, login5 and authBlob.json: login5 refuses
+// the ones a phone hands over (error 1, seen on a Vita 2026-12-27). nullptr when
+// the packet has none.
+std::shared_ptr<LoginBlob> keep_reusable(Session *session, const std::vector<uint8_t> &welcome) {
+    pairing::StoredCredentials creds;
+    if (!pairing::parse_ap_welcome(welcome, &creds)) return nullptr;
+    auto stored = std::make_shared<LoginBlob>();
+    stored->username = creds.username;
+    stored->authType = creds.auth_type;
+    stored->authData = creds.auth_data;
+    // MercuryManager logs in again with this after a reconnect.
+    session->authBlob = stored;
+    CSPOT_LOG(info, "Login accepted, reusable credentials received");
+    return stored;
+}
+
 // AP login with a spotify.com/pair access token. The welcome packet carries
 // reusable stored credentials: they replace the token, so reconnects, login5
 // and authBlob.json use them, and the one-hour token is never saved. Returns
@@ -243,19 +296,19 @@ std::shared_ptr<LoginBlob> login_with_token(Session *session, const LoginBlob &t
         CSPOT_LOG(error, "Code login declined by the access point (0x%02x)", reply->command);
         return nullptr;
     }
-    pairing::StoredCredentials creds;
-    if (!pairing::parse_ap_welcome(reply->data, &creds)) {
-        CSPOT_LOG(error, "Code login: no reusable credentials in the welcome packet");
-        return nullptr;
-    }
-    auto stored = std::make_shared<LoginBlob>();
-    stored->username = creds.username;
-    stored->authType = creds.auth_type;
-    stored->authData = creds.auth_data;
-    // MercuryManager logs in again with this after a reconnect.
-    session->authBlob = stored;
-    CSPOT_LOG(info, "Code login accepted, stored credentials received");
+    std::shared_ptr<LoginBlob> stored = keep_reusable(session, reply->data);
+    if (stored == nullptr) CSPOT_LOG(error, "Code login: no reusable credentials in the welcome packet");
     return stored;
+}
+
+// False once the console lost the network it had. A state it never reported is
+// not trusted: the emulator has none.
+bool network_up() {
+    static std::atomic<bool> seen{false};
+    int state = SCE_NETCTL_STATE_DISCONNECTED;
+    const bool up = sceNetCtlInetGetState(&state) >= 0 && state == SCE_NETCTL_STATE_CONNECTED;
+    if (up) seen = true;
+    return up || !seen;
 }
 
 // Connects to an access point and logs in with `blob`. Returns the session
@@ -263,7 +316,10 @@ std::shared_ptr<LoginBlob> login_with_token(Session *session, const LoginBlob &t
 std::unique_ptr<Session> connect_and_login(GUI *gui) {
     // Without network (Wi-Fi off, console just woke up) the connection throws:
     // uncaught, that aborted the whole app. Retry until it comes back.
-    while (gui->isRunning) {
+    for (int failures = 0; gui->isRunning; failures++) {
+        while (gui->isRunning && !network_up()) sceKernelDelayThread(200 * 1000);
+        // A first failure is often one access point: the next try takes another.
+        const int pauseS = failures < 2 ? 1 : 5;
         try {
             auto session = std::make_unique<Session>();
             session->connectWithRandomAp();
@@ -273,14 +329,21 @@ std::unique_ptr<Session> connect_and_login(GUI *gui) {
                 blob = stored;
                 return session;
             }
-            if (session->authenticate(blob).empty()) return nullptr;
+            const std::vector<uint8_t> welcome = session->authenticate(blob);
+            if (welcome.empty()) return nullptr;
+            std::shared_ptr<LoginBlob> stored = keep_reusable(session.get(), welcome);
+            if (stored != nullptr) {
+                blob = stored;
+            } else {
+                CSPOT_LOG(error, "No reusable credentials in the welcome packet, keeping the ones used");
+            }
             return session;
         } catch (const std::exception &e) {
-            CSPOT_LOG(error, "Spotify login failed (%s), retrying in 5 s", e.what());
+            CSPOT_LOG(error, "Spotify login failed (%s), retrying in %d s", e.what(), pauseS);
         } catch (...) {
-            CSPOT_LOG(error, "Spotify login failed, retrying in 5 s");
+            CSPOT_LOG(error, "Spotify login failed, retrying in %d s", pauseS);
         }
-        sceKernelDelayThread(5 * 1000 * 1000);
+        sceKernelDelayThread(pauseS * 1000 * 1000);
     }
     return nullptr;
 }
@@ -297,6 +360,10 @@ void wire_player_events(GUI *gui, const std::shared_ptr<VitaAudioSink> &audioSin
     // drop it on skip or seek, or the old audio keeps playing that long.
     spircController->flushAudio = [audioSink]() { audioSink->flush(); };
     spircController->outputLatencyMs = [audioSink]() { return audioSink->bufferedMs(); };
+    spircController->positionDecoded = [gui, audioSink](uint32_t ms) {
+        gui->player.syncPosition(static_cast<int>(ms), static_cast<int>(audioSink->bufferedMs()));
+    };
+    gui->player.setDecoderClock(true);
 
     spircController->playbackIssue = [gui](const spotivita::PlaybackIssue &issue) {
         gui->player.setIssue(issue.message, issue.stopped);
@@ -362,27 +429,28 @@ void wire_gui_controls(GUI *gui) {
 
 // Spotify retired the keymaster Mercury token endpoint (it now answers
 // {"code":4,"errorDescription":"Invalid request"} for stored-credential
-// sessions). Mint the Web API access token via login5 from the stored
-// credentials instead. Player controls run through spirc and don't need the
-// token, so this blocking fetch happens after they are wired.
-void start_web_api(GUI *gui) {
-    // The net worker re-mints the token through this when it expires (login5
-    // tokens last one hour).
+// sessions), so the Web API token comes from login5 and the stored credentials.
+// The net worker mints it, and again when it expires (one hour): PlaybackScreen
+// asks for the first one and tries again after a failure. The cspot thread
+// stays free to answer the phone meanwhile.
+void wire_web_api(GUI *gui) {
     std::shared_ptr<LoginBlob> creds = blob;
     gui->api.set_user(creds->username);  // needed for the spclient rootlist URL
-    gui->api.set_refresher([creds](int *expiresIn) {
-        return login5_get_access_token(CLIENT_ID_ANDROID, DEVICE_ID, USER_AGENT, creds->username, creds->authData,
-                                       expiresIn);
-    });
-    int expiresIn = 0;
-    std::string accessToken =
-        login5_get_access_token(CLIENT_ID_ANDROID, DEVICE_ID, USER_AGENT, creds->username, creds->authData, &expiresIn);
-    if (!accessToken.empty()) {
-        gui->api.set_token(accessToken, expiresIn);
-    } else {
-        CSPOT_LOG(error, "login5: no Web API token; in-app browsing disabled");
+    if (loopback_mode()) {
+        // The offline harness has a local access point and no login5.
+        gui->api.set_refresher([](int *, bool *refused) {
+            *refused = true;
+            return std::string();
+        });
+        return;
     }
+    gui->api.set_refresher([creds](int *expiresIn, bool *refused) {
+        return login5_get_access_token(CLIENT_ID_ANDROID, DEVICE_ID, USER_AGENT, creds->username, creds->authData,
+                                       expiresIn, refused);
+    });
 }
+
+constexpr uint32_t CSPOT_MAX_WAIT_MS = 250;
 
 // Runs cspot until the app quits.
 void run_player(GUI *gui, std::unique_ptr<Session> session) {
@@ -395,6 +463,7 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
     auto audioSink = std::make_shared<VitaAudioSink>();
 
     mercuryManager = std::make_shared<MercuryManager>(std::move(session));
+    mercuryManager->networkUp = network_up;
     mercuryManager->startTask();
     while (!mercuryManager->isRunning) {
         sceKernelDelayThread(10000);
@@ -403,13 +472,12 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
     spircController = std::make_shared<SpircController>(mercuryManager, blob->username, audioSink);
     wire_player_events(gui, audioSink);
     wire_gui_controls(gui);
+    wire_web_api(gui);
 
-    // Controls are wired: only now is it safe to let the UI call them.
+    // Everything is wired: only now is it safe to let the UI call it.
     // (cspot_started=true with unassigned std::functions = bad_function_call
-    // crash if the user taps a transport button during the login5 fetch.)
+    // crash if the user taps a transport button.)
     gui->cspot_started = true;
-
-    start_web_api(gui);
 
     // Starts listening to what the account's other devices play; it waits for
     // the token on its own.
@@ -426,20 +494,22 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
         // session on its own, so here we just drop the failed dispatch.
         try {
             run_cspot_cmds();
-            mercuryManager->updateQueue();
+            // Sleeps until a packet, a GUI command (queue_cspot) or a runLater
+            // call is due; the limit only bounds the wait for isRunning.
+            mercuryManager->updateQueue(CSPOT_MAX_WAIT_MS);
         } catch (const std::exception &e) {
             CSPOT_LOG(error, "updateQueue exception contained: %s", e.what());
         } catch (...) {
             CSPOT_LOG(error, "updateQueue exception contained (unknown)");
         }
-        sceKernelDelayThread(10000);
     }
 
     spircController->disconnect();
 }
 
-int cspot_main(SceSize, void *argp) {
-    GUI *gui = *static_cast<GUI **>(argp);
+void *cspot_main(void *arg) {
+    Threads::enter("cspot");
+    GUI *gui = static_cast<GUI *>(arg);
     CSPOT_LOG(info, "Creating player");
 
     std::unique_ptr<Session> session = connect_and_login(gui);
@@ -461,15 +531,18 @@ int cspot_main(SceSize, void *argp) {
             start_zeroconf_thread(gui);
         }
     }
-    return 0;
+    return nullptr;
 }
 
 void start_cspot_thread(GUI *gui) {
     // 256 KB: session auth (DH, Shannon), login5 over curl/mbed TLS and the
     // hashcash solver all run on this thread; 64 KB was one deep call away
-    // from a silent stack overflow.
-    int id = sceKernelCreateThread("cspot", (SceKernelThreadEntry)cspot_main, 0x10000100, 0x40000, 0, 0, NULL);
-    sceKernelStartThread(id, sizeof(GUI *), &gui);
+    // from a silent stack overflow. A pthread, because pause and flush notify
+    // the condition variables of the audio queue from here.
+    if (!start_pthread(cspot_main, gui, 0x40000)) {
+        CSPOT_LOG(error, "Could not start the cspot thread");
+        login_running = false;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -512,7 +585,10 @@ void load_config(GUI *gui) {
             configMan->save();
         };
         if (gui->cspot_started) {
-            queue_cspot(apply);
+            queue_cspot([apply] {
+                apply();
+                spircController->prepareNextAgain();
+            });
         } else {
             apply();
         }
@@ -568,7 +644,8 @@ class MenuLogger : public bell::AbstractLogger {
         // One call per line: three separate calls interleaved between threads.
         char msg[768];
         vsnprintf(msg, sizeof(msg), format, args);
-        print_to_menu("%c %s:%d: %s\n", level, base, line, msg);
+        const unsigned ms = static_cast<unsigned>(sceKernelGetProcessTimeWide() / 1000);
+        print_to_menu("%c %u.%03u %s:%d: %s\n", level, ms / 1000, ms % 1000, base, line, msg);
     }
 
  public:
@@ -591,8 +668,11 @@ class MenuLogger : public bell::AbstractLogger {
 std::string spotivita_ap_override() {
     std::string ap;
 #ifdef SPOTIVITA_DEVKIT
-    std::ifstream in("ux0:data/cspot/ap_override");
-    std::getline(in, ap);
+    if (std::FILE *in = std::fopen("ux0:data/cspot/ap_override", "r")) {
+        char line[128];
+        if (std::fgets(line, sizeof line, in) != nullptr) ap = line;
+        std::fclose(in);
+    }
     while (!ap.empty() && isspace(static_cast<unsigned char>(ap.back()))) ap.pop_back();
 #endif
     return ap;
@@ -606,22 +686,27 @@ bool devkit_drop_link(bool writeOnly) {
 }
 #endif
 
+// The library's own prints the exception, in a mangler of 100 KB, to a console
+// that shows nothing. The crash dump names the place all the same.
+void __gnu_cxx::__verbose_terminate_handler() { abort(); }
+
 int main(void) {
     // Create the data dir before opening the log file, otherwise init_logger's
     // fopen fails on a fresh install (the dir does not exist yet).
     sceIoMkdir("ux0:data/cspot", 0777);
     sceIoMkdir("ux0:data/cspot/cache", 0777);
 
-    sceIoRemove("ux0:data/cspot/stage.txt");
-    dbg_mark("01-main-start");
+    sceIoRemove("ux0:data/cspot/stage.txt");   // left by versions up to 0.1.1
 
     init_logger();
     bell::bellGlobalLogger = std::make_shared<MenuLogger>();
     // Before any thread that talks to Spotify: cspot reads it from then on.
     device_id_init();
-    dbg_mark("02-logger");
+    CSPOT_LOG(info, "boot: started");
 
+    Threads::enter("interface");
     GUI gui;
+    gui.clock.update(true, sceKernelGetProcessTimeWide());
 
     if (!init_network()) CSPOT_LOG(error, "Network initialization failed");
     // MUST run before any thread touches curl: curl_easy_init's lazy global
@@ -629,18 +714,17 @@ int main(void) {
     // the first playlist fetch (GUI thread) can race it, corrupting libcurl /
     // mbed TLS global state.
     curl_global_init(CURL_GLOBAL_ALL);
-    dbg_mark("03-network");
+    CSPOT_LOG(info, "boot: network");
 
     start_app_events_thread(&gui);
-    dbg_mark("04-watchdog");
 
     load_config(&gui);
     setup_pairing(&gui);
-    dbg_mark("05-config");
+    CSPOT_LOG(info, "boot: settings");
 
     gui.init();
     DevKit::start(&gui);
-    dbg_mark("06-gui-init-done");
+    CSPOT_LOG(info, "boot: interface");
 
     std::shared_ptr<LoginBlob> saved = load_saved_login();
     if (saved != nullptr) {
@@ -655,9 +739,6 @@ int main(void) {
             start_zeroconf_thread(&gui);
         }
     }
-    dbg_mark(saved != nullptr ? "07-thread-autologin" : "07-thread-zeroconf");
-
-    dbg_mark("08-pre-gui-start");
     gui.start();  // returns when the watchdog sets isRunning=false (quit/logout)
 
     // Do NOT gracefully join the worker threads here. On shutdown the cspot

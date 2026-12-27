@@ -112,6 +112,11 @@ void API::set_refresher(TokenRefresher refresher) {
     refresher_ = std::move(refresher);
 }
 
+API::SignIn API::sign_in() {
+    if (!bearer(false).empty()) return SignIn::DONE;
+    return refused_ ? SignIn::REFUSED : SignIn::FAILED;
+}
+
 // login5 tokens last one hour. The old code minted one at login and never
 // again, so every browse call silently failed with 401 an hour into a session.
 std::string API::bearer(bool forceRefresh) {
@@ -129,7 +134,9 @@ std::string API::bearer(bool forceRefresh) {
         return token_;
     }
     int expiresIn = 0;
-    std::string fresh = refresher(&expiresIn);
+    bool refused = false;
+    std::string fresh = refresher(&expiresIn, &refused);
+    refused_ = refused;
     if (fresh.empty()) {
         CSPOT_LOG(error, "token refresh failed, keeping the old token");
         std::lock_guard<std::mutex> g(mutex_);
@@ -270,8 +277,9 @@ ApiResult API::get_liked_page(const std::string &pageToken, int limit) {
 }
 
 // One playlist (protobuf): attributes carry the name, contents the item URIs.
-ApiResult API::get_playlist(const std::string &playlistId) {
-    return spclient(SPCLIENT_BASE "/playlist/v2/playlist/" + playlistId);
+ApiResult API::get_playlist(const std::string &playlistId, int songs) {
+    const std::string part = songs > 0 ? "?from=0&length=" + std::to_string(songs) : "";
+    return spclient(SPCLIENT_BASE "/playlist/v2/playlist/" + playlistId + part);
 }
 
 // Many entities in one request, the way the official clients load a list:

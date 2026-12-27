@@ -1,5 +1,6 @@
 #include "PlaybackScreen.h"
 #include "Font.h"
+#include "Frames.h"
 #include "Gui.h"
 #include "GuiUtils.h"
 #include "Input.h"
@@ -8,6 +9,7 @@
 #include "Config.h"
 #include "CliFile.h"
 #include "Catalog.h"
+#include "Mosaic.h"
 #include "Proto.h"
 #include "ScreenUtil.h"
 #include "Thumbs.h"
@@ -95,8 +97,20 @@ const char *const kSortKeys[SORT_COUNT] = {
 const char *const kSortShort[SORT_COUNT] = {
     "Custom", "Title", "Artist", "Album", "Added", "Duration",
 };
-const int COVER_MAX_SIDE = 256;
-const int COVER_CACHE_MAX_FILES = 400;
+// Into a song, after its own requests: the next one's cover.
+const int NEXT_COVER_MS = 12000;
+// Files of 640 px covers, about 90 KB each.
+const size_t COVER_CACHE_MAX_FILES = 200;
+// Behind a page whose picture does not exist: Spotify's #535353.
+const ImU32 BLANK_TINT = IM_COL32(83, 83, 83, 255);
+// Songs read to make the picture of a playlist without one, and the wait after
+// a failure.
+const size_t PICTURE_SONGS = 100;
+const uint64_t PICTURE_RETRY_US = 10000000ULL;
+// The same for the song of another device.
+const uint64_t REMOTE_RETRY_US = 2000000ULL;
+// Waits double after each failure, this many times.
+const int RETRY_DOUBLINGS = 5;
 // Consecutive spclient failures before a name/metadata burst gives up: past
 // that the network is down and grinding on only starves Mercury.
 const int MAX_FAIL_STREAK = 5;
@@ -109,6 +123,8 @@ const int PREV_RESTART_MS = 3000;
 // This Vita started playing last, yet the other device still plays after this
 // long: Spotify did not stop it, so the app asks it to pause.
 const uint64_t TAKEOVER_GRACE_US = 4000000ULL;
+// How long Spotify may take to learn that this Vita plays.
+const uint64_t OWN_START_US = 6000000ULL;
 
 const char *START_GROUP = "spotify:start-group:";
 const char *END_GROUP = "spotify:end-group:";
@@ -177,18 +193,12 @@ struct LibraryBuild {
 LibraryBuild loadPlaylistCache() {
     LibraryBuild out;
     std::string buf;
-    FILE* f = fopen(PLAYLIST_CACHE_PATH, "rb");
-    if (!f) return out;
-    char chunk[4096];
-    size_t n;
-    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) buf.append(chunk, n);
-    fclose(f);
+    if (!read_file(PLAYLIST_CACHE_PATH, &buf)) return out;
     cJSON* root = cJSON_Parse(buf.c_str());
     if (!root) return out;
     cJSON* entries = cJSON_IsArray(root) ? root : cJSON_GetObjectItem(root, "entries");
-    int c = cJSON_IsArray(entries) ? cJSON_GetArraySize(entries) : 0;
-    for (int i = 0; i < c; i++) {
-        cJSON* it = cJSON_GetArrayItem(entries, i);
+    cJSON* it = nullptr;
+    cJSON_ArrayForEach(it, entries) {
         cJSON* nm = cJSON_GetObjectItem(it, "name");
         if (!cJSON_IsString(nm) || !nm->valuestring) continue;
         cJSON* pa = cJSON_GetObjectItem(it, "parent");
@@ -196,10 +206,15 @@ LibraryBuild loadPlaylistCache() {
         if (parent < -1 || parent >= static_cast<int>(out.folders.size())) parent = -1;
         cJSON* ur = cJSON_GetObjectItem(it, "uri");
         cJSON* fo = cJSON_GetObjectItem(it, "folder");
+        cJSON* im = cJSON_GetObjectItem(it, "image");
         if (cJSON_IsString(ur) && ur->valuestring) {
             cJSON* len = cJSON_GetObjectItem(it, "n");
             out.addPlaylist(ur->valuestring, nm->valuestring, parent,
                             cJSON_IsNumber(len) ? len->valueint : 0);
+            if (cJSON_IsString(im) && im->valuestring) {
+                out.playlists.back().imageUrl = im->valuestring;
+                out.playlists.back().picture.known = true;
+            }
         } else if (cJSON_IsString(fo) && fo->valuestring) {
             out.startFolder(fo->valuestring, nm->valuestring, parent);
         }
@@ -208,8 +223,8 @@ LibraryBuild loadPlaylistCache() {
     return out;
 }
 
-void savePlaylistCache(const std::vector<Folder>& folders, const std::vector<Playlist>& pls,
-                       const std::vector<LibraryEntry>& order) {
+std::string playlistCache(const std::vector<Folder>& folders, const std::vector<Playlist>& pls,
+                          const std::vector<LibraryEntry>& order) {
     cJSON* root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "v", 2);
     cJSON* entries = cJSON_CreateArray();
@@ -230,57 +245,29 @@ void savePlaylistCache(const std::vector<Folder>& folders, const std::vector<Pla
             cJSON_AddStringToObject(o, "name", p.name.c_str());
             cJSON_AddNumberToObject(o, "parent", p.folder);
             if (p.length > 0) cJSON_AddNumberToObject(o, "n", p.length);
+            if (!p.imageUrl.empty()) cJSON_AddStringToObject(o, "image", p.imageUrl.c_str());
         }
         cJSON_AddItemToArray(entries, o);
     }
     cJSON_AddItemToObject(root, "entries", entries);
     char* txt = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    if (!txt) return;
-    FILE* f = fopen(PLAYLIST_CACHE_PATH, "wb");
-    if (f) {
-        fwrite(txt, 1, strlen(txt), f);
-        fclose(f);
-    }
+    std::string out = txt ? txt : "";
     free(txt);
+    return out;
 }
 
-bool readWholeFile(const std::string &path, std::string *out) {
-    FILE *f = fopen(path.c_str(), "rb");
-    if (!f) return false;
-    char buf[8192];
-    size_t n;
-    out->clear();
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out->append(buf, n);
-    fclose(f);
-    return !out->empty();
-}
-
-// Keeps the cover cache bounded: past the limit it is simply emptied (covers
-// are re-downloaded on demand, and sorting by age would cost a stat per file).
-void pruneCoverCache() {
-    SceUID d = sceIoDopen(COVER_CACHE_DIR);
-    if (d < 0) return;
-    std::vector<std::string> names;
-    SceIoDirent e;
-    while (sceIoDread(d, &e) > 0) {
-        if (!SCE_S_ISDIR(e.d_stat.st_mode)) names.push_back(e.d_name);
-    }
-    sceIoDclose(d);
-    if (static_cast<int>(names.size()) <= COVER_CACHE_MAX_FILES) return;
-    for (const auto &n : names) {
-        sceIoRemove((std::string(COVER_CACHE_DIR) + "/" + n).c_str());
-    }
-    CSPOT_LOG(info, "cover cache pruned (%d files)", static_cast<int>(names.size()));
-}
-
-// ListAttributes, shared by a playlist and its decorated rootlist entry.
+// The picture its owner chose, from ListAttributes (picture_size=13 { size=1,
+// url=2 }, or picture=3, a file id), shared by a playlist and its decorated
+// rootlist entry.
 std::string playlistPicture(const PbField &attributes) {
     for (const auto &pic : pbLenFields(attributes, 13)) {
         auto url = pbLenFields(pic, 2);
         if (!url.empty()) return pbString(url[0]);
     }
-    return {};
+    auto id = pbLenFields(attributes, 3);
+    if (id.empty() || id[0].second != 20) return {};
+    return "https://i.scdn.co/image/" + bytes_to_hex(pbString(id[0]));
 }
 
 // Rootlist (SelectedListContent, decorated): contents=5 { items=3 { uri=1 },
@@ -335,7 +322,9 @@ LibraryBuild parseRootlist(const std::string &body) {
             }
             seen++;
             b.addPlaylist(u, name, b.current, length);
-            b.playlists.back().imageUrl = picture;
+            Playlist &added = b.playlists.back();
+            added.imageUrl = picture;
+            added.picture.known = added.picture.own = !picture.empty();
         }
     }
     return b;
@@ -471,7 +460,7 @@ void saveTrackCache(const std::string &uri, const std::vector<TrackRow> &rows) {
 std::vector<TrackRow> loadTrackCache(const std::string &uri) {
     std::vector<TrackRow> rows;
     std::string buf;
-    if (!readWholeFile(trackCachePath(uri), &buf)) return rows;
+    if (!read_file(trackCachePath(uri), &buf)) return rows;
     size_t nl = buf.find('\n');
     if (nl == std::string::npos || buf.compare(0, nl, "spotivita-tracks 2") != 0) return rows;
     size_t p = nl + 1;
@@ -501,26 +490,11 @@ std::vector<TrackRow> loadTrackCache(const std::string &uri) {
     return rows;
 }
 
-// Unlinking the account drops the lists of the old one.
-void clearTrackCache() {
-    SceUID d = sceIoDopen(TRACK_CACHE_DIR);
-    if (d < 0) return;
-    std::vector<std::string> names;
-    SceIoDirent e;
-    while (sceIoDread(d, &e) > 0) {
-        if (!SCE_S_ISDIR(e.d_stat.st_mode)) names.push_back(e.d_name);
-    }
-    sceIoDclose(d);
-    for (const auto &n : names) {
-        sceIoRemove((std::string(TRACK_CACHE_DIR) + "/" + n).c_str());
-    }
-}
-
 // Sort choices: {"<playlist uri>": [mode, descending]}.
 std::map<std::string, std::pair<int, bool>> loadSortPrefs() {
     std::map<std::string, std::pair<int, bool>> out;
     std::string buf;
-    if (!readWholeFile(SORT_PREFS_PATH, &buf)) return out;
+    if (!read_file(SORT_PREFS_PATH, &buf)) return out;
     cJSON *root = cJSON_Parse(buf.c_str());
     for (cJSON *it = root ? root->child : nullptr; it != nullptr; it = it->next) {
         if (!cJSON_IsArray(it) || cJSON_GetArraySize(it) < 2 || it->string == nullptr) continue;
@@ -532,7 +506,7 @@ std::map<std::string, std::pair<int, bool>> loadSortPrefs() {
     return out;
 }
 
-void saveSortPrefs(const std::map<std::string, std::pair<int, bool>> &prefs) {
+std::string sortPrefsJson(const std::map<std::string, std::pair<int, bool>> &prefs) {
     cJSON *root = cJSON_CreateObject();
     for (const auto &p : prefs) {
         cJSON *a = cJSON_CreateArray();
@@ -542,13 +516,9 @@ void saveSortPrefs(const std::map<std::string, std::pair<int, bool>> &prefs) {
     }
     char *txt = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
-    if (!txt) return;
-    FILE *f = fopen(SORT_PREFS_PATH, "wb");
-    if (f) {
-        fwrite(txt, 1, strlen(txt), f);
-        fclose(f);
-    }
+    std::string out = txt ? txt : "";
     free(txt);
+    return out;
 }
 
 // ASCII case-insensitive; other bytes compare as they are.
@@ -619,11 +589,8 @@ std::string listSummary(size_t count, int64_t totalMs) {
 
 }  // namespace
 
-PlaybackScreen::PlaybackScreen(GUI *gui) : Screen(gui), thumbs(&gui->images) {
-    int w = 0, h = 0;
-    LoadTextureFromFile("app0:cover_art.png", &placeholder_tex, &w, &h);
-    cover_art_tex = placeholder_tex;
-
+PlaybackScreen::PlaybackScreen(GUI *gui)
+    : Screen(gui), songCovers(&gui->api, &gui->net), lastTint(BLANK_TINT), thumbs(&gui->images) {
     // Cached library: it shows at once, and tick() refreshes it once the token
     // exists (a playlist made on the phone since the last run shows up then).
     saved = loadTrackCache(SAVED_FILE);
@@ -635,38 +602,54 @@ PlaybackScreen::PlaybackScreen(GUI *gui) : Screen(gui), thumbs(&gui->images) {
     if (haveCache) {
         libraryState = LoadState::LOADED;
     }
-    gui->net.post([] { pruneCoverCache(); });
+    gui->net.post([] { prune_dir(COVER_CACHE_DIR, COVER_CACHE_MAX_FILES); });
     gui->images.post([] { prune_thumb_cache(); });
 }
 
 PlaybackScreen::~PlaybackScreen() {
-    if (cover_art_tex != placeholder_tex) {
-        Render::free_texture(cover_art_tex);
-    }
-    Render::free_texture(placeholder_tex);
+    release(&cover);
 }
 
 void PlaybackScreen::tick() {
-    PlayerModel::Snapshot snap = gui->player.snapshot();
-    bool remoteNow = remoteShown(snap);
+    gui->player.refresh(&local);
+    const bool remoteNow = remoteShown(local);
     // Album and artists of the track shown, for the cover and its buttons.
-    std::string nowUri = remoteNow ? remote.trackUri : snap.uri;
+    const std::string &nowUri = remoteNow ? remote.trackUri : local.uri;
     if (startsWith(nowUri, SPOTIFY_TRACK_HEADER) && nowUri != nowLinks.uri) {
+        const std::string uri = nowUri;
         nowLinks = TrackLinks();
-        nowLinks.uri = nowUri;
+        nowLinks.uri = uri;
         nowLinks.state = LoadState::LOADING;
         nowPending = 0;
-        fetchLinks(nowUri);
+        fetchLinks(uri);
     }
     thumbs.trim();
-    if (remoteNow) snap = remoteSnapshot();
-    if (snap.imageUrl != coverUrl) {
-        // Never show the previous album while decoding a new one.
-        if (cover_art_tex != placeholder_tex) Render::free_texture(cover_art_tex);
-        cover_art_tex = placeholder_tex;
-        coverUrl.clear();
-        if (!snap.imageUrl.empty()) fetchCover(snap.imageUrl);
+    songCovers.tick();
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (nowUri != coverOf) {
+        coverOf = nowUri;
+        if (!coverLoaded) coverAskedAtUs = now;
     }
+    const std::string imageUrl = remoteNow ? remoteSnapshot().imageUrl : local.imageUrl;
+    if (imageUrl != coverUrl) {
+        // Never show the previous album while decoding a new one.
+        if (coverLoaded) coverAskedAtUs = now;
+        dropCover();
+        coverUrl = imageUrl;
+        coverRetryAtUs = 0;
+        coverFailures = 0;
+        if (!imageUrl.empty()) fetchCover(imageUrl);
+    } else if (coverRetryAtUs != 0 && now >= coverRetryAtUs) {
+        coverRetryAtUs = 0;
+        fetchCover(coverUrl);
+    } else if (!remoteNow) {
+        prepareNextCover();
+    }
+    if (libraryUnsaved && !gui->net.busy()) {
+        libraryUnsaved = false;
+        save(PLAYLIST_CACHE_PATH, playlistCache(folders, playlists, order));
+    }
+    signInWebApi();
     // Once per run, as soon as a token exists: fetch the library, or refresh
     // the cached one.
     if (!libraryRefreshed && gui->api.has_token()) {
@@ -676,6 +659,36 @@ void PlaybackScreen::tick() {
     tickPlayback();
 }
 
+// The memory card takes tens of milliseconds, several frames: never on the GUI
+// thread. One worker thread, so the last save is the one that stays.
+void PlaybackScreen::save(const char *path, std::string data) {
+    if (data.empty()) return;
+    gui->net.post([path, data = std::move(data)] { CliFile().writeFile(path, data); }, true);
+}
+
+// One try used to be all there was: the library then said "Signing in" until
+// the app was closed.
+void PlaybackScreen::signInWebApi() {
+    if (!gui->cspot_started || gui->api.has_token() || webApi == WebApi::ASKING || webApi == WebApi::REFUSED) return;
+    if (sceKernelGetProcessTimeWide() < webApiRetryAtUs) return;
+    webApi = WebApi::ASKING;
+    GUI *g = gui;
+    gui->net.post([this, g] {
+        const API::SignIn result = g->api.sign_in();
+        g->net.deliver([this, result] {
+            if (result == API::SignIn::DONE) {
+                webApi = WebApi::WAITING;
+                webApiFailures = 0;
+                return;
+            }
+            webApi = result == API::SignIn::REFUSED ? WebApi::REFUSED : WebApi::FAILED;
+            // 2 s, then twice as long each time, up to about a minute.
+            webApiRetryAtUs = sceKernelGetProcessTimeWide() + (2000000ULL << webApiFailures);
+            if (webApiFailures < 5) webApiFailures++;
+        });
+    }, true);
+}
+
 void PlaybackScreen::tickPlayback() {
     if (gui->externalQueue.exchange(false)) {
         queueUris.clear();
@@ -683,11 +696,13 @@ void PlaybackScreen::tickPlayback() {
         originalOrder.clear();
         queueNext = 0;
         shuffleOn = false;
+        Frames::within(0);
     }
     if (gui->queueEnded.exchange(false)) {
         continueQueue();
     }
-    PlayerModel::Snapshot snap = gui->player.snapshot();
+    gui->player.refresh(&local);
+    const PlayerModel::Snapshot &snap = local;
     tickConnect(snap);
     if (sleepAtUs == 0 && !sleepEndOfTrack) return;
     bool due = sleepAtUs != 0 && sceKernelGetProcessTimeWide() >= sleepAtUs;
@@ -729,7 +744,10 @@ void PlaybackScreen::setLibrary(std::vector<Folder> f, std::vector<Playlist> p,
             np.tracksState = playlists[i].tracksState;
             np.fresh = playlists[i].fresh;
             np.filter = playlists[i].filter;
-            if (np.imageUrl.empty()) np.imageUrl = playlists[i].imageUrl;
+            if (np.imageUrl.empty()) {
+                np.imageUrl = playlists[i].imageUrl;
+                np.picture = playlists[i].picture;
+            }
         }
         auto pref = sortPrefs.find(np.uri);
         if (pref != sortPrefs.end()) {
@@ -754,39 +772,231 @@ void PlaybackScreen::setLibrary(std::vector<Folder> f, std::vector<Playlist> p,
 
 // ---------------------------------------------------------------- network
 
-void PlaybackScreen::fetchCover(const std::string &url) {
-    coverUrl = url;
+PlaybackScreen::CoverImages PlaybackScreen::coverImages(const std::string &file) {
+    CoverImages out;
+    out.large = decode_image(file, COVER_LARGE);
+    out.pane = shrink(out.large, COVER_PANE);
+    out.mini = shrink(out.pane, COVER_MINI);
+    out.tint = coverTint(out.mini);
+    return out;
+}
+
+PlaybackScreen::Cover PlaybackScreen::upload(const CoverImages &images) {
+    auto texture = [](const Picture &i) { return Render::texture_from_rgba(i.rgba.data(), i.w, i.h); };
+    Cover out;
+    out.large = texture(images.large);
+    out.pane = texture(images.pane);
+    out.mini = texture(images.mini);
+    out.tint = IM_COL32(images.tint.r, images.tint.g, images.tint.b, 255);
+    return out;
+}
+
+void PlaybackScreen::release(Cover *old) {
+    for (auto **texture : {&old->large, &old->pane, &old->mini}) {
+        Render::free_texture(*texture);
+        *texture = nullptr;
+    }
+}
+
+void PlaybackScreen::dropCover() {
+    if (!coverLoaded) return;
+    release(&cover);
+    coverLoaded = false;
+}
+
+bool PlaybackScreen::coverUnknown() const {
+    return remoteMode && !remote.trackUri.empty() &&
+           (remoteTrack.uri != remote.trackUri || !remoteTrack.settled);
+}
+
+Art PlaybackScreen::coverArt(const PlayerModel::Snapshot &snap, vita2d_texture *Cover::*size) const {
+    Art art;
+    if (coverLoaded && !snap.imageUrl.empty()) {
+        art.image = Render::tex_id(cover.*size);
+        art.shade = fade(COL_WHITE, coverIn.at());
+    } else if (!snap.imageUrl.empty() || coverUnknown()) {
+        art.waitedMs = static_cast<int>((sceKernelGetProcessTimeWide() - coverAskedAtUs) / 1000);
+    }
+    return art;
+}
+
+ImU32 PlaybackScreen::pageTint(const PlayerModel::Snapshot &snap) const {
+    return snap.imageUrl.empty() && !coverUnknown() ? BLANK_TINT : lastTint;
+}
+
+Art PlaybackScreen::pictureArt(const std::string &url, int side, Blank blank, int waitedMs) {
+    Art art;
+    art.blank = blank;
+    const Thumb thumb = thumbs.get(url, side);
+    art.image = Render::tex_id(thumb.tex);
+    if (thumb.waitedMs >= 0) art.waitedMs = waitedMs + thumb.waitedMs;
+    return art;
+}
+
+Art PlaybackScreen::songArt(const std::string &uri, const std::string &url) {
+    if (!url.empty()) return pictureArt(url, 96, Blank::SONG);
+    const SongCovers::Answer cover = songCovers.of(uri);
+    Art art = pictureArt(cover.url, 96, Blank::SONG, cover.waitedMs);
+    if (!cover.known) art.waitedMs = cover.waitedMs;
+    return art;
+}
+
+Art PlaybackScreen::listArt(Playlist *list, int side) {
+    if (list->uri == LIKED_SONGS_URI) return iconArt(ICON_FA_HEART, COL_LIKED, COL_WHITE);
+    const bool album = startsWith(list->uri, ALBUM_HEADER);
+    if (!list->picture.known) askPicture(list);
+    Art art = pictureArt(list->imageUrl, side, album ? Blank::ALBUM : Blank::SONG, list->picture.waitedMs);
+    if (list->imageUrl.empty() && !list->picture.known) {
+        art.waitedMs = static_cast<int>((sceKernelGetProcessTimeWide() - list->picture.askedAtUs) / 1000);
+    }
+    return art;
+}
+
+// A playlist whose owner chose no picture: Spotify's applications show the
+// covers of its first four albums.
+void PlaybackScreen::askPicture(Playlist *list) {
+    auto &picture = list->picture;
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (picture.askedAtUs == 0) picture.askedAtUs = now;
+    if (startsWith(list->uri, ALBUM_HEADER)) {
+        // Comes with the track list (ensureTracks).
+        picture.known = !list->imageUrl.empty() || list->tracksState == LoadState::LOADED ||
+                        list->tracksState == LoadState::FAILED;
+        return;
+    }
+    if (picture.asking || now < picture.retryAtUs || !gui->api.has_token()) return;
+    picture.asking = true;
+    std::vector<std::string> songs;
+    for (size_t i = 0; i < list->tracks.size() && i < PICTURE_SONGS; i++) songs.push_back(list->tracks[i].uri);
     GUI *g = gui;
-    gui->net.post([this, g, url] {
-        std::string bytes;
-        std::string path = cover_art_path(url);
-        bool cached = readWholeFile(path, &bytes);
-        if (!cached) {
-            uint8_t *buf = NULL;
-            int len = download(url.c_str(), &buf);
-            if (len > 0 && buf != NULL) bytes.assign(reinterpret_cast<char*>(buf), len);
-            free(buf);
-        }
-        int w = 0, h = 0;
-        uint8_t *rgba = bytes.empty() ? NULL
-            : decode_image(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
-                           COVER_MAX_SIDE, &w, &h);
-        if (rgba != NULL && !cached) {
-            cache_cover_art(url, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
-        }
-        g->net.deliver([this, url, rgba, w, h] {
-            if (rgba != NULL && url == coverUrl) {
-                vita2d_texture *tex = Render::texture_from_rgba(rgba, w, h);
-                if (tex != nullptr) {
-                    if (cover_art_tex != placeholder_tex) {
-                        Render::free_texture(cover_art_tex);
-                    }
-                    cover_art_tex = tex;
+    gui->net.post([this, g, uri = list->uri, songs] {
+        std::vector<std::string> uris = songs, covers;
+        std::string url;
+        bool ok = true, own = false;
+        long status = 0;
+        if (uris.empty()) {
+            const ApiResult answer = g->api.get_playlist(idFromUri(uri, SPOTIFY_PLAYLIST_HEADER), PICTURE_SONGS);
+            ok = answer.ok();
+            status = answer.status;
+            if (ok) {
+                url = parseListHeader(answer.body).picture;
+                own = !url.empty();
+                for (const auto &item : parseListItems(answer.body, PICTURE_SONGS)) {
+                    if (startsWith(item.uri, SPOTIFY_TRACK_HEADER)) uris.push_back(item.uri);
                 }
             }
-            free(rgba);
+        }
+        // The first dozen songs nearly always hold four albums.
+        size_t count = 12;
+        for (size_t at = 0; ok && !own && at < uris.size() && covers.size() < MOSAIC_COVERS; at += count, count = 50) {
+            const std::vector<std::string> batch(uris.begin() + at, uris.begin() + std::min(uris.size(), at + count));
+            const ApiResult answer = g->api.get_tracks_metadata(batch);
+            ok = answer.ok();
+            status = answer.status;
+            if (!ok) break;
+            std::map<std::string, TrackMeta> metas;
+            parseExtendedMetadata(answer.body, &metas);
+            for (const auto &song : batch) addCover(&covers, metas[song].coverUrl);
+        }
+        if (ok && !own) url = playlistMosaic(covers);
+        // Private, deleted: Spotify will not say more later.
+        const bool refused = status >= 400 && status < 500 && status != 401 && status != 408 && status != 429;
+        g->net.deliver([this, uri, url, ok, own, refused] {
+            const int i = findPlaylist(playlists, uri);
+            if (i < 0) return;
+            auto &found = playlists[i].picture;
+            const uint64_t now = sceKernelGetProcessTimeWide();
+            found.asking = false;
+            if (refused) {
+                found.known = true;
+                return;
+            }
+            if (!ok) {
+                found.retryAtUs = now + (PICTURE_RETRY_US << found.failures);
+                if (found.failures < RETRY_DOUBLINGS) found.failures++;
+                return;
+            }
+            found.known = true;
+            found.own = own;
+            if (playlists[i].imageUrl.empty()) found.waitedMs = static_cast<int>((now - found.askedAtUs) / 1000);
+            if (playlists[i].imageUrl == url) return;
+            playlists[i].imageUrl = url;
+            libraryUnsaved |= !playlists[i].external;
         });
     });
+}
+
+// Album covers have one identifier per size, which differ by a prefix. The
+// expanded player needs more pixels than the 300 cspot and the catalog name.
+std::string largeCoverUrl(const std::string &url) {
+    static const std::string normal = "ab67616d00001e02", large = "ab67616d0000b273";
+    size_t at = url.find(normal);
+    return at == std::string::npos ? std::string() : std::string(url).replace(at, normal.size(), large);
+}
+
+// Images worker. The file of a cover, from the card or from Spotify; empty when
+// neither has it.
+std::string coverFile(const std::string &url, bool *cached) {
+    std::string bytes;
+    *cached = read_file(cover_art_path(url), &bytes);
+    if (*cached) return bytes;
+    uint8_t *buf = NULL;
+    int len = image_get(url.c_str(), &buf);
+    if (len > 0 && buf != NULL) bytes.assign(reinterpret_cast<char*>(buf), len);
+    free(buf);
+    return bytes;
+}
+
+// The cover of the song that comes next goes to the card while this one plays,
+// so that it shows with the first sound.
+void PlaybackScreen::prepareNextCover() {
+    if (local.uri.empty() || local.uri == nextCoverAfter || !coverLoaded) return;
+    if (local.positionMs < NEXT_COVER_MS || gui->images.busy()) return;
+    auto next = std::find(queueUris.begin(), queueUris.end(), local.uri);
+    if (next == queueUris.end() || ++next == queueUris.end()) return;
+    const SongCovers::Answer cover = songCovers.of(*next);
+    if (!cover.known) return;
+    nextCoverAfter = local.uri;
+    if (cover.url.empty()) return;
+    const std::string large = largeCoverUrl(cover.url);
+    gui->images.post([url = large.empty() ? cover.url : large] {
+        bool cached = false;
+        const std::string bytes = coverFile(url, &cached);
+        if (!cached && !bytes.empty()) CliFile().writeFile(cover_art_path(url), bytes);
+    });
+}
+
+void PlaybackScreen::fetchCover(const std::string &url) {
+    GUI *g = gui;
+    gui->images.post([this, g, url] {
+        CoverImages images;
+        std::string bytes, file;
+        for (const std::string &from : {largeCoverUrl(url), url}) {
+            if (from.empty()) continue;
+            bool cached = false;
+            bytes = coverFile(from, &cached);
+            images = coverImages(bytes);
+            if (images.large.empty()) continue;
+            if (!cached) file = cover_art_path(from);
+            break;
+        }
+        g->images.deliver([this, url, images = std::move(images)] {
+            if (url != coverUrl) return;
+            if (images.large.empty()) {
+                // 1 s, then twice as long each time, up to about a minute.
+                coverRetryAtUs = sceKernelGetProcessTimeWide() + (1000000ULL << coverFailures);
+                if (coverFailures < 6) coverFailures++;
+                return;
+            }
+            dropCover();
+            cover = upload(images);
+            coverLoaded = true;
+            lastTint = cover.tint;
+            coverIn.start();
+        });
+        // On screen first.
+        if (!file.empty()) CliFile().writeFile(file, bytes);
+    }, true);   // before the thumbnails
 }
 
 void PlaybackScreen::loadLibrary() {
@@ -834,7 +1044,7 @@ void PlaybackScreen::loadLibrary() {
                        std::move(shared->order));
             libraryState = LoadState::LOADED;
             namesLeft = missing;
-            if (missing == 0) savePlaylistCache(folders, playlists, order);
+            if (missing == 0) save(PLAYLIST_CACHE_PATH, playlistCache(folders, playlists, order));
         });
         if (missing == 0) return;
 
@@ -860,7 +1070,10 @@ void PlaybackScreen::loadLibrary() {
                 int i = findPlaylist(playlists, uri);
                 if (i < 0) return;
                 if (!header.name.empty()) playlists[i].name = header.name;
-                if (!header.picture.empty()) playlists[i].imageUrl = header.picture;
+                if (!header.picture.empty()) {
+                    playlists[i].imageUrl = header.picture;
+                    playlists[i].picture.known = playlists[i].picture.own = true;
+                }
                 if (playlists[i].tracks.empty() && !rows.empty()) {
                     playlists[i].tracks = rows;
                     playlists[i].fresh = true;
@@ -871,7 +1084,7 @@ void PlaybackScreen::loadLibrary() {
         g->net.deliver([this, gen] {
             if (gen != libraryGen) return;
             namesLeft = 0;
-            savePlaylistCache(folders, playlists, order);
+            save(PLAYLIST_CACHE_PATH, playlistCache(folders, playlists, order));
         });
     });
 }
@@ -918,7 +1131,11 @@ void PlaybackScreen::ensureTracks(int index) {
                 Playlist &p = playlists[i];
                 if (isFresh || p.tracks.empty() || sameRows(p.tracks, rows)) {
                     p.tracks = rows;
-                    if (isFresh) p.fresh = true;
+                    if (isFresh) {
+                        p.fresh = true;
+                        // Its first songs may have changed.
+                        if (!p.picture.own) p.picture.known = false;
+                    }
                     if (i == openIndex) viewDirty = true;
                 }
             });
@@ -980,6 +1197,7 @@ void PlaybackScreen::ensureTracks(int index) {
                         if (!album.name.empty()) p.name = album.name;
                         p.subtitle = sub;
                         if (!album.coverUrl.empty()) p.imageUrl = album.coverUrl;
+                        p.picture.known = p.picture.own = true;
                         if (!album.artists.empty()) p.artists = album.artists;
                     });
                 } else {
@@ -995,7 +1213,10 @@ void PlaybackScreen::ensureTracks(int index) {
                         if (i < 0) return;
                         Playlist &p = playlists[i];
                         if (!h.name.empty()) p.name = h.name;
-                        if (!h.picture.empty()) p.imageUrl = h.picture;
+                        if (!h.picture.empty()) {
+                            p.imageUrl = h.picture;
+                            p.picture.known = p.picture.own = true;
+                        }
                         if (p.external && p.subtitle.empty() && !h.owner.empty()) p.subtitle = "By " + h.owner;
                     });
                 } else {
@@ -1156,7 +1377,8 @@ void PlaybackScreen::setSort(int mode) {
     } else {
         sortPrefs[pl.uri] = {pl.sort, pl.sortDesc};
     }
-    saveSortPrefs(sortPrefs);
+    // At once: a few hundred bytes, for a choice somebody just made.
+    CliFile().writeFile(SORT_PREFS_PATH, sortPrefsJson(sortPrefs));
     viewDirty = true;
     scrollToRow = 0;
 }
@@ -1283,7 +1505,11 @@ bool PlaybackScreen::otherActive() const {
 }
 
 bool PlaybackScreen::remoteShown(const PlayerModel::Snapshot& local) const {
-    return otherActive() && local.paused && !local.loading;
+    // A song just started here and paused: Spotify still names the device
+    // that played before.
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    const bool ownStart = localStartUs > remoteStartUs && now - localStartUs < OWN_START_US;
+    return otherActive() && local.paused && !local.loading && !ownStart;
 }
 
 void PlaybackScreen::tickConnect(const PlayerModel::Snapshot& local) {
@@ -1292,18 +1518,24 @@ void PlaybackScreen::tickConnect(const PlayerModel::Snapshot& local) {
     if (localPlaying && !localWasPlaying) localStartUs = now;
     localWasPlaying = localPlaying;
 
-    ConnectState s = gui->connect.snapshot();
-    if (s.version != connectVersion) {
+    if (gui->connect.version() != connectVersion) {
+        const ConnectState s = gui->connect.snapshot();
         connectVersion = s.version;
         remote = s;
         // A device starts playing when a cluster first names it active and
         // playing; later clusters about the same playback change nothing.
         std::string playing = s.playing && otherActive() ? s.activeId : "";
         if (!playing.empty() && playing != otherPlayingId) remoteStartUs = now;
-        otherPlayingId = playing;
+        // Not when the news stopped: the first cluster after that would pass
+        // for a start and pause this Vita.
+        if (s.valid) otherPlayingId = playing;
         if (otherActive() && startsWith(s.trackUri, "spotify:track:") && s.trackUri != remoteTrack.uri) {
             fetchRemoteTrack(s.trackUri);
         }
+    }
+    if (remoteTrack.retryAtUs != 0 && now >= remoteTrack.retryAtUs && remoteTrack.uri == remote.trackUri &&
+        otherActive()) {
+        fetchRemoteTrack(remote.trackUri);
     }
     if (!localPlaying || !otherActive() || !remote.playing) return;
     if (remoteStartUs > localStartUs) {
@@ -1337,23 +1569,29 @@ PlayerModel::Snapshot PlaybackScreen::remoteSnapshot() const {
     if (s.durationMs > 0 && pos > s.durationMs) pos = s.durationMs;
     s.positionMs = pos < 0 ? 0 : static_cast<int>(pos);
     s.paused = !remote.playing;
-    s.volume = remote.volume >= 0 ? remote.volume : gui->player.snapshot().volume;
+    s.volume = remote.volume >= 0 ? remote.volume : local.volume;
     return s;
 }
 
 void PlaybackScreen::fetchRemoteTrack(const std::string &uri) {
+    const int failures = remoteTrack.uri == uri ? remoteTrack.failures : 0;
     remoteTrack = RemoteTrack();
     remoteTrack.uri = uri;
+    remoteTrack.failures = failures;
     GUI *g = gui;
     gui->net.post([this, g, uri] {
         ApiResult m = g->api.get_tracks_metadata({uri});
         std::map<std::string, TrackMeta> metas;
         if (m.ok()) parseExtendedMetadata(m.body, &metas);
-        auto it = metas.find(uri);
-        if (it == metas.end()) return;
-        TrackMeta t = it->second;
-        g->net.deliver([this, uri, t] {
+        const TrackMeta t = metas[uri];
+        g->net.deliver([this, uri, t, ok = m.ok()] {
             if (remoteTrack.uri != uri) return;
+            if (!ok) {
+                remoteTrack.retryAtUs = sceKernelGetProcessTimeWide() + (REMOTE_RETRY_US << remoteTrack.failures);
+                if (remoteTrack.failures < RETRY_DOUBLINGS) remoteTrack.failures++;
+                return;
+            }
+            remoteTrack.settled = true;
             remoteTrack.name = t.name;
             remoteTrack.artist = t.artist;
             remoteTrack.album = t.album;
@@ -1376,11 +1614,14 @@ void PlaybackScreen::remoteCommand(const std::string &endpoint, int64_t valueMs)
         if (endpoint != "seek_to") remote.playing = endpoint == "resume";
         if (endpoint == "resume") remoteStartUs = now;
     }
-    std::string target = remote.activeId, name = remote.deviceName;
+    if (!presses.press({remote.activeId, remote.deviceName, endpoint, valueMs, now})) return;
     GUI *g = gui;
-    gui->net.post([g, target, name, endpoint, valueMs] {
-        if (g->connect.command(target, endpoint, valueMs)) return;
-        g->net.deliver([g, name] { g->toast("Could not reach " + name + "."); });
+    gui->net.post([this, g] {
+        RemotePresses::Press press;
+        while (presses.next(&press, sceKernelGetProcessTimeWide())) {
+            if (g->connect.command(press.device, press.endpoint, press.valueMs)) continue;
+            g->net.deliver([g, name = press.name] { g->toast("Could not reach " + name + "."); });
+        }
     }, true);
 }
 
@@ -1494,12 +1735,10 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
     if (namesLeft > 0) {
         Spinner("Updating playlists...");
     }
-    const RowArt kFolderArt = {ICON_FA_FOLDER, COL_CARD, COL_GREY};
-    const RowArt kLikedArt = {ICON_FA_HEART, COL_LIKED, COL_WHITE};
     int shown = 0;
     int pick = -1;
     auto row = [&](const char *id, const std::string &name, const std::string &sub,
-                   const RowArt *art, const std::string &image = "") {
+                   Art art, Playlist *list = nullptr) {
         float width = avail;
         if (tiles) {
             width = (avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
@@ -1508,9 +1747,9 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
             ImGui::GetWindowDrawList()->AddRectFilled(p, {p.x + width, p.y + LIST_ROW_H},
                                                        IM_COL32(255, 255, 255, 23), 6);
         }
-        auto *thumb = !image.empty() && ImGui::IsRectVisible({width, LIST_ROW_H}) ? thumbs.get(image, 96) : nullptr;
-        return listRow(id, name, tiles ? "" : sub, width, COL_WHITE, gui->log_font, art, gui->small_icon_font,
-                       "", Render::tex_id(thumb));
+        // Only rows on screen fetch their picture.
+        if (list != nullptr && ImGui::IsRectVisible({width, LIST_ROW_H})) art = listArt(list, 96);
+        return listRow(id, name, tiles ? "" : sub, width, COL_WHITE, gui->log_font, &art, gui->small_icon_font);
     };
     for (size_t k = 0; k < order.size(); k++) {
         const LibraryEntry &e = order[k];
@@ -1522,17 +1761,15 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
             for (const auto &p : playlists) count += p.folder == e.index ? 1 : 0;
             for (const auto &c : folders) count += c.parent == e.index ? 1 : 0;
             std::string sub = std::to_string(count) + (count == 1 ? " item" : " items");
-            if (row(id.c_str(), f.name, sub, &kFolderArt)) pick = k;
+            if (row(id.c_str(), f.name, sub, iconArt(ICON_FA_FOLDER, COL_CARD, COL_GREY))) pick = k;
         } else {
-            const Playlist &p = playlists[e.index];
+            Playlist &p = playlists[e.index];
             if (p.folder != openFolder) continue;
-            bool liked = p.uri == LIKED_SONGS_URI;
             size_t count = p.tracks.empty() ? static_cast<size_t>(p.length) : p.tracks.size();
             std::string sub = count > 0 ? "Playlist, " + std::to_string(count) +
                                               (count == 1 ? " song" : " songs")
                                         : std::string("Playlist");
-            RowArt tile = recordTile(p.uri);
-            if (row(id.c_str(), p.name, sub, liked ? &kLikedArt : &tile, p.imageUrl)) pick = k;
+            if (row(id.c_str(), p.name, sub, Art(), &p)) pick = k;
         }
         shown++;
     }
@@ -1545,14 +1782,21 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
         greyText("This folder is empty.");
     }
     if (inFolder) return;
-    const RowArt savedArt = {ICON_FA_HEART, COL_CARD, COL_GREENV};
-    if (row("##saved", "Saved on this Vita", std::to_string(saved.size()) + " saved", &savedArt)) {
+    if (row("##saved", "Saved on this Vita", std::to_string(saved.size()) + " saved",
+            iconArt(ICON_FA_HEART, COL_CARD, COL_GREENV))) {
         showExtra(Tab::SAVED);
     }
     if (libraryState == LoadState::LOADING) {
         Spinner("Loading your playlists...");
     } else if (!gui->api.has_token() && libraryState != LoadState::LOADED) {
-        greyText(gui->cspot_started ? "Signing in to Spotify..." : "Connecting to Spotify...");
+        if (webApi == WebApi::REFUSED) {
+            greyText("Spotify refused to open your library. Music sent from your phone still plays. "
+                     "To get the library: Settings, Unlink this Spotify account, then sign in with a code.");
+        } else if (webApi == WebApi::FAILED) {
+            greyText("Spotify did not open your library. Trying again...");
+        } else {
+            greyText(gui->cspot_started ? "Signing in to Spotify..." : "Connecting to Spotify...");
+        }
     } else if (libraryState == LoadState::FAILED) {
         greyText(libraryError.empty() ? "Could not load your playlists." : libraryError);
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
@@ -1700,7 +1944,7 @@ void PlaybackScreen::drawPlaylist(const PlayerModel::Snapshot& snap, float avail
     }
     if (pl.external) {
         int shown = openIndex;
-        drawListHeader(pl, avail);
+        drawListHeader(&pl, snap, avail);
         if (openIndex != shown) return;   // an artist button opened a page
     }
     if (viewDirty || viewOf != openIndex) buildView();
@@ -1804,6 +2048,7 @@ void PlaybackScreen::drawLog(float avail) {
         goBack();
         return;
     }
+    Frames::within(250);
     bool grew = log_snapshot(&logCopy, &logVersion);
     ImGui::PushFont(gui->log_font);
     ImGui::PushTextWrapPos(0.0f);
@@ -1864,15 +2109,11 @@ void PlaybackScreen::drawSettings(float avail) {
         tab = Tab::LOG;
     }
     if (ImGui::Button("Unlink this Spotify account", ImVec2(avail, 48.0f))) {
-        // CliFile can leave a sibling behind if a write was interrupted.
-        for (const char *path : {CREDENTIALS_FILE_NAME, SAVED_FILE}) {
-            remove(path);
-            remove((std::string(path) + ".old").c_str());
-            remove((std::string(path) + ".tmp").c_str());
+        for (const std::string path : {CREDENTIALS_FILE_NAME, SAVED_FILE, PLAYLIST_CACHE_PATH, SORT_PREFS_PATH}) {
+            const size_t slash = path.rfind('/');
+            remove_files(path.substr(0, slash), path.substr(slash + 1));
         }
-        remove(PLAYLIST_CACHE_PATH);
-        remove(SORT_PREFS_PATH);
-        clearTrackCache();
+        remove_files(TRACK_CACHE_DIR);
         gui->isRunning = false;
     }
     if (ImGui::Button("Exit", ImVec2(avail, 48.0f))) {
@@ -1956,6 +2197,7 @@ void PlaybackScreen::toggleSaved(const TrackRow &row) {
 void PlaybackScreen::loadLyrics(const std::string &uri) {
     lyricsUri = uri;
     lyrics = {};
+    lyricY.clear();
     lyricsState = LoadState::LOADING;
     gui->net.post([this, uri] {
         ApiResult result = gui->api.lyrics(uri);
@@ -1993,7 +2235,7 @@ void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) 
         } else {
             ImGui::PushFont(gui->font_bold);
             if (lyrics.timed) {
-                drawTimedLyrics(snap.positionMs, width);
+                drawTimedLyrics(snap, width);
             } else {
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - 8);
                 for (const auto &line : lyrics.lines) {
@@ -2031,17 +2273,12 @@ void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) 
             if (label.empty()) label = "Track " + std::to_string(i + 1);
             if (artist.empty()) artist = " ";
             bool current = uri == snap.uri;
-            vita2d_texture *image = nullptr;
-            if (current && !remoteMode) {
-                image = snap.imageUrl.empty() ? placeholder_tex : cover_art_tex;
-            } else if (song && !song->imageUrl.empty()) {
-                image = thumbs.get(song->imageUrl, 96);
-            }
-            const RowArt art = recordTile(uri);
+            const Art art = current && !remoteMode ? coverArt(snap, &Cover::mini)
+                                                   : songArt(uri, song ? song->imageUrl : "");
             ImGui::PushID(i);
             if (listRow("##item", label, artist, width - (local ? 60 : 0),
                         current ? COL_GREENV : COL_WHITE, gui->log_font, &art, gui->small_icon_font,
-                        ms > 0 ? fmtTime(ms) : "", Render::tex_id(image))) pick = i;
+                        ms > 0 ? fmtTime(ms) : "")) pick = i;
             if (local) {
                 ImGui::SameLine();
                 ImGui::PushFont(gui->small_icon_font);
@@ -2110,10 +2347,11 @@ void PlaybackScreen::drawBrowse(const PlayerModel::Snapshot& snap) {
 void PlaybackScreen::draw() {
     thumbs.newFrame();
     syncOpen();
-    PlayerModel::Snapshot snap = gui->player.snapshot();
+    gui->player.refresh(&local);
+    const PlayerModel::Snapshot snap = local;
     // Another device plays and this one does not: the pane follows it.
     remoteMode = remoteShown(snap);
-    PlayerModel::Snapshot shown = remoteMode ? remoteSnapshot() : snap;
+    const PlayerModel::Snapshot shown = remoteMode ? remoteSnapshot() : snap;
 
     // Global shortcuts, independent of where the gamepad focus is.
     uint32_t pressed = Input::pressed();
@@ -2151,8 +2389,15 @@ void PlaybackScreen::draw() {
     if ((pressed & SCE_CTRL_TRIANGLE) && focusedMenu && !menuWasOpen) focusedMenu();
     focusedMenu = nullptr;
 
+    if (viewExpanded != expanded) {
+        viewExpanded = expanded;
+        viewIn.start();
+    }
+    auto *root = ImGui::GetWindowDrawList();
+    const int first = root->VtxBuffer.Size;
     if (expanded) {
         drawExpanded(shown);
+        enter(root, first, viewIn.at(), 26);
         previousPage = 0;
         drawTrackMenu();
         return;
@@ -2160,6 +2405,7 @@ void PlaybackScreen::draw() {
     const bool aero = Theme::aero();
     if (aero) drawAero(shown);
     else drawDesktop(shown);
+    enter(root, first, viewIn.at(), 0);
 
     // One scroll position per view: the ID changes with the view, so
     // opening a playlist or a folder starts at its top.
@@ -2191,19 +2437,32 @@ void PlaybackScreen::draw() {
         ImGui::NavInitWindow(page, true);
         ctx->NavDisableHighlight = !pad;
         ctx->NavDisableMouseHover = pad;
+        if (previousPage) pageIn.start();
     }
     previousPage = page->ID;
     Input::scroll_area();
     // Lyrics follow the displayed device. The queue stays local to the Vita.
     drawBrowse(tab == Tab::LYRICS ? shown : snap);
+    pageScroll = page->Scroll.y;
+    enter(page->DrawList, 0, std::min(pageIn.at(), viewIn.at()), 12);
     ImGui::EndChild();
     drawTrackMenu();
+}
+
+// "#rrggbb"
+static std::string coverTintName(ImU32 tint) {
+    char name[8];
+    snprintf(name, sizeof(name), "#%02x%02x%02x", static_cast<unsigned>(tint & 0xFF),
+             static_cast<unsigned>((tint >> 8) & 0xFF), static_cast<unsigned>((tint >> 16) & 0xFF));
+    return name;
 }
 
 std::string PlaybackScreen::debugState() {
     static const char *kTabs[] = {"library", "search", "log", "settings", "queue", "lyrics", "saved"};
     PlayerModel::Snapshot snap = gui->player.snapshot();
     std::string out = "{\"tab\":" + json_quote(kTabs[static_cast<int>(tab)]) +
+        ",\"web_api\":" + json_quote(webApi == WebApi::REFUSED ? "refused" : webApi == WebApi::FAILED ? "failed" :
+                                     webApi == WebApi::ASKING ? "asking" : "waiting") +
         ",\"expanded\":" + (expanded ? "true" : "false") +
         ",\"saved\":" + std::to_string(saved.size()) +
         ",\"artist_text\":" + json_quote(displayable(gui->font, snap.artist)) +
@@ -2214,6 +2473,8 @@ std::string PlaybackScreen::debugState() {
         ",\"theme\":" + json_quote(Theme::aero() ? "aero" : "oled") +
         ",\"quality\":" + std::to_string(gui->quality_kbps.load()) +
         ",\"loading\":" + (snap.loading ? "true" : "false") +
+        ",\"waitedMs\":" + std::to_string(snap.waitedMs) +
+        ",\"cover\":" + (coverLoaded ? json_quote(coverTintName(cover.tint)) : std::string("null")) +
         ",\"shuffle\":" + (shuffleOn ? "true" : "false") +
         ",\"repeat\":" + std::to_string(repeatMode) +
         ",\"remote\":" + (remoteShown(snap) ? json_quote(remote.deviceName + ": " + remoteSnapshot().name +
@@ -2340,6 +2601,7 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
             return true;
         }
         gui->player.setIssue("", false);
+        gui->player.setLoading(false);
         gui->player.setPosition(48000);
         gui->player.setPaused(true);
         queueUris = {uri, "spotify:track:0000000000000000000002", "spotify:track:0000000000000000000003"};
@@ -2347,6 +2609,27 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
                       {queueUris[1], {"Daybreak", "朝の光", 232000, ""}},
                       {queueUris[2], {"Orbit", "달빛", 161000, ""}}};
         if (playlists.size() == 1) seedCatalog();
+        // "fixture covers": pictures the harness left in both disk caches.
+        if (arg == "covers") {
+            gui->player.setTrack("Clear Water", "Tidal Pool", "夜空 • 蓝海 • 서울",
+                                 "https://i.scdn.co/image/ab67616d00001e02fixture", 185000, uri);
+            for (size_t i = 1; i < 4 && i < playlists.size(); i++) {
+                playlists[i].imageUrl = "https://i.scdn.co/image/fixture" + std::to_string(i);
+            }
+        }
+        // "fixture waiting": nothing answers, the song and every picture are on
+        // their way.
+        const bool waiting = arg == "waiting";
+        if (waiting) {
+            gui->player.setTrack("Clear Water", "Tidal Pool", "夜空 • 蓝海 • 서울",
+                                 "https://127.0.0.1/waiting", 185000, uri);
+            gui->player.setPaused(false);
+            gui->player.setLoading(true);
+        }
+        for (auto &list : playlists) list.picture.known = !waiting;
+        for (const auto &song : queueUris) {
+            if (!waiting) songCovers.learn(song, "");
+        }
         lyricsUri = uri;
         lyrics = Lyrics::parse(R"({"lyrics":{"syncType":"LINE_SYNCED","lines":[
             {"startTimeMs":"0","words":"Blue on the windowsill"},

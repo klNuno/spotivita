@@ -1,170 +1,305 @@
 #include "ChunkedByteStream.h"
+#include <unistd.h>
 #include <algorithm>
 
-// Requests per read before giving up on a chunk that keeps failing.
+// Requests per range before giving up on it, and link losses: a weak Wi-Fi that
+// comes and goes must not end the song, an access point that hangs up on this
+// range must not keep the console signing in.
 #define CHUNK_RETRIES 4
+#define CHUNK_LINK_LOSSES 8
+// A request can stay unanswered. MercuryManager notices a dead link and fails
+// its chunks, so this only covers an answer lost on a live link: it
+// counts from the last audio packet for any range, even of the song before. A
+// slow link has those to send first.
+#define CHUNK_TIMEOUT_MS 10000
+// Answers come in the order of the requests. When a later range is complete, a
+// silence this long on an earlier one is enough: it is asked again while the
+// ranges before it still play.
+#define CHUNK_OVERTAKEN_MS 3000
+// Longest an abort waits; a chunk that arrives wakes the reader at once.
+#define CHUNK_WAIT_SLICE_MS 50
+
+// First range: 64 KB start the music sooner than a whole chunk. Last range:
+// a Vorbis reader that does not know how long the song is looks for it there.
+#define HEADER_BYTES 0x10000
+#define TAIL_BYTES 0x4000
+
+// Ranges kept ahead of the reader: 16 MB, nearly 7 minutes at 320 kb/s, so a
+// song is whole in memory seconds after it starts. The console's Wi-Fi can take
+// ten seconds to deliver a packet: the 16 s kept before ran dry on it, and the
+// sound with them. Of a longer file, a new burst starts at half of that.
+#define AHEAD_CHUNKS 128
+#define AHEAD_REFILL (AHEAD_CHUNKS / 2)
+// Two requests at once: more would share a slow link with the range needed next.
+#define AHEAD_IN_FLIGHT 2
+// What a song prepared in advance already holds when it starts: 1 MB, 26 s.
+#define PREFETCH_CHUNKS 8
 
 ChunkedByteStream::ChunkedByteStream(std::shared_ptr<MercuryManager> manager) {
     this->mercuryManager = manager;
     this->pos = 167; // spotify header size
 }
 
-void ChunkedByteStream::setFileInfo(std::vector<uint8_t> &fileId, std::vector<uint8_t> &audioKey) {
-    this->audioKey = audioKey;
-    this->fileId = fileId;
+void ChunkedByteStream::setKey(const std::vector<uint8_t> &key) {
+    std::scoped_lock lock(this->readMutex);
+    audioKey = key;
+    if (header != nullptr) header->audioKey = key;
+    for (const auto &chunk : chunks) chunk->audioKey = key;
 }
 
 void ChunkedByteStream::setEnableLoadAhead(bool loadAhead) {
     this->loadAheadEnabled = loadAhead;
 }
 
-void ChunkedByteStream::fetchFileInformation() {
-    // A reconnect fails the header chunk too; ask again on the new link
-    // rather than reading a zero file size (the stream then never opened).
-    std::shared_ptr<AudioChunk> beginChunk;
-    for (int attempt = 0; attempt < CHUNK_RETRIES; attempt++) {
-        beginChunk = mercuryManager->fetchAudioChunk(fileId, audioKey, 0, 0x4000);
-        beginChunk->keepInMemory = true;
-        while (beginChunk->isHeaderFileSizeLoadedSemaphore->twait() != 0);
-        if (!beginChunk->isFailed) break;
-        BELL_LOG(error, "cspot", "Header chunk failed, retrying");
-    }
-    if (beginChunk->isFailed || beginChunk->headerFileSize == 0 ||
-        beginChunk->headerFileSize == static_cast<size_t>(-1)) {
-        // No file size: the end chunk position would wrap around. A zero size
-        // makes ChunkedAudioStream end the track as OpenFailed, which the
-        // player reports, instead of reading garbage.
-        BELL_LOG(error, "cspot", "Header chunk kept failing, no file size");
-        this->fileSize = 0;
+void ChunkedByteStream::abort() {
+    this->aborted = true;
+}
+
+void ChunkedByteStream::startWaiting() {
+    quietSinceMs = MercuryManager::monotonicMs();
+    packetsSeen = mercuryManager->audioPackets();
+}
+
+bool ChunkedByteStream::stalled() {
+    if (packetsSeen != mercuryManager->audioPackets()) startWaiting();
+    return mercuryManager->unansweredMs(quietSinceMs) > CHUNK_TIMEOUT_MS;
+}
+
+bool ChunkedByteStream::overtaken(const std::shared_ptr<AudioChunk> &chunk) {
+    // Read before the clock, which could otherwise be behind it.
+    const uint64_t heard = chunk->heardMs;
+    if (MercuryManager::monotonicMs() - heard <= CHUNK_OVERTAKEN_MS) return false;
+    if (chunk->isLoaded || chunk->isFailed) return false;
+    return std::any_of(chunks.begin(), chunks.end(), [&](const std::shared_ptr<AudioChunk> &other) {
+        return other->isLoaded && static_cast<int16_t>(other->seqId - chunk->seqId) > 0;
+    });
+}
+
+// ---- Opening ---------------------------------------------------------------
+
+void ChunkedByteStream::askHeader() {
+    header = mercuryManager->fetchAudioChunk(fileId, audioKey, 0, HEADER_BYTES / 4);
+    startWaiting();
+}
+
+bool ChunkedByteStream::Attempts::again(const AudioChunk &chunk) {
+    return chunk.linkLost ? ++cut < CHUNK_LINK_LOSSES : ++failed < CHUNK_RETRIES;
+}
+
+// Upstream waited here, on the cspot thread, for the first answer: every
+// player command queued behind it, for good when the answer was lost.
+void ChunkedByteStream::advanceOpen() {
+    // Without a link the answers are lost and nothing can be asked: the opening
+    // goes on once it is back.
+    if (state != State::Pending || aborted || !mercuryManager->isConnected()) return;
+    if (header == nullptr) {
+        askHeader();
         return;
     }
-    this->fileSize = beginChunk->headerFileSize;
-    chunks.push_back(beginChunk);
+    const size_t announced = header->headerFileSize;
+    if (!header->isFailed && announced != AudioChunk::kSizeUnknown) {
+        if (announced == 0) {
+            BELL_LOG(error, "cspot", "Empty audio file");
+            state = State::Failed;
+            return;
+        }
+        fileSize = announced;
+        chunks.push_back(header);
+        if (fileSize > HEADER_BYTES) {
+            // On an AES block boundary, and kept for the whole track like the
+            // first range.
+            size_t tail = fileSize > TAIL_BYTES ? fileSize - TAIL_BYTES : 0;
+            tail = std::max<size_t>(HEADER_BYTES, (tail + 15) / 16 * 16);
+            if (readsEnd && tail < fileSize) {
+                auto end = mercuryManager->fetchAudioChunk(fileId, audioKey, tail / 4, fileSize / 4);
+                end->keepInMemory = true;
+                chunks.push_back(end);
+            }
+            // The rest of the first chunk; the first range already has its start.
+            chunks.push_back(mercuryManager->fetchAudioChunk(fileId, audioKey, HEADER_BYTES / 4, AUDIO_CHUNK_SIZE / 4));
+        }
+        header->keepInMemory = true;
+        header = nullptr;
+        state = State::Ready;
+        return;
+    }
+    if (header->isFailed || stalled()) {
+        // A reconnect fails the header chunk too: ask again on the new link.
+        if (!headerAttempts.again(*header)) {
+            BELL_LOG(error, "cspot", "Header chunk kept failing, no file size");
+            state = State::Failed;
+            return;
+        }
+        BELL_LOG(error, "cspot", "Header chunk failed or timed out, retrying");
+        askHeader();
+    }
+}
 
-    auto startPosition = (this->fileSize / 4) - 0x1000;
+void ChunkedByteStream::open() {
+    std::scoped_lock lock(this->readMutex);
+    advanceOpen();
+}
 
-    // AES block size is 16, so the index must be divisible by it
-    while ((startPosition * 4) % 16 != 0)
-        startPosition++; // ik, ugly lol
+bool ChunkedByteStream::poll(bool prefetch) {
+    // Never waits for the player thread, which keeps the lock while it waits
+    // for a chunk: it moves the opening on by itself then.
+    std::unique_lock<std::mutex> lock(this->readMutex, std::try_to_lock);
+    if (lock.owns_lock()) advanceOpen();
+    if (aborted || state == State::Failed) return true;
+    if (state == State::Pending) return false;
+    // The reader loads its own way once it runs.
+    if (!prefetch || loadAheadEnabled) return true;
+    if (!lock.owns_lock()) return false;
+    loadAhead(PREFETCH_CHUNKS);
+    return aheadFrom > std::min<size_t>((fileSize - 1) / AUDIO_CHUNK_SIZE, PREFETCH_CHUNKS);
+}
 
-    auto endChunk = mercuryManager->fetchAudioChunk(fileId, audioKey, startPosition, fileSize / 4);
-    endChunk->keepInMemory = true;
+bool ChunkedByteStream::waitReady() {
+    while (!aborted) {
+        std::shared_ptr<AudioChunk> waiting;
+        {
+            std::scoped_lock lock(this->readMutex);
+            advanceOpen();
+            if (state != State::Pending) return state == State::Ready;
+            waiting = header;
+        }
+        if (waiting == nullptr || waiting->isFailed) {
+            usleep(CHUNK_WAIT_SLICE_MS * 1000);   // nothing asked yet: no link
+        } else {
+            waiting->isHeaderFileSizeLoadedSemaphore->twait(CHUNK_WAIT_SLICE_MS);
+        }
+    }
+    return false;
+}
 
-    chunks.push_back(endChunk);
-    requestChunk(0);
+// ---- Chunks ----------------------------------------------------------------
+
+bool ChunkedByteStream::waitForChunk(const std::shared_ptr<AudioChunk> &chunk) {
+    startWaiting();
+    while (!chunk->isLoaded && !chunk->isFailed) {
+        if (aborted || stalled() || overtaken(chunk)) return false;
+        chunk->isLoadedSemaphore->twait(CHUNK_WAIT_SLICE_MS);
+    }
+    return true;
+}
+
+bool ChunkedByteStream::waitForLink() {
+    while (!aborted && !mercuryManager->isConnected()) usleep(CHUNK_WAIT_SLICE_MS * 1000);
+    return !aborted;
 }
 
 std::shared_ptr<AudioChunk> ChunkedByteStream::getChunkForPosition(size_t position) {
-    // Find chunks that fit in requested position
-    for (auto chunk: chunks) {
-        if (chunk->startPosition <= position && chunk->endPosition > position) {
+    for (const auto &chunk : chunks) {
+        if (!chunk->isFailed && chunk->startPosition <= position && chunk->endPosition > position) {
             return chunk;
         }
     }
-
     return nullptr;
 }
 
-std::shared_ptr<AudioChunk> ChunkedByteStream::requestChunk(uint16_t position) {
-    auto chunk = this->mercuryManager->fetchAudioChunk(this->fileId, this->audioKey, position);
-
-    // Store a reference internally
+std::shared_ptr<AudioChunk> ChunkedByteStream::requestChunk(size_t index) {
+    auto chunk = this->mercuryManager->fetchAudioChunk(this->fileId, this->audioKey, static_cast<uint16_t>(index));
     chunks.push_back(chunk);
     return chunk;
 }
 
+void ChunkedByteStream::drop(const std::shared_ptr<AudioChunk> &chunk) {
+    chunks.erase(std::remove(chunks.begin(), chunks.end(), chunk), chunks.end());
+}
+
+void ChunkedByteStream::dropFarChunks() {
+    // Whole in memory: a jump back asks for nothing.
+    const bool whole = fileSize <= AHEAD_CHUNKS * AUDIO_CHUNK_SIZE;
+    const size_t farthest = pos + (AHEAD_CHUNKS + 1) * AUDIO_CHUNK_SIZE;
+    chunks.erase(std::remove_if(chunks.begin(), chunks.end(),
+                                [&](const std::shared_ptr<AudioChunk> &chunk) {
+                                    if (chunk->isFailed) return true;
+                                    return !whole && !chunk->keepInMemory &&
+                                           (chunk->endPosition <= pos || chunk->startPosition > farthest);
+                                }),
+                 chunks.end());
+}
+
+void ChunkedByteStream::loadAhead(size_t count) {
+    if (!mercuryManager->isConnected()) return;
+    const size_t current = pos / AUDIO_CHUNK_SIZE;
+    const size_t last = std::min((fileSize - 1) / AUDIO_CHUNK_SIZE, current + count);
+    int inFlight = 0;
+    // Everything up to aheadFrom was loaded the last time.
+    size_t next = aheadFrom = std::max(aheadFrom, current + 1);
+    for (; next <= last; next++) {
+        auto chunk = getChunkForPosition(next * AUDIO_CHUNK_SIZE);
+        if (chunk == nullptr) break;
+        if (overtaken(chunk)) {
+            BELL_LOG(info, "cspot", "Range %d was overtaken, requesting it again", static_cast<int>(next));
+            drop(chunk);
+            chunk = requestChunk(next);
+        }
+        if (!chunk->isLoaded) inFlight++;
+        else if (next == aheadFrom) aheadFrom++;
+    }
+    if (next > last) {
+        filling = false;
+        return;
+    }
+    if (next - current <= AHEAD_REFILL) filling = true;
+    if (filling && inFlight < AHEAD_IN_FLIGHT) requestChunk(next);
+}
+
+// ---- Reading ---------------------------------------------------------------
 
 size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
     std::scoped_lock lock(this->readMutex);
-    uint16_t chunkIndex = this->pos / AUDIO_CHUNK_SIZE;
-
-    if (loadAheadEnabled) {
-        for (auto it = chunks.begin(); it != chunks.end();) {
-            if (((*it)->endPosition<pos || (*it)->startPosition>(pos + 2 * AUDIO_CHUNK_SIZE)) && !(*it)->keepInMemory) {
-                it = chunks.erase(it);
-            } else {
-                it++;
-            }
-        }
-    }
+    if (state != State::Ready || pos >= fileSize) return 0;
 
     // A reconnect marks every pending chunk failed. Upstream kept the failed
     // chunk and returned 0 on every read, and the Vorbis read callback spun on
     // it: silence, and the spinning thread starved the player controls. Drop
     // it and request it again (the request waits for the reconnect to finish).
-    for (int attempt = 0; attempt < CHUNK_RETRIES; attempt++) {
+    Attempts attempts;
+    while (!aborted) {
         auto chunk = getChunkForPosition(pos);
-        if (chunk != nullptr && chunk->isFailed) {
-            chunks.erase(std::remove(chunks.begin(), chunks.end(), chunk), chunks.end());
-            chunk = nullptr;
-        }
-
-        // Request chunk if does not exist
         if (chunk == nullptr) {
-            BELL_LOG(info, "cspot", "Chunk not found, requesting %d", chunkIndex);
-            chunk = this->requestChunk(chunkIndex);
+            if (!waitForLink()) return 0;
+            BELL_LOG(info, "cspot", "Chunk not found, requesting %d", static_cast<int>(pos / AUDIO_CHUNK_SIZE));
+            chunk = this->requestChunk(pos / AUDIO_CHUNK_SIZE);
         }
-
-        // Wait for chunk if not loaded yet
-        if (!chunk->isLoaded && !chunk->isFailed) {
-            BELL_LOG(info, "cspot", "Chunk not loaded, waiting for %d", chunkIndex);
-            chunk->isLoadedSemaphore->wait();
-        }
-
-        if (chunk->isFailed) {
-            BELL_LOG(error, "cspot", "Chunk %d failed, requesting it again", chunkIndex);
+        if (!waitForChunk(chunk) || chunk->isFailed || chunk->startPosition > pos || chunk->endPosition <= pos) {
+            if (aborted) return 0;
+            BELL_LOG(error, "cspot", "Chunk at %d failed or timed out, requesting it again", static_cast<int>(pos));
+            drop(chunk);
+            if (!attempts.again(*chunk)) break;
             continue;
         }
 
-        // Attempt to read from chunk
-        auto read = attemptRead(buf, nbytes, chunk);
-        pos += read;
+        const size_t offset = pos - chunk->startPosition;
+        const size_t count = std::min(nbytes, chunk->decryptedData.size() - offset);
+        chunk->readData(buf, offset, count);
+        pos += count;
 
-        auto nextChunkPos = ((chunkIndex + 1) * AUDIO_CHUNK_SIZE) + 1;
-        if (loadAheadEnabled && nextChunkPos  < fileSize) {
-            auto nextChunk = getChunkForPosition(nextChunkPos);
-
-            if (nextChunk == nullptr) {
-                // Request next chunk
-                this->requestChunk(chunkIndex + 1);
-            }
+        if (loadAheadEnabled) {
+            dropFarChunks();
+            if (pos < fileSize) loadAhead(AHEAD_CHUNKS);
         }
-
-        return read;
+        return count;
     }
-    BELL_LOG(error, "cspot", "Chunk %d kept failing, giving up", chunkIndex);
+    if (!aborted) {
+        BELL_LOG(error, "cspot", "Chunk at %d kept failing, giving up", static_cast<int>(pos));
+        lostChunk = true;
+    }
     return 0;
-}
-
-size_t ChunkedByteStream::attemptRead(uint8_t *buffer, size_t bytes, std::shared_ptr<AudioChunk> chunk) {
-    //if (!chunk->isLoaded || chunk->isFailed || chunk->startPosition >= pos || chunk->endPosition < pos) return 0;
-
-    // Calculate how many bytes we can read from chunk
-    auto offset = pos - chunk->startPosition;
-    auto toRead = bytes;
-    if (toRead > chunk->decryptedData.size() - offset) {
-        toRead = chunk->decryptedData.size() - offset;
-    }
-
-    chunk->readData(buffer, offset, toRead);
-    return toRead;
 }
 
 void ChunkedByteStream::seek(size_t nbytes) {
     std::scoped_lock lock(this->readMutex);
     pos = nbytes;
-
-
-    if (getChunkForPosition(this->pos) == nullptr) {
-        // Seeking might look back - therefore we preload some past data
-        auto startPosition = (this->pos / 4) - (AUDIO_CHUNK_SIZE / 4);
-
-        // AES block size is 16, so the index must be divisible by it
-        while ((startPosition * 4) % 16 != 0)
-            startPosition++; // ik, ugly lol
-
-        this->chunks.push_back(mercuryManager->fetchAudioChunk(fileId, audioKey, startPosition,
-                                                               startPosition + (AUDIO_CHUNK_SIZE / 4)));
+    aheadFrom = 0;
+    // The whole chunk around the position. Upstream asked for the 128 KB
+    // before it: a range the next read did not need, and one that started
+    // before the file when seeking into its first 128 KB.
+    if (state == State::Ready && !aborted && pos < fileSize && getChunkForPosition(pos) == nullptr &&
+        mercuryManager->isConnected()) {
+        requestChunk(pos / AUDIO_CHUNK_SIZE);
     }
 }
 
@@ -183,5 +318,4 @@ size_t ChunkedByteStream::size() {
 }
 
 void ChunkedByteStream::close() {
-
 }

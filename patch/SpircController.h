@@ -49,7 +49,11 @@ private:
     std::atomic<bool> loading{false};
     std::atomic<bool> pausedWhileLoading{false};
     uint32_t loadPositionMs = 0;   // arguments of the running load, for reloadAfterReconnect
-    bool loadPaused = false;
+    // A song was asked for and no sample of it came out of the decoder yet.
+    std::atomic<bool> starting{false};
+    uint64_t loadedAtMs = 0;
+    bool untold = false;           // a frame to the account waits, see notify()
+    uint64_t toldAtMs = 0;
     std::unique_ptr<Player> player;
     std::unique_ptr<PlayerState> state;
     std::shared_ptr<AudioSink> audioSink;
@@ -57,17 +61,28 @@ private:
 
     cspotEventHandler eventHandler;
     void sendCmd(MessageType typ);
+    // Tells the account what plays, soon and once for all that just changed.
     void notify();
+    void tellIn(uint32_t delayMs);
 	void sendEvent(CSpotEventType eventType, std::variant<TrackInfo, int, bool> data = 0);
     void handleFrame(std::vector<uint8_t> &data);
-    void loadTrack(uint32_t position_ms = 0, bool isPaused = 0);
+    // `again`: the same song, for the screen that already shows it loading.
+    void loadTrack(uint32_t position_ms = 0, bool isPaused = 0, bool again = false);
     void skipTo();
+    // The song of this gid loads, from its start.
+    bool aboutToPlay(const pb_bytes_array_t *gid) const;
+    bool leaveSong();
+    void replaceQueue();
+    bool takeRemoteQueue();
 
     // Failed tracks in a row (key refused, unavailable, undecodable). Back to
     // 0 when a track plays to its end or the user picks a track.
     int consecutiveFailures = 0;
-    // Stopped on a failure: play loads the same track again.
-    bool stoppedOnFailure = false;
+    // Stopped on a failure or at the end of the queue: play loads the current
+    // track again.
+    bool reloadOnPlay = false;
+    // The last track ended and nothing follows it.
+    bool queueOver = false;
     bool issueShown = false;
     struct PendingStart {
         TrackInfo info;
@@ -76,9 +91,13 @@ private:
         uint64_t dueMs = 0;
     };
     std::optional<PendingStart> pendingStart;
+    // pendingStart is set, for the player thread.
+    std::atomic<bool> inTransition{false};
     void pauseTransition(bool paused);
     void cancelTransition();
-    bool advanceQueue();
+    bool isPaused() const;
+    bool advanceQueue(bool paused = false);
+    void endQueue();
     void preloadUpcoming();
     void onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo);
     void onTrackFailed(const spotivita::TrackFailure &failure);
@@ -86,6 +105,9 @@ private:
     void showIssue(const spotivita::PlaybackIssue &issue);
     void clearIssue();
 public:
+    // The next song was prepared with settings that just changed: again.
+    void prepareNextAgain() { player->dropPreload(); }
+
     /**
      * @brief Drops the PCM already queued in the sink
      *
@@ -93,6 +115,13 @@ public:
      * the old audio until the buffer drained.
      */
     std::function<void()> flushAudio = []() {};
+
+    /**
+     * @brief Position of the last sample decoded, in ms. Runs on the player
+     * thread after each block, so it must be cheap. Silent while the sink
+     * still plays the end of the previous track.
+     */
+    std::function<void(uint32_t)> positionDecoded = [](uint32_t) {};
 
     /**
      * @brief Runs on the cspot thread when a local queue window

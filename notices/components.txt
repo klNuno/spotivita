@@ -8,6 +8,8 @@ and bell. See the patch directory of the corresponding source revision.
 FreeType is copyright (C) 1996-2025 The FreeType Project (www.freetype.org).
 All rights reserved.
 Roboto, Copyright 2011 Google Inc., Apache-2.0.
+This software is based in part on the work of the Independent JPEG Group
+(libjpeg-turbo, https://libjpeg-turbo.org).
 Mbed TLS is used under Apache-2.0. See https://github.com/Mbed-TLS/mbedtls.
 Font Awesome Free 5.15.4, Copyright (c) Font Awesome, SIL OFL 1.1.
 Plus Jakarta Sans, Copyright 2020 The Plus Jakarta Sans Project Authors, SIL OFL 1.1.
