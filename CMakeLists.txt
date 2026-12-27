@@ -170,6 +170,16 @@ string(REPLACE "list(APPEND EXTRA_LIBS dns_sd)"
                _c "${_c}")
 file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/CMakeLists.txt" "${_c}")
 
+# Session::authenticate drops the welcome packet (its own TODO). It holds the
+# reusable credentials, the only ones login5 takes for the library's token.
+set(_session "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src/Session.cpp")
+file(READ "${_session}" _c)
+string(REPLACE "return std::vector<uint8_t>({0x1});" "return packet->data;" _c "${_c}")
+if(NOT _c MATCHES "return packet->data;")
+  message(FATAL_ERROR "Session::authenticate changed: it no longer returns the welcome packet")
+endif()
+file(WRITE "${_session}" "${_c}")
+
 # add CSpot sources
 # cspot and libcurl share the SDK mbed TLS libraries.
 add_compile_definitions(BELL_USE_MBEDTLS)

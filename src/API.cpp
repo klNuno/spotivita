@@ -112,6 +112,11 @@ void API::set_refresher(TokenRefresher refresher) {
     refresher_ = std::move(refresher);
 }
 
+API::SignIn API::sign_in() {
+    if (!bearer(false).empty()) return SignIn::DONE;
+    return refused_ ? SignIn::REFUSED : SignIn::FAILED;
+}
+
 // login5 tokens last one hour. The old code minted one at login and never
 // again, so every browse call silently failed with 401 an hour into a session.
 std::string API::bearer(bool forceRefresh) {
@@ -129,7 +134,9 @@ std::string API::bearer(bool forceRefresh) {
         return token_;
     }
     int expiresIn = 0;
-    std::string fresh = refresher(&expiresIn);
+    bool refused = false;
+    std::string fresh = refresher(&expiresIn, &refused);
+    refused_ = refused;
     if (fresh.empty()) {
         CSPOT_LOG(error, "token refresh failed, keeping the old token");
         std::lock_guard<std::mutex> g(mutex_);

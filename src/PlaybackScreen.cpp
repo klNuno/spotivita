@@ -639,6 +639,7 @@ void PlaybackScreen::tick() {
         coverUrl.clear();
         if (!imageUrl.empty()) fetchCover(imageUrl);
     }
+    signInWebApi();
     // Once per run, as soon as a token exists: fetch the library, or refresh
     // the cached one.
     if (!libraryRefreshed && gui->api.has_token()) {
@@ -646,6 +647,29 @@ void PlaybackScreen::tick() {
         loadLibrary();
     }
     tickPlayback();
+}
+
+// One try used to be all there was: the library then said "Signing in" until
+// the app was closed.
+void PlaybackScreen::signInWebApi() {
+    if (!gui->cspot_started || gui->api.has_token() || webApi == WebApi::ASKING || webApi == WebApi::REFUSED) return;
+    if (sceKernelGetProcessTimeWide() < webApiRetryAtUs) return;
+    webApi = WebApi::ASKING;
+    GUI *g = gui;
+    gui->net.post([this, g] {
+        const API::SignIn result = g->api.sign_in();
+        g->net.deliver([this, result] {
+            if (result == API::SignIn::DONE) {
+                webApi = WebApi::WAITING;
+                webApiFailures = 0;
+                return;
+            }
+            webApi = result == API::SignIn::REFUSED ? WebApi::REFUSED : WebApi::FAILED;
+            // 2 s, then twice as long each time, up to about a minute.
+            webApiRetryAtUs = sceKernelGetProcessTimeWide() + (2000000ULL << webApiFailures);
+            if (webApiFailures < 5) webApiFailures++;
+        });
+    }, true);
 }
 
 void PlaybackScreen::tickPlayback() {
@@ -1574,7 +1598,14 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
     if (libraryState == LoadState::LOADING) {
         Spinner("Loading your playlists...");
     } else if (!gui->api.has_token() && libraryState != LoadState::LOADED) {
-        greyText(gui->cspot_started ? "Signing in to Spotify..." : "Connecting to Spotify...");
+        if (webApi == WebApi::REFUSED) {
+            greyText("Spotify refused to open your library. Music sent from your phone still plays. "
+                     "To get the library: Settings, Unlink this Spotify account, then sign in with a code.");
+        } else if (webApi == WebApi::FAILED) {
+            greyText("Spotify did not open your library. Trying again...");
+        } else {
+            greyText(gui->cspot_started ? "Signing in to Spotify..." : "Connecting to Spotify...");
+        }
     } else if (libraryState == LoadState::FAILED) {
         greyText(libraryError.empty() ? "Could not load your playlists." : libraryError);
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
@@ -2248,6 +2279,8 @@ std::string PlaybackScreen::debugState() {
     static const char *kTabs[] = {"library", "search", "log", "settings", "queue", "lyrics", "saved"};
     PlayerModel::Snapshot snap = gui->player.snapshot();
     std::string out = "{\"tab\":" + json_quote(kTabs[static_cast<int>(tab)]) +
+        ",\"web_api\":" + json_quote(webApi == WebApi::REFUSED ? "refused" : webApi == WebApi::FAILED ? "failed" :
+                                     webApi == WebApi::ASKING ? "asking" : "waiting") +
         ",\"expanded\":" + (expanded ? "true" : "false") +
         ",\"saved\":" + std::to_string(saved.size()) +
         ",\"artist_text\":" + json_quote(displayable(gui->font, snap.artist)) +

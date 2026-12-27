@@ -249,6 +249,23 @@ void setup_pairing(GUI *gui) {
     pairing::controller().configure(std::move(p));
 }
 
+// The reusable credentials of the access point's welcome packet. They replace
+// whatever logged in, for reconnects, login5 and authBlob.json: login5 refuses
+// the ones a phone hands over (error 1, seen on a Vita 2026-12-27). nullptr when
+// the packet has none.
+std::shared_ptr<LoginBlob> keep_reusable(Session *session, const std::vector<uint8_t> &welcome) {
+    pairing::StoredCredentials creds;
+    if (!pairing::parse_ap_welcome(welcome, &creds)) return nullptr;
+    auto stored = std::make_shared<LoginBlob>();
+    stored->username = creds.username;
+    stored->authType = creds.auth_type;
+    stored->authData = creds.auth_data;
+    // MercuryManager logs in again with this after a reconnect.
+    session->authBlob = stored;
+    CSPOT_LOG(info, "Login accepted, reusable credentials received");
+    return stored;
+}
+
 // AP login with a spotify.com/pair access token. The welcome packet carries
 // reusable stored credentials: they replace the token, so reconnects, login5
 // and authBlob.json use them, and the one-hour token is never saved. Returns
@@ -265,18 +282,8 @@ std::shared_ptr<LoginBlob> login_with_token(Session *session, const LoginBlob &t
         CSPOT_LOG(error, "Code login declined by the access point (0x%02x)", reply->command);
         return nullptr;
     }
-    pairing::StoredCredentials creds;
-    if (!pairing::parse_ap_welcome(reply->data, &creds)) {
-        CSPOT_LOG(error, "Code login: no reusable credentials in the welcome packet");
-        return nullptr;
-    }
-    auto stored = std::make_shared<LoginBlob>();
-    stored->username = creds.username;
-    stored->authType = creds.auth_type;
-    stored->authData = creds.auth_data;
-    // MercuryManager logs in again with this after a reconnect.
-    session->authBlob = stored;
-    CSPOT_LOG(info, "Code login accepted, stored credentials received");
+    std::shared_ptr<LoginBlob> stored = keep_reusable(session, reply->data);
+    if (stored == nullptr) CSPOT_LOG(error, "Code login: no reusable credentials in the welcome packet");
     return stored;
 }
 
@@ -285,7 +292,9 @@ std::shared_ptr<LoginBlob> login_with_token(Session *session, const LoginBlob &t
 std::unique_ptr<Session> connect_and_login(GUI *gui) {
     // Without network (Wi-Fi off, console just woke up) the connection throws:
     // uncaught, that aborted the whole app. Retry until it comes back.
-    while (gui->isRunning) {
+    for (int failures = 0; gui->isRunning; failures++) {
+        // A first failure is often one access point: the next try takes another.
+        const int pauseS = failures < 2 ? 1 : 5;
         try {
             auto session = std::make_unique<Session>();
             session->connectWithRandomAp();
@@ -295,14 +304,21 @@ std::unique_ptr<Session> connect_and_login(GUI *gui) {
                 blob = stored;
                 return session;
             }
-            if (session->authenticate(blob).empty()) return nullptr;
+            const std::vector<uint8_t> welcome = session->authenticate(blob);
+            if (welcome.empty()) return nullptr;
+            std::shared_ptr<LoginBlob> stored = keep_reusable(session.get(), welcome);
+            if (stored != nullptr) {
+                blob = stored;
+            } else {
+                CSPOT_LOG(error, "No reusable credentials in the welcome packet, keeping the ones used");
+            }
             return session;
         } catch (const std::exception &e) {
-            CSPOT_LOG(error, "Spotify login failed (%s), retrying in 5 s", e.what());
+            CSPOT_LOG(error, "Spotify login failed (%s), retrying in %d s", e.what(), pauseS);
         } catch (...) {
-            CSPOT_LOG(error, "Spotify login failed, retrying in 5 s");
+            CSPOT_LOG(error, "Spotify login failed, retrying in %d s", pauseS);
         }
-        sceKernelDelayThread(5 * 1000 * 1000);
+        sceKernelDelayThread(pauseS * 1000 * 1000);
     }
     return nullptr;
 }
@@ -388,26 +404,25 @@ void wire_gui_controls(GUI *gui) {
 
 // Spotify retired the keymaster Mercury token endpoint (it now answers
 // {"code":4,"errorDescription":"Invalid request"} for stored-credential
-// sessions). Mint the Web API access token via login5 from the stored
-// credentials instead. Player controls run through spirc and don't need the
-// token, so this blocking fetch happens after they are wired.
-void start_web_api(GUI *gui) {
-    // The net worker re-mints the token through this when it expires (login5
-    // tokens last one hour).
+// sessions), so the Web API token comes from login5 and the stored credentials.
+// The net worker mints it, and again when it expires (one hour): PlaybackScreen
+// asks for the first one and tries again after a failure. The cspot thread
+// stays free to answer the phone meanwhile.
+void wire_web_api(GUI *gui) {
     std::shared_ptr<LoginBlob> creds = blob;
     gui->api.set_user(creds->username);  // needed for the spclient rootlist URL
-    gui->api.set_refresher([creds](int *expiresIn) {
-        return login5_get_access_token(CLIENT_ID_ANDROID, DEVICE_ID, USER_AGENT, creds->username, creds->authData,
-                                       expiresIn);
-    });
-    int expiresIn = 0;
-    std::string accessToken =
-        login5_get_access_token(CLIENT_ID_ANDROID, DEVICE_ID, USER_AGENT, creds->username, creds->authData, &expiresIn);
-    if (!accessToken.empty()) {
-        gui->api.set_token(accessToken, expiresIn);
-    } else {
-        CSPOT_LOG(error, "login5: no Web API token; in-app browsing disabled");
+    if (loopback_mode()) {
+        // The offline harness has a local access point and no login5.
+        gui->api.set_refresher([](int *, bool *refused) {
+            *refused = true;
+            return std::string();
+        });
+        return;
     }
+    gui->api.set_refresher([creds](int *expiresIn, bool *refused) {
+        return login5_get_access_token(CLIENT_ID_ANDROID, DEVICE_ID, USER_AGENT, creds->username, creds->authData,
+                                       expiresIn, refused);
+    });
 }
 
 constexpr uint32_t CSPOT_MAX_WAIT_MS = 250;
@@ -431,13 +446,12 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
     spircController = std::make_shared<SpircController>(mercuryManager, blob->username, audioSink);
     wire_player_events(gui, audioSink);
     wire_gui_controls(gui);
+    wire_web_api(gui);
 
-    // Controls are wired: only now is it safe to let the UI call them.
+    // Everything is wired: only now is it safe to let the UI call it.
     // (cspot_started=true with unassigned std::functions = bad_function_call
-    // crash if the user taps a transport button during the login5 fetch.)
+    // crash if the user taps a transport button.)
     gui->cspot_started = true;
-
-    start_web_api(gui);
 
     // Starts listening to what the account's other devices play; it waits for
     // the token on its own.

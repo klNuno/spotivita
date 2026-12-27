@@ -368,6 +368,9 @@ std::string ZeroconfAuthenticator::buildJsonInfo()
     obj["tokenType"] = "default";
     obj["groupStatus"] = "NONE";
     obj["resolverVersion"] = "0";
+    // The client the phone's credentials are for: login5 is asked with the same
+    // one (CLIENT_ID_ANDROID, include/Config.h).
+    obj["clientID"] = "65b708073fc0480ea92a077233ca87bd";
     obj["scope"] = "streaming,client-authorization-universal";
     obj["activeUser"] = "";
     obj["deviceID"] = deviceId;

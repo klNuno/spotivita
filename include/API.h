@@ -54,8 +54,8 @@ struct ApiResult {
 class API {
  public:
     // Mints a fresh access token (login5). Returns "" on failure and writes the
-    // lifetime in seconds to *expiresInS.
-    using TokenRefresher = std::function<std::string(int *expiresInS)>;
+    // lifetime in seconds to *expiresInS. *refused: these credentials never will.
+    using TokenRefresher = std::function<std::string(int *expiresInS, bool *refused)>;
 
     void set_token(const std::string &token, int expiresInS);
     void set_user(const std::string &user);
@@ -86,6 +86,10 @@ class API {
         return spclient(PATHFINDER_URL, "application/json", &body, "application/json");
     }
 
+    enum class SignIn { DONE, FAILED, REFUSED };
+    // The first token of the run (blocking).
+    SignIn sign_in();
+
     // The current token, refreshed when it expired (blocking).
     std::string access_token() { return bearer(false); }
 
@@ -110,6 +114,7 @@ class API {
     uint64_t expiresAtUs_ = 0;
     TokenRefresher refresher_;
     std::atomic<bool> hasToken_{false};
+    std::atomic<bool> refused_{false};   // the last answer of refresher_
 };
 
 // Spotify base62 id (22 chars) -> 32 hex chars of the 128-bit gid, as the

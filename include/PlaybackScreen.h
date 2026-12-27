@@ -311,6 +311,12 @@ class PlaybackScreen: public Screen {
     LoadState libraryState = LoadState::NONE;
     std::string libraryError;
     bool libraryRefreshed = false;  // the cached library was refreshed this run
+    // The Web API token, asked for once cspot runs and again after a failure.
+    void signInWebApi();
+    enum class WebApi { WAITING, ASKING, FAILED, REFUSED };
+    WebApi webApi = WebApi::WAITING;
+    int webApiFailures = 0;
+    uint64_t webApiRetryAtUs = 0;
     int namesLeft = 0;             // names still being resolved (spinner)
     int openFolder = -1;           // folder shown by the library, -1 = root
     int openIndex = -1;            // list the top page shows, else -1 (syncOpen)

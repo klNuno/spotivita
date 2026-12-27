@@ -303,7 +303,8 @@ std::string buildLoginRequest(const std::string &clientId, const std::string &de
 
 std::string login5_get_access_token(const std::string &clientId, const std::string &deviceId,
                                     const std::string &userAgent, const std::string &username,
-                                    const std::vector<uint8_t> &authData, int *expiresInS) {
+                                    const std::vector<uint8_t> &authData, int *expiresInS, bool *refused) {
+    if (refused != nullptr) *refused = false;
     if (expiresInS != nullptr) {
         *expiresInS = 0;
     }
@@ -446,6 +447,7 @@ std::string login5_get_access_token(const std::string &clientId, const std::stri
         }
 
         if (hasError) {
+            if (refused != nullptr) *refused = errorCode == 1;  // INVALID_CREDENTIALS
             CSPOT_LOG(error, "login5: login error code %llu",
                       (unsigned long long)errorCode);  // NOLINT(runtime/int): printf %llu cast
             return "";

@@ -25,6 +25,9 @@
 static std::atomic<bool> failNextWrite{false};
 void spotivita_fail_next_write() { failNextWrite = true; }
 
+// ApResolve.cpp: the next access point after a failure.
+void spotivita_ap_result(bool connected);
+
 PlainConnection::PlainConnection()
 {
 	this->apSock = -1;
@@ -52,6 +55,7 @@ void PlainConnection::connectToAp(std::string apAddress)
         throw std::runtime_error("Can't resolve spotify servers");
     }
 
+    int lastError = 0;
     // find the right ai, connect to server
     for (ai = airoot; ai; ai = ai->ai_next)
     {
@@ -82,13 +86,16 @@ void PlainConnection::connectToAp(std::string apAddress)
             break;
         }
 
+        lastError = errno;
         close(this->apSock);
         this->apSock = -1;
     }
 
     freeaddrinfo(airoot);
+    spotivita_ap_result(this->apSock >= 0);
     if (this->apSock < 0)
     {
+        CSPOT_LOG(error, "Connection to %s failed (errno %d)", apAddress.c_str(), lastError);
         throw std::runtime_error("Can't connect to spotify servers");
     }
     CSPOT_LOG(debug, "Connected to spotify server");

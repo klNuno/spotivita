@@ -17,6 +17,17 @@
 #include <cJSON.h>
 #include <ConfigJSON.h>
 #include <random>
+#include <atomic>
+
+// Connections that failed in a row (PlainConnection.cpp counts them): each one
+// moves on to the next access point of the list. The list repeats the hosts on
+// ports 4070, 443 and 80, so a network that blocks the first still connects.
+static std::atomic<unsigned> failedConnections{0};
+void spotivita_ap_result(bool connected)
+{
+    if (connected) failedConnections = 0;
+    else failedConnections++;
+}
 
 ApResolve::ApResolve() {}
 
@@ -130,7 +141,7 @@ std::string ApResolve::fetchFirstApAddress()
             throw std::runtime_error("no access point in response");
         }
 
-        auto firstAp = cJSON_GetArrayItem(apList, 0);
+        auto firstAp = cJSON_GetArrayItem(apList, failedConnections % cJSON_GetArraySize(apList));
         if (!cJSON_IsString(firstAp) || firstAp->valuestring == NULL)
         {
             cJSON_Delete(root);
