@@ -255,12 +255,14 @@ void loadsTheWholeSongAhead() {
     stream->setEnableLoadAhead(true);
     // The reader is still in the first ranges, with a request every 1 KB.
     uint8_t buf[1024];
-    for (int i = 0; i < 300; i++) {
+    const size_t asked = 3 + 59;
+    const auto start = Clock::now();
+    for (int i = 1; ap->requests().size() < asked && elapsedMs(start) < 20000; i++) {
+        if (i % 300 == 0) stream->seek(167);   // however long the answers take
         CHECK(stream->read(buf, sizeof(buf)) > 0);
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    const size_t asked = ap->requests().size();
-    CHECK_EQ(asked, 3u + 59u);
+    CHECK_EQ(ap->requests().size(), asked);
     // Nothing more to ask for, forward or back.
     for (size_t to : {50 * kChunk + 9, size_t{70000}, 20 * kChunk, size_t{167}}) {
         stream->seek(to);

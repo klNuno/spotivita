@@ -48,9 +48,6 @@ foreach(_sym pthread_cancel pthread_once pthread_cond_wait pthread_cond_timedwai
   set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--undefined=${_sym}")
 endforeach()
 
-# Waits that sleep until they are woken, instead of twice a millisecond (Compat.c).
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--wrap=pte_osSemaphoreCancellablePend")
-
 # vita-elf-create appends about 3 KB of SCE tables (module info, imports) to the
 # end of the text segment. The data segment starts at the next 64 KB boundary,
 # so a text segment ending less than that before it made vita-elf-create
@@ -258,6 +255,10 @@ if(SPOTIVITA_PROBES)
   target_sources(${PROJECT_NAME} PRIVATE tools/vita3k/probes.cpp)
   target_compile_definitions(${PROJECT_NAME} PRIVATE SPOTIVITA_PROBES)
 endif()
+
+# Waits that sleep until they are woken, instead of twice a millisecond
+# (Compat.c). For this target only: CMake's own link tests do not hold it.
+target_link_options(${PROJECT_NAME} PRIVATE -Wl,--wrap=pte_osSemaphoreCancellablePend)
 
 target_link_libraries(${PROJECT_NAME}
   freetype png bz2 jpeg

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>  // NOLINT
+#include <condition_variable>  // NOLINT
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -91,7 +92,7 @@ class MercuryManager {
     std::atomic<bool> connected{true};
     std::atomic<int> delayMs{0};         // before an answer starts
     std::atomic<int> packetMs{0};        // between two packets: a slow link
-    std::atomic<bool> oneAtATime{false};   // an answer waits for the one before
+    std::atomic<bool> oneAtATime{false};   // each answer waits for the ones before, all served
 
  private:
     void serve(Request request, uint16_t seq, std::vector<uint8_t> key, Answer how) {
@@ -107,7 +108,10 @@ class MercuryManager {
             return;
         }
         std::unique_lock<std::mutex> link(link_, std::defer_lock);
-        if (oneAtATime) link.lock();
+        if (oneAtATime) {
+            link.lock();
+            turn_.wait(link, [&] { return served_ == request.number; });
+        }
         auto header = packet(22);
         const uint32_t words = htonl(static_cast<uint32_t>(plain_.size() / 4));
         memcpy(header.data() + 5, &words, 4);
@@ -126,12 +130,18 @@ class MercuryManager {
             at += n;
         }
         chunkManager_.handleChunkData(packet(0));
+        if (oneAtATime) {
+            served_++;
+            turn_.notify_all();
+        }
     }
 
     std::vector<uint8_t> plain_;
     AudioChunkManager chunkManager_;
     std::mutex mutex_;
     std::mutex link_;
+    std::condition_variable turn_;   // with link_
+    size_t served_ = 0;
     std::vector<Request> requests_;
     std::vector<std::thread> servers_;
     uint16_t sequence_ = 0;
