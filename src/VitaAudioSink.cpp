@@ -94,7 +94,10 @@ void VitaAudioSink::runOutput() {
         const uint32_t waitedMs = static_cast<uint32_t>((sceKernelGetProcessTimeWide() - askedAt) / 1000);
         if (queue_.cuts() != cuts) {
             cuts = queue_.cuts();
-            CSPOT_LOG(error, "The sound stopped for %u ms: nothing decoded in time", waitedMs);
+            // A shorter wait is covered by the block still playing.
+            if (waitedMs >= kBlockMicros / 1000) {
+                CSPOT_LOG(error, "The sound stopped for %u ms: nothing decoded in time", waitedMs);
+            }
         } else if (waitedMs > 2 * kBlockMicros / 1000) {
             CSPOT_LOG(info, "Sound starts");
         }

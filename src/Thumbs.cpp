@@ -3,6 +3,7 @@
 #include "NetWorker.h"
 #include "Utils.h"
 #include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -36,8 +37,11 @@ ThumbCache::~ThumbCache() {
     for (auto &e : entries_) Render::free_texture(e.second.tex);
 }
 
-vita2d_texture *ThumbCache::get(const std::string &url, int maxSide) {
-    return url.empty() ? nullptr : load(url, maxSide).tex;
+Thumb ThumbCache::get(const std::string &url, int maxSide) {
+    if (url.empty()) return {};
+    const Entry &e = load(url, maxSide);
+    if (e.tex != nullptr) return {e.tex, -1};
+    return {nullptr, static_cast<int>((sceKernelGetProcessTimeWide() - e.askedAtUs) / 1000)};
 }
 
 ImU32 ThumbCache::tint(const std::string &url, int maxSide) {
@@ -46,13 +50,18 @@ ImU32 ThumbCache::tint(const std::string &url, int maxSide) {
 
 ThumbCache::Entry &ThumbCache::load(const std::string &url, int maxSide) {
     std::string key = std::to_string(maxSide) + ":" + url;
-    auto it = entries_.find(key);
-    if (it != entries_.end()) {
-        it->second.used = frame_;
-        return it->second;
-    }
+    const uint64_t now = sceKernelGetProcessTimeWide();
     Entry &e = entries_[key];
     e.used = frame_;
+    if (e.askedAtUs == 0) e.askedAtUs = now;
+    if (e.tex == nullptr && !e.loading && now >= e.retryAtUs) {
+        e.loading = true;
+        fetch(key, url, maxSide);
+    }
+    return e;
+}
+
+void ThumbCache::fetch(const std::string &key, const std::string &url, int maxSide) {
     NetWorker *w = worker_;
     worker_->post([this, w, key, url, maxSide] {
         std::string bytes;
@@ -73,12 +82,18 @@ ThumbCache::Entry &ThumbCache::load(const std::string &url, int maxSide) {
         w->deliver([this, key, tint, image = std::move(image)] {
             auto found = entries_.find(key);
             if (found == entries_.end()) return;
-            found->second.loading = false;
-            found->second.tex = Render::texture_from_rgba(image.rgba.data(), image.w, image.h);
-            if (!image.empty()) found->second.tint = IM_COL32(tint.r, tint.g, tint.b, 255);
+            Entry &e = found->second;
+            e.loading = false;
+            e.tex = Render::texture_from_rgba(image.rgba.data(), image.w, image.h);
+            if (e.tex != nullptr) {
+                e.tint = IM_COL32(tint.r, tint.g, tint.b, 255);
+                return;
+            }
+            // 1 s, then twice as long each time, up to about a minute.
+            e.retryAtUs = sceKernelGetProcessTimeWide() + (1000000ULL << e.failures);
+            if (e.failures < 6) e.failures++;
         });
     });
-    return e;
 }
 
 void ThumbCache::trim() {

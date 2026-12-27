@@ -1,6 +1,7 @@
 #include "DevKit.h"
 
 // Standard headers stay outside the #ifdef: cpplint does not look inside it.
+#include <atomic>
 #include <condition_variable>  // NOLINT
 #include <cstdint>
 #include <cstdlib>
@@ -22,6 +23,9 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/net/netctl.h>
+#include <psp2/power.h>
+#include <psp2/registrymgr.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -188,6 +192,56 @@ uint32_t buttonMask(const std::string &names) {
     return mask;
 }
 
+std::atomic<int> g_kickMs{0};
+
+// One byte to the router now and then, to the port that drops what it gets:
+// does sending keep the console's radio from sleeping through what it receives?
+void *kickMain(void *) {
+    Threads::enter("devkit");
+    SceNetCtlInfo info{};
+    sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_DEFAULT_ROUTE, &info);
+    sockaddr_in router{};
+    router.sin_family = AF_INET;
+    router.sin_port = htons(9);
+    router.sin_addr.s_addr = inet_addr(info.default_route);
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    while (g_kickMs > 0) {
+        sendto(fd, "", 1, 0, reinterpret_cast<sockaddr *>(&router), sizeof(router));
+        sceKernelDelayThread(g_kickMs * 1000);
+    }
+    close(fd);
+    g_kickMs = -1;
+    return nullptr;
+}
+
+// wifi: the link and the console's settings about it. wifi kick MS (0: off).
+std::string wifi(const std::string &sub, int value) {
+    if (sub == "kick") {
+        const bool running = g_kickMs > 0;
+        g_kickMs = value;
+        if (value > 0 && !running) start_pthread(kickMain, nullptr, 0x4000);
+        return "OK\n";
+    }
+    if (sub == "using") return "OK " + std::to_string(scePowerSetUsingWireless(value ? SCE_TRUE : SCE_FALSE)) + "\n";
+    std::string out = "OK {";
+    auto info = [&out](const char *name, int code) {
+        SceNetCtlInfo i{};
+        const int err = sceNetCtlInetGetInfo(code, &i);
+        out += std::string("\"") + name + "\":" + std::to_string(err < 0 ? err : static_cast<int>(i.channel)) + ",";
+    };
+    info("rssi_dbm", SCE_NETCTL_INFO_GET_RSSI_DBM);
+    info("rssi_percent", SCE_NETCTL_INFO_GET_RSSI_PERCENTAGE);
+    info("channel", SCE_NETCTL_INFO_GET_CHANNEL);
+    for (const char *name : {"wifi_power_save", "wlan_power_save", "power_save", "wifi_flag"}) {
+        for (const char *place : {"/CONFIG/NET", "/CONFIG/NET/", "/CONFIG/POWER_SAVING", "/CONFIG/SYSTEM"}) {
+            int found = 0;
+            const int err = sceRegMgrGetKeyInt(place, name, &found);
+            if (err >= 0) out += std::string("\"") + place + " " + name + "\":" + std::to_string(found) + ",";
+        }
+    }
+    return out + "\"using\":" + std::to_string(scePowerGetUsingWireless()) + "}\n";
+}
+
 // One client connection: commands until it closes. Returns false to stop.
 void serve(int fd) {
     std::string line;
@@ -208,6 +262,11 @@ void serve(int fd) {
         } else if (cmd == "perf") {
             std::string s = callOnGui([] { return Perf::report(); });
             sendText(fd, "OK " + s + "\n");
+        } else if (cmd == "wifi") {
+            std::string sub;
+            int value = 0;
+            in >> sub >> value;
+            sendText(fd, wifi(sub, value));
         } else if (cmd == "tap") {
             int x = 0, y = 0;
             in >> x >> y;

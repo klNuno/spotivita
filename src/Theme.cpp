@@ -108,7 +108,7 @@ void backdrop(bool player) {
     if (!player) glass({28, 158}, {932, 502});
 }
 
-void record(ImVec2 center, float radius, ImTextureID cover, ImU32 coverColor, int positionMs) {
+void record(ImVec2 center, float radius, const Art &cover, int positionMs) {
     auto *dl = ImGui::GetWindowDrawList();
     dl->AddCircleFilled({center.x, center.y + 6}, radius + 1, IM_COL32(0, 8, 41, 136), 80);
     const float angle = (positionMs % 24000) * (6.2831853f / 24000);
@@ -118,11 +118,8 @@ void record(ImVec2 center, float radius, ImTextureID cover, ImU32 coverColor, in
                      {center.x + x - y, center.y + y + x}, {center.x - x - y, center.y - y + x},
                      {0, 0}, {320.0f / 416, 0}, {320.0f / 416, 1}, {0, 1});
     float r = radius * 0.717f;
-    if (cover) {
-        dl->AddImageRounded(cover, {center.x - r, center.y - r}, {center.x + r, center.y + r},
-                            {0, 0}, {1, 1}, coverColor, r);
-        dl->AddCircle(center, r, IM_COL32(210, 253, 255, 200), 80, 2);
-    }
+    drawArt({center.x - r, center.y - r}, 2 * r, cover, nullptr, r);
+    dl->AddCircle(center, r, IM_COL32(210, 253, 255, 200), 80, 2);
 }
 
 void bubble(ImVec2 c, float r, bool active) {

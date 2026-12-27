@@ -277,8 +277,9 @@ ApiResult API::get_liked_page(const std::string &pageToken, int limit) {
 }
 
 // One playlist (protobuf): attributes carry the name, contents the item URIs.
-ApiResult API::get_playlist(const std::string &playlistId) {
-    return spclient(SPCLIENT_BASE "/playlist/v2/playlist/" + playlistId);
+ApiResult API::get_playlist(const std::string &playlistId, int songs) {
+    const std::string part = songs > 0 ? "?from=0&length=" + std::to_string(songs) : "";
+    return spclient(SPCLIENT_BASE "/playlist/v2/playlist/" + playlistId + part);
 }
 
 // Many entities in one request, the way the official clients load a list:

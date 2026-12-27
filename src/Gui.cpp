@@ -1,6 +1,7 @@
 #include "Gui.h"
 #include "Theme.h"
 #include "SystemGlyphs.h"
+#include "FontCache.h"
 #include <psp2/ctrl.h>
 #include <psp2/touch.h>
 #include <psp2/kernel/threadmgr.h>
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <string>
 #include <tuple>
+#include <vector>
 #include <Logger.h>
 #include "DevKit.h"
 #include "Frames.h"
@@ -127,6 +129,34 @@ void GUI::init() {
     io.IniFilename = NULL;   // no imgui.ini written next to the app
     io.LogFilename = NULL;
 
+    const uint64_t before = sceKernelGetProcessTimeWide();
+    const std::vector<ImFont *> saved = FontCache::load();
+    if (saved.size() == 4) {
+        font = saved[0];
+        log_font = saved[1];
+        font_bold = saved[2];
+        small_icon_font = saved[3];
+        Render::upload_fonts();
+    } else {
+        buildFonts();
+    }
+    CSPOT_LOG(info, "Fonts ready in %u ms%s", static_cast<unsigned>((sceKernelGetProcessTimeWide() - before) / 1000),
+              saved.empty() ? "" : ", from the memory card");
+
+    applySpotifyTheme();
+    Theme::init();
+    Input::init();
+
+    net.start("net");
+    images.start("covers", 2);
+
+    login_screen = new LoginScreen(this);
+    playback_screen = new PlaybackScreen(this);
+}
+
+void GUI::buildFonts() {
+    ImGuiIO &io = ImGui::GetIO();
+    io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
     font = AddTextFont("app0:PlusJakartaSans-Medium.ttf", "app0:Roboto-Regular.ttf", 23.0f);
     log_font = AddDefaultFont(17);
 
@@ -167,19 +197,10 @@ void GUI::init() {
         0,
     };
     small_icon_font = io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 24.0f, NULL, small_ranges);
-    SystemGlyphs::reserve();
+    const int glyphs = SystemGlyphs::reserve();
     io.Fonts->Build();
+    net.post([file = FontCache::pack(glyphs)] { FontCache::save(file); });
     Render::upload_fonts();
-
-    applySpotifyTheme();
-    Theme::init();
-    Input::init();
-
-    net.start("net");
-    images.start("covers", 2);
-
-    login_screen = new LoginScreen(this);
-    playback_screen = new PlaybackScreen(this);
 }
 
 void GUI::toast(const std::string &msg) {
@@ -294,6 +315,7 @@ void GUI::start() {
         // Finished network jobs apply their results here, between frames.
         bool changed = net.drainResults();
         changed |= images.drainResults();
+        changed |= SystemGlyphs::update();
         changed |= devkit;
         static_cast<PlaybackScreen*>(playback_screen)->tick();
 
@@ -310,7 +332,6 @@ void GUI::start() {
         clock.update(wake > 0 || net.busy() || images.busy(), now);
         if (wake > 0 || now >= Frames::due()) {
             Frames::begin();
-            SystemGlyphs::update();
             // While the IME is up it owns the touch screen and the buttons.
             Input::new_frame(!dialog);
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);

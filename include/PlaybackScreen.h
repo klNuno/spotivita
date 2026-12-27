@@ -17,6 +17,7 @@
 #include "ConnectWatch.h"
 #include "Catalog.h"
 #include "Thumbs.h"
+#include "SongCovers.h"
 #include "Widgets.h"
 
 enum class LoadState { NONE, LOADING, LOADED, FAILED };
@@ -54,6 +55,13 @@ struct Playlist {
     std::string imageUrl;
     std::string subtitle;
     std::vector<Link> artists;
+    // Whether imageUrl is settled. Spotify sends the pictures people chose;
+    // the others are made of the covers of the first songs (Mosaic.h).
+    struct {
+        bool known = false, own = false, asking = false;
+        uint64_t askedAtUs = 0, retryAtUs = 0;
+        int waitedMs = 0;     // until it was known
+    } picture;
 };
 
 // A folder of the Spotify library: the rootlist brackets its playlists with
@@ -75,6 +83,7 @@ struct LibraryEntry {
 struct RemoteTrack {
     std::string uri, name, artist, album, imageUrl;
     int durationMs = 0;
+    bool settled = false;    // the answer came, whatever it says
 };
 
 // A page opened over the library or the search results; back pops it.
@@ -165,7 +174,7 @@ class PlaybackScreen: public Screen {
     void drawSleepTimer(float avail);
     void drawPlaylistActions(Playlist &pl, const PlayerModel::Snapshot& snap, float avail);
     void drawFastScroll(const Playlist &pl, float y0, float step);
-    void drawListHeader(const Playlist &pl, float avail);
+    void drawListHeader(Playlist *list, const PlayerModel::Snapshot &snap, float avail);
     void drawSearchAll(const std::string &playing, float avail);
     void drawSearchKind(int kind, const std::string &playing, float avail);
     void drawArtist(const std::string &uri, const std::string &playing, float avail);
@@ -277,16 +286,27 @@ class PlaybackScreen: public Screen {
     static Cover upload(const CoverImages &images);
     static void release(Cover *old);
     void dropCover();
-    // The cover of the track shown, or the bundled art while it loads.
-    const Cover &coverOf(const PlayerModel::Snapshot &snap) const;
-    ImU32 coverColor(ImU32 color) const;   // faded in after a change
+    // The cover of the track shown, at one of its sizes.
+    Art coverArt(const PlayerModel::Snapshot &snap, vita2d_texture *Cover::*size) const;
+    // The song shown may have a cover this console does not know yet.
+    bool coverUnknown() const;
+    // Any other picture, no bigger than side pixels. waitedMs: already spent
+    // on finding out its address.
+    Art pictureArt(const std::string &url, int side, Blank blank, int waitedMs = 0);
+    Art songArt(const std::string &uri, const std::string &url);
+    Art listArt(Playlist *list, int side);
+    void askPicture(Playlist *list);
+    SongCovers songCovers;
     // Colour of the cover of the track shown; the last one while it loads.
     ImU32 pageTint(const PlayerModel::Snapshot &snap) const;
     // Colour at the top of the page shown, COL_DARK for none.
     ImU32 headerTint(const PlayerModel::Snapshot &snap);
-    Cover placeholder, cover;
+    Cover cover;
     bool coverLoaded = false;
     std::string coverUrl;          // url of the cover shown or being fetched
+    std::string coverOf;           // uri of its track
+    uint64_t coverAskedAtUs = 0, coverRetryAtUs = 0;
+    int coverFailures = 0;
     ImU32 lastTint = 0;
     Frames::Transition coverIn{260};
 
@@ -312,6 +332,7 @@ class PlaybackScreen: public Screen {
     LoadState libraryState = LoadState::NONE;
     std::string libraryError;
     bool libraryRefreshed = false;  // the cached library was refreshed this run
+    bool libraryUnsaved = false;    // pictures found since the last save
     // The Web API token, asked for once cspot runs and again after a failure.
     void signInWebApi();
     enum class WebApi { WAITING, ASKING, FAILED, REFUSED };

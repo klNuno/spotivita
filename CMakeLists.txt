@@ -233,6 +233,8 @@ add_executable(${PROJECT_NAME}
   src/Proto.cpp
   src/Catalog.cpp
   src/Thumbs.cpp
+  src/SongCovers.cpp
+  src/FontCache.cpp
   src/Widgets.cpp
   src/Browse.cpp
   src/Compat.c
@@ -242,6 +244,7 @@ add_executable(${PROJECT_NAME}
 # over the LAN, so it is off unless a dev build asks for it.
 if(SPOTIVITA_DEVKIT)
   target_compile_definitions(${PROJECT_NAME} PRIVATE SPOTIVITA_DEVKIT)
+  target_link_libraries(${PROJECT_NAME} SceNetCtl_stub SceRegistryMgr_stub)
 endif()
 
 option(SPOTIVITA_PROBES "Enable destructive Vita3K tests on loopback" OFF)
@@ -307,5 +310,4 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
   FILE common_data/cacert.pem cacert.pem
   FILE common_data/aero.jpg aero.jpg
   FILE common_data/glass.png glass.png
-  FILE common_data/cover_art.png cover_art.png
 )

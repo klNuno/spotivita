@@ -66,7 +66,7 @@ class API {
     // spclient, protobuf (playlist4 SelectedListContent / metadata Track).
     ApiResult get_rootlist();
     ApiResult lyrics(const std::string &trackUri);
-    ApiResult get_playlist(const std::string &playlistId);
+    ApiResult get_playlist(const std::string &playlistId, int songs = 0);   // the first ones, 0: all
     ApiResult get_track_metadata(const std::string &trackId);
     ApiResult get_tracks_metadata(const std::vector<std::string> &uris) { return get_extended(uris, 10); }
     // extended-metadata for the URIs, one extension kind (9 album, 10 track).

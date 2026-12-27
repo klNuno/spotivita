@@ -85,6 +85,7 @@ class GUI {
     bool debugCommand(const std::string &cmd, const std::string &arg);
 
  private:
+    void buildFonts();
     void drawToast();
 
     std::atomic<Screen*> screen{nullptr};

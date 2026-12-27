@@ -35,11 +35,6 @@ void label(ImFont *font, float size, ImVec2 p, ImU32 color, const std::string &t
     dl->AddText(font, size, p, color, text.c_str());
 }
 
-void artwork(vita2d_texture *image, ImVec2 p, float side, ImU32 color = COL_WHITE) {
-    if (image) ImGui::GetWindowDrawList()->AddImageRounded(
-        Render::tex_id(image), p, {p.x + side, p.y + side}, {0, 0}, {1, 1}, color, 6);
-}
-
 // A song playing turns the Aero disc and moves the clock.
 bool running(const PlayerModel::Snapshot &snap) { return !snap.paused && !snap.loading && snap.durationMs > 0; }
 
@@ -102,8 +97,7 @@ ImU32 PlaybackScreen::headerTint(const PlayerModel::Snapshot &snap) {
         return tint ? tint : COL_DARK;
     }
     if (list.uri == nowLinks.album.uri) return pageTint(snap);
-    // No picture: the colour of its tile, half as bright.
-    return mixColors(COL_DARK, openIndex == 0 ? COL_LIKED : recordTile(list.uri).bg, 0.5f);
+    return mixColors(COL_DARK, openIndex == 0 ? COL_LIKED : COL_BLANK, 0.5f);
 }
 
 void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
@@ -144,33 +138,28 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
     link("Search", ICON_FA_SEARCH, 88, Tab::SEARCH);
     link("Your Library", nullptr, 152, Tab::LIBRARY);
 
-    auto shortcut = [&](int slot, const std::string &name, const RowArt &tile, const std::string &url = "") {
+    auto shortcut = [&](int slot, const std::string &name, const Art &art) {
         float y = 206 + slot * 54;
         ImGui::PushID(slot);
         bool hit = target("##shortcut", {97, y}, 166, 50);
         ImGui::PopID();
-        if (auto *thumb = thumbs.get(url, 96)) {
-            artwork(thumb, {20, y - 20}, 40);
-        } else {
-            drawTile({20, y - 20}, {60, y + 20}, tile, 4);
-            label(gui->small_icon_font, 21, {40, y}, tile.fg, tile.icon);
-        }
+        drawArt({20, y - 20}, 40, art, gui->small_icon_font);
         label(gui->font, 19, {70, y}, COL_WHITE, fitText(gui->font, name, 126), false);
         return hit;
     };
-    if (shortcut(0, "Liked Songs", {ICON_FA_HEART, COL_LIKED, COL_WHITE})) {
+    if (shortcut(0, "Liked Songs", listArt(&playlists[0], 96))) {
         tab = Tab::LIBRARY;
         clearPages(0);
         openPlaylist(0);
     }
-    if (shortcut(1, "Saved on Vita", {ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_GREENV})) navigate(Tab::SAVED);
+    if (shortcut(1, "Saved on Vita", iconArt(ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_GREENV))) navigate(Tab::SAVED);
     int slot = 2;
     for (const auto &entry : order) {
         if (slot == 5) break;
         const int i = entry.index;
         if (entry.isFolder ? folders[i].parent >= 0 : (i == 0 || playlists[i].folder >= 0)) continue;
-        bool hit = entry.isFolder ? shortcut(slot, folders[i].name, {ICON_FA_FOLDER, COL_CARD, COL_GREY}) :
-                   shortcut(slot, playlists[i].name, recordTile(playlists[i].uri), playlists[i].imageUrl);
+        bool hit = entry.isFolder ? shortcut(slot, folders[i].name, iconArt(ICON_FA_FOLDER, COL_CARD, COL_GREY)) :
+                   shortcut(slot, playlists[i].name, listArt(&playlists[i], 96));
         ++slot;
         if (hit) {
             tab = Tab::LIBRARY;
@@ -233,14 +222,12 @@ void PlaybackScreen::drawSong(const PlayerModel::Snapshot &snap) {
     const bool idle = snap.durationMs == 0 && snap.artist.empty();
     const bool links = !idle && !snap.uri.empty() && snap.uri == nowLinks.uri;
     const ImVec2 center = aqua ? ImVec2(210, 156) : ImVec2(829, 163);
-    const Cover &art = coverOf(snap);
-    const ImU32 shade = coverColor(COL_WHITE);
     if (aqua) {
         if (running(snap)) Frames::within(Frames::ANIMATION_MS);
-        Theme::record(center, 140, Render::tex_id(art.pane), shade, snap.positionMs);
+        Theme::record(center, 140, coverArt(snap, &Cover::pane), snap.positionMs);
     } else {
-        artwork(art.pane, {722, 56}, COVER_PANE, shade);
-        artwork(art.mini, {16, 470}, COVER_MINI, shade);
+        drawArt({722, 56}, COVER_PANE, coverArt(snap, &Cover::pane), nullptr, 6.0f);
+        drawArt({16, 470}, COVER_MINI, coverArt(snap, &Cover::mini), nullptr, 6.0f);
     }
     float side = aqua ? 280 : 214;
     if (links && target("##cover", center, side, side)) goNowAlbum();
@@ -305,16 +292,14 @@ void PlaybackScreen::drawExpanded(const PlayerModel::Snapshot &snap) {
     const bool idle = snap.durationMs == 0 && snap.artist.empty();
     const bool links = !idle && !snap.uri.empty() && snap.uri == nowLinks.uri;
     auto *dl = ImGui::GetWindowDrawList();
-    const Cover &art = coverOf(snap);
-    const ImU32 shade = coverColor(COL_WHITE);
     if (aqua) {
         if (running(snap)) Frames::within(Frames::ANIMATION_MS);
-        Theme::record({232, 281}, 188, Render::tex_id(art.large), shade, snap.positionMs);
+        Theme::record({232, 281}, 188, coverArt(snap, &Cover::large), snap.positionMs);
     } else {
         const ImU32 top = expandedColor.at(pageTint(snap));
         const ImU32 base = mixColors(IM_COL32(0, 0, 0, 255), top, 0.13f);
         dl->AddRectFilledMultiColor({0, 0}, {960, 544}, top, top, base, base);
-        artwork(art.large, {43, 92}, COVER_LARGE, shade);
+        drawArt({43, 92}, COVER_LARGE, coverArt(snap, &Cover::large), nullptr, 6.0f);
     }
     bool close = target("##collapse", {44, 40}, 72, 68);
     if (aqua) Theme::bubble({44, 40}, 29, false);

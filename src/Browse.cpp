@@ -187,6 +187,7 @@ void PlaybackScreen::openList(const std::string &uri, const std::string &name,
         p.name = name.empty() ? std::string("...") : name;
         p.external = true;
         p.imageUrl = imageUrl;
+        p.picture.known = p.picture.own = !imageUrl.empty();
         p.subtitle = subtitle;
         auto pref = sortPrefs.find(uri);
         if (pref != sortPrefs.end()) {
@@ -458,25 +459,20 @@ void PlaybackScreen::drawSearchKind(int kind, const std::string &playing, float 
 // ---------------------------------------------------------------- rows
 
 bool PlaybackScreen::drawItem(const CatalogItem &it, const std::string &id, float width, bool current) {
-    const RowArt kTrackArt = {ICON_FA_MUSIC, COL_CARD, COL_GREY};
-    const RowArt kArtistArt = {ICON_FA_USER, COL_CARD, COL_GREY};
-    const RowArt kAlbumArt = {ICON_FA_COMPACT_DISC, COL_CARD, COL_GREY};
-    const RowArt *art = it.kind == CatalogItem::ARTIST ? &kArtistArt
-                      : it.kind == CatalogItem::ALBUM ? &kAlbumArt : &kTrackArt;
     bool isTrack = it.kind == CatalogItem::TRACK;
     float rowW = isTrack ? width - MORE_W - 8.0f : width;
-    ImTextureID thumb = nullptr;
+    Art art;
     // Only rows on screen fetch their cover.
     if (isTrack && current && !remoteMode) {
-        thumb = Render::tex_id((coverLoaded ? cover : placeholder).mini);
-    } else if (!it.imageUrl.empty() && ImGui::IsRectVisible(ImVec2(rowW, LIST_ROW_H))) {
-        vita2d_texture *t = thumbs.get(it.imageUrl, 96);
-        if (t != nullptr) thumb = Render::tex_id(t);
+        art = coverArt(local, &Cover::mini);
+    } else if (ImGui::IsRectVisible(ImVec2(rowW, LIST_ROW_H))) {
+        art = pictureArt(it.imageUrl, 96, it.kind == CatalogItem::ARTIST ? Blank::ARTIST
+                                        : it.kind == CatalogItem::ALBUM ? Blank::ALBUM : Blank::SONG);
     }
     ImU32 fg = isTrack && !it.playable ? COL_DIM : (current ? COL_GREENV : COL_WHITE);
     std::string right = isTrack && it.durationMs > 0 ? fmtTime(it.durationMs) : std::string();
-    bool tapped = listRow(id.c_str(), it.name, it.subtitle, rowW, fg, gui->log_font, art,
-                          gui->small_icon_font, right, thumb, it.kind == CatalogItem::ARTIST);
+    bool tapped = listRow(id.c_str(), it.name, it.subtitle, rowW, fg, gui->log_font, &art,
+                          gui->small_icon_font, right);
     if (!isTrack) return tapped;
     bool focused = ImGui::IsItemFocused();
     ImGui::SameLine(0.0f, 8.0f);
@@ -501,24 +497,13 @@ bool PlaybackScreen::moreButton(const std::string &id) {
 }
 
 // Cover, "Album, 2001" or "By Spotify", and a button per artist.
-void PlaybackScreen::drawListHeader(const Playlist &pl, float avail) {
+void PlaybackScreen::drawListHeader(Playlist *list, const PlayerModel::Snapshot &snap, float avail) {
+    const Playlist &pl = *list;
     const float side = 112.0f;
     ImVec2 c = ImGui::GetCursorPos();
     ImVec2 p = ImGui::GetCursorScreenPos();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    vita2d_texture *tex = pl.uri == nowLinks.album.uri && pl.imageUrl.empty()
-                           ? (coverLoaded ? cover : placeholder).pane : thumbs.get(pl.imageUrl, 160);
-    if (tex != nullptr) {
-        dl->AddImageRounded(Render::tex_id(tex), p, ImVec2(p.x + side, p.y + side), ImVec2(0, 0), ImVec2(1, 1),
-                            COL_WHITE, 6.0f);
-    } else {
-        dl->AddRectFilled(p, ImVec2(p.x + side, p.y + side), COL_CARD, 6.0f);
-        ImFont *icon = gui->small_icon_font;
-        const char *glyph = startsWith(pl.uri, "spotify:album:") ? ICON_FA_COMPACT_DISC : ICON_FA_MUSIC;
-        ImVec2 isz = icon->CalcTextSizeA(icon->FontSize, FLT_MAX, 0.0f, glyph);
-        dl->AddText(icon, icon->FontSize, ImVec2(p.x + (side - isz.x) * 0.5f, p.y + (side - isz.y) * 0.5f),
-                    COL_GREY, glyph);
-    }
+    const bool playing = pl.uri == nowLinks.album.uri && pl.imageUrl.empty();
+    drawArt(p, side, playing ? coverArt(snap, &Cover::pane) : listArt(list, 160), nullptr, 6.0f);
     float tx = c.x + side + 14.0f, tw = avail - side - 14.0f;
     ImGui::SetCursorPos(ImVec2(tx, c.y + 4.0f));
     ImGui::PushFont(gui->log_font);
@@ -647,18 +632,7 @@ void PlaybackScreen::drawArtist(const std::string &uri, const std::string &playi
     const float side = 120.0f;
     ImVec2 c = ImGui::GetCursorPos();
     ImVec2 p = ImGui::GetCursorScreenPos();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    vita2d_texture *tex = thumbs.get(a.imageUrl, 160);
-    if (tex != nullptr) {
-        dl->AddImageRounded(Render::tex_id(tex), p, ImVec2(p.x + side, p.y + side), ImVec2(0, 0), ImVec2(1, 1),
-                            COL_WHITE, side * 0.5f);
-    } else {
-        dl->AddCircleFilled({p.x + side / 2, p.y + side / 2}, side / 2, COL_CARD, 48);
-        ImFont *icon = gui->small_icon_font;
-        ImVec2 isz = icon->CalcTextSizeA(icon->FontSize, FLT_MAX, 0.0f, ICON_FA_USER);
-        dl->AddText(icon, icon->FontSize, ImVec2(p.x + (side - isz.x) * 0.5f, p.y + (side - isz.y) * 0.5f),
-                    COL_GREY, ICON_FA_USER);
-    }
+    drawArt(p, side, pictureArt(a.imageUrl, 160, Blank::ARTIST));
     float tx = c.x + side + 16.0f;
     if (a.monthlyListeners > 0) {
         ImGui::SetCursorPos(ImVec2(tx, c.y + 10.0f));

@@ -81,34 +81,100 @@ bool iconButton(const char* label, ImVec2 size, ImU32 fg, ImU32 bg) {
     return r;
 }
 
-RowArt recordTile(const std::string &uri) {
-    // Keep an unillustrated playlist recognisable in both the rail and the grid.
-    static const ImU32 colors[] = {
-        IM_COL32(224, 61, 110, 255), IM_COL32(17, 162, 146, 255), IM_COL32(246, 122, 57, 255),
-        IM_COL32(56, 121, 218, 255), IM_COL32(172, 87, 205, 255), IM_COL32(209, 146, 40, 255),
-    };
-    unsigned int key = 0;
-    for (unsigned char c : uri) key = key * 31 + c;
-    return {ICON_FA_COMPACT_DISC, colors[key % IM_ARRAYSIZE(colors)], COL_WHITE};
+Art iconArt(const char *icon, ImU32 bg, ImU32 fg) {
+    Art art;
+    art.icon = icon;
+    art.bg = bg;
+    art.fg = fg;
+    return art;
 }
 
-void drawTile(ImVec2 a, ImVec2 b, const RowArt &tile, float rounding) {
+namespace {
+// A picture from the memory card is there within a frame or two: no spinner.
+const int SPINNER_AFTER_MS = 200;
+// Past that the link is down. The spinner would keep the console busy for
+// nothing; the picture still shows if it comes.
+const int SPINNER_UNTIL_MS = 25000;
+
+// ImGui 1.79 rounds a corner with three edges, which shows on a large disc.
+void imageDisc(ImDrawList *dl, ImTextureID image, ImVec2 p, float side, ImU32 shade) {
+    const float r = side * 0.5f;
+    dl->PushTextureID(image);
+    const int first = dl->VtxBuffer.Size;
+    dl->PathArcTo({p.x + r, p.y + r}, r, 0.0f, 2.0f * IM_PI, 48);
+    dl->PathFillConvex(shade);
+    ImGui::ShadeVertsLinearUV(dl, first, dl->VtxBuffer.Size, p, {p.x + side, p.y + side}, {0, 0}, {1, 1}, true);
+    dl->PopTextureID();
+}
+
+// Drawn, not written: a glyph of the atlas is 24 px high, a cover up to 378.
+void drawSign(ImDrawList *dl, ImVec2 c, float side, Blank blank, ImU32 color) {
+    const float u = side / 24.0f;
+    auto at = [&](float x, float y) { return ImVec2(c.x + (x - 12.0f) * u, c.y + (y - 12.0f) * u); };
+    switch (blank) {
+        case Blank::SONG:
+            dl->AddRectFilled(at(7, 3), at(21, 5.6f), color);
+            dl->AddRectFilled(at(7, 3), at(9, 18.5f), color);
+            dl->AddRectFilled(at(19, 3), at(21, 18.5f), color);
+            for (float x : {6.0f, 18.0f}) dl->AddCircle(at(x, 18.5f), 2.1f * u, color, 24, 1.9f * u);
+            break;
+        case Blank::ALBUM:
+            dl->AddCircle(c, 9.5f * u, color, 48, 2.0f * u);
+            dl->AddCircle(c, 2.6f * u, color, 24, 2.0f * u);
+            break;
+        case Blank::ARTIST:
+            dl->AddCircle(at(12, 7.6f), 3.9f * u, color, 32, 2.0f * u);
+            dl->PathArcTo(at(12, 21), 7.4f * u, IM_PI, 2.0f * IM_PI, 24);
+            dl->PathStroke(color, true, 2.0f * u);
+            break;
+    }
+}
+
+void drawSpinner(ImDrawList *dl, ImVec2 c, float r, ImU32 color) {
+    Frames::within(Frames::ANIMATION_MS);
+    const float turn = static_cast<float>(ImGui::GetTime()) * 6.0f;
+    dl->PathArcTo(c, r, turn, turn + 4.2f, 28);
+    dl->PathStroke(color, false, std::max(2.0f, r * 0.22f));
+}
+}  // namespace
+
+void drawArt(ImVec2 p, float side, const Art &art, ImFont *iconFont, float rounding) {
     auto *dl = ImGui::GetWindowDrawList();
-    if (tile.bg == COL_LIKED) {
-        dl->AddRectFilledMultiColor(a, b, IM_COL32(61, 10, 232, 255), tile.bg,
-                                    IM_COL32(173, 206, 214, 255), tile.bg);
-    } else {
-        dl->AddRectFilled(a, b, tile.bg, rounding);
-        if (tile.icon && strcmp(tile.icon, ICON_FA_COMPACT_DISC) == 0) {
-            dl->AddTriangleFilled({a.x, b.y}, {b.x, a.y}, b, IM_COL32(16, 8, 49, 80));
+    const ImVec2 end(p.x + side, p.y + side), c(p.x + side * 0.5f, p.y + side * 0.5f);
+    const bool disc = art.blank == Blank::ARTIST || rounding >= side * 0.5f;
+    if (art.image != nullptr) {
+        if (disc) imageDisc(dl, art.image, p, side, art.shade);
+        else dl->AddImageRounded(art.image, p, end, {0, 0}, {1, 1}, art.shade, rounding);
+        return;
+    }
+    if (art.icon != nullptr) {
+        if (art.bg == COL_LIKED) {
+            dl->AddRectFilledMultiColor(p, end, IM_COL32(61, 10, 232, 255), art.bg,
+                                        IM_COL32(173, 206, 214, 255), art.bg);
+        } else {
+            dl->AddRectFilled(p, end, art.bg, rounding);
         }
+        if (iconFont == nullptr) return;
+        const float size = std::min(iconFont->FontSize, side * 0.52f);
+        const ImVec2 box = iconFont->CalcTextSizeA(size, FLT_MAX, 0.0f, art.icon);
+        dl->AddText(iconFont, size, {c.x - box.x * 0.5f, c.y - box.y * 0.5f}, art.fg, art.icon);
+        return;
+    }
+    if (disc) dl->AddCircleFilled(c, side * 0.5f, COL_BLANK, 48);
+    else dl->AddRectFilled(p, end, COL_BLANK, rounding);
+    if (art.waitedMs < 0 || art.waitedMs > SPINNER_UNTIL_MS) {
+        drawSign(dl, c, std::max(side * 0.36f, 22.0f), art.blank, COL_SIGN);
+    } else if (art.waitedMs < SPINNER_AFTER_MS) {
+        Frames::within(SPINNER_AFTER_MS - art.waitedMs);
+    } else {
+        drawSpinner(dl, c, std::min(std::max(side * 0.1f, 9.0f), 22.0f), COL_SIGN);
     }
 }
 
 bool listRow(const char *id, const std::string &title, const std::string &subtitle,
-             float width, ImU32 fg, ImFont *subFont, const RowArt *art,
-             ImFont *artFont, const std::string &right, ImTextureID thumb, bool round) {
-    const float h = (subtitle.empty() && art == nullptr && thumb == nullptr) ? 50.0f : LIST_ROW_H;
+             float width, ImU32 fg, ImFont *subFont, const Art *art, ImFont *artFont,
+             const std::string &right) {
+    const float h = (subtitle.empty() && art == nullptr) ? 50.0f : LIST_ROW_H;
     ImVec2 p = ImGui::GetCursorScreenPos();
     bool clicked = ImGui::InvisibleButton(id, ImVec2(width, h));
     if (!ImGui::IsItemVisible()) return clicked;
@@ -119,22 +185,10 @@ bool listRow(const char *id, const std::string &title, const std::string &subtit
         dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), COL_ROW_HI, 6.0f);
     }
     float tx = p.x + 8.0f;
-    if (art != nullptr || thumb != nullptr) {
+    if (art != nullptr) {
         const float side = 48.0f;
-        ImVec2 a(p.x + 6.0f, p.y + (h - side) * 0.5f);
-        ImVec2 b(a.x + side, a.y + side);
-        float rounding = round ? side * 0.5f : 4.0f;
-        if (thumb != nullptr) {
-            dl->AddImageRounded(thumb, a, b, ImVec2(0, 0), ImVec2(1, 1), COL_WHITE, rounding);
-        } else {
-            drawTile(a, b, *art, rounding);
-        }
-        if (thumb == nullptr && art->icon != nullptr && artFont != nullptr) {
-            ImVec2 isz = artFont->CalcTextSizeA(artFont->FontSize, FLT_MAX, 0.0f, art->icon);
-            dl->AddText(artFont, artFont->FontSize,
-                        ImVec2(a.x + (side - isz.x) * 0.5f, a.y + (side - isz.y) * 0.5f),
-                        art->fg, art->icon);
-        }
+        const ImVec2 a(p.x + 6.0f, p.y + (h - side) * 0.5f);
+        drawArt(a, side, *art, artFont);
         tx = a.x + side + 12.0f;
     }
     float maxW = p.x + width - 8.0f - tx;

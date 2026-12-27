@@ -27,6 +27,7 @@ const struct {
     {"mdns", 136},
     {"zeroconf", 136},
     {"net", 140},
+    {"glyphs", 142},
     {"covers", 144},
     {"log", 160},
     {"devkit", 100},

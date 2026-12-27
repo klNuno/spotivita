@@ -25,6 +25,7 @@ check device_id_test src/DeviceId.cpp & jobs+=($!)
 check lyrics_test src/Lyrics.cpp "$out/cJSON.o" & jobs+=($!)
 check draw_clip_test src/DrawClip.cpp & jobs+=($!)
 check picture_test src/Picture.cpp & jobs+=($!)
+check mosaic_test & jobs+=($!)
 check mdns_test -Ipatch & jobs+=($!)
 failed=0
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
