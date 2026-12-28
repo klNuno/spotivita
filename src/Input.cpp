@@ -405,6 +405,7 @@ int swiped(const ImVec2 &a, const ImVec2 &b) {
 }
 
 RearMode rearTouch() { return g_rearMode; }
+bool hasRear() { return g_rearThere; }
 
 void setRearTouch(RearMode mode) {
     g_rearMode = mode;

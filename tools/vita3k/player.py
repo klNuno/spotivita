@@ -176,6 +176,39 @@ def check_remote(theme):
     print(f"PASS {theme} play/pause via confirm, START and touch on a simulated phone")
 
 
+def check_gestures():
+    """The rear panel and the swipe over a cover."""
+    command("ui open 1")
+    pages = state()["view"]["pages"]
+    command("ui connect fake Smartphone paused")
+    paused, playing = ("Smartphone: Clear Water (paused)", "Smartphone: Clear Water (playing)")
+    expect("remote", paused)
+    double = "rear 960 500 962 500 0 90 960 500 960 502 200 90"
+    both = "rear 800 500 800 502 0 100 1100 500 1100 502 10 100"
+    for line in (double, both, "swipe 860 160 740 160 8"):
+        command(line)
+        time.sleep(0.8)
+    expect("remote", paused)   # scrolling is all it does at first
+    expect("expanded", False)
+    expect("pages", pages)     # a swiped cover does not open its album
+    command("rear gestures")
+    command(double)
+    expect("remote", playing)
+    command(both)
+    expect("expanded", True)
+    time.sleep(0.6)            # two gestures so close would be a hand that moves
+    command(both)
+    expect("expanded", False)
+    command("rear 960 500 962 505 0 1500")
+    time.sleep(1.6)
+    expect("remote", playing)
+    command("rear scroll")
+    command("ui connect fake off")
+    expect("remote", None)
+    command("ui fixture")
+    print("PASS rear panel double tap, two fingers, resting finger, and a swipe that does not tap")
+
+
 def paint(seed, side):
     """A made-up sleeve: a sun over hills, in one of four palettes."""
     from PIL import Image, ImageDraw, ImageFilter
@@ -267,6 +300,7 @@ def check():
         expect("artist_text", "夜空 • 蓝海 • 서울")
         shot("oled")
         check_remote("oled")
+        check_gestures()
         command("ui shuffle")
         expect("shuffle", True)
         command("ui shuffle")

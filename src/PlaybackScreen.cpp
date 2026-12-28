@@ -2085,35 +2085,48 @@ void PlaybackScreen::drawSettings(float avail) {
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
+    // One button of a row of `count`, lit when it is the choice made. True when
+    // another one is tapped.
+    auto choice = [avail](const char *label, int i, int count, bool chosen) {
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        if (i > 0) ImGui::SameLine();
+        return pillButton(label, {(avail - gap * (count - 1)) / count, 44}, chosen ? COL_GREENV : COL_CARD,
+                          chosen ? COL_ON : COL_TEXT) && !chosen;
+    };
+    auto explain = [this](const std::string &text) {
+        ImGui::PushFont(gui->log_font);
+        greyText(text);
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    };
     ImGui::TextUnformatted("Theme");
-    const float themeW = (avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-    for (int i = 0; i != 2; ++i) {
-        if (i) ImGui::SameLine();
-        bool selected = Theme::aero() == (i == 1);
-        if (pillButton(i ? "Aero" : "OLED black", {themeW, 44}, selected ? COL_GREENV : COL_CARD,
-                       selected ? COL_ON : COL_TEXT)) Theme::select(i == 1);
-    }
+    if (choice("OLED black", 0, 2, !Theme::aero())) Theme::select(false);
+    if (choice("Aero", 1, 2, Theme::aero())) Theme::select(true);
     // Audio quality, Spotify's names for the three Ogg Vorbis bitrates.
     ImGui::TextUnformatted("Audio quality");
     static const struct { const char *label; int kbps; } kQuality[] = {
         {"Low##q96", 96}, {"Normal##q160", 160}, {"Very high##q320", 320},
     };
-    float spacing = ImGui::GetStyle().ItemSpacing.x;
-    float pillW = (avail - spacing * 2.0f) / 3.0f;
     int current = gui->quality_kbps;
     for (int i = 0; i < 3; i++) {
-        if (i > 0) ImGui::SameLine();
-        bool on = current == kQuality[i].kbps;
-        if (pillButton(kQuality[i].label, ImVec2(pillW, 44.0f), on ? COL_GREENV : COL_CARD,
-                       on ? COL_ON : COL_TEXT) && !on) {
+        if (choice(kQuality[i].label, i, 3, current == kQuality[i].kbps)) {
             gui->qualityCallback(kQuality[i].kbps);
             gui->toast("Quality changes from the next track.");
         }
     }
-    ImGui::PushFont(gui->log_font);
-    greyText(std::to_string(current) + " kb/s. Higher quality uses more data and battery.");
-    ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    explain(std::to_string(current) + " kb/s. Higher quality uses more data and battery.");
+
+    if (Input::hasRear()) {
+        ImGui::TextUnformatted("Rear touch pad");
+        const RearMode mode = Input::rearTouch();
+        if (choice("Off##rear", 0, 3, mode == RearMode::Off)) Input::setRearTouch(RearMode::Off);
+        if (choice("Scroll", 1, 3, mode == RearMode::Scroll)) Input::setRearTouch(RearMode::Scroll);
+        if (choice("Gestures", 2, 3, mode == RearMode::Gestures)) Input::setRearTouch(RearMode::Gestures);
+        explain(mode == RearMode::Off ? "The fingers that hold the console do nothing." :
+                mode == RearMode::Scroll ? "Slide a finger in the middle of the back to scroll." :
+                "Slide to scroll, swipe sideways to change song, tap twice to pause, tap with two fingers "
+                "for the large player.");
+    }
 
     drawSleepTimer(avail);
     ImGui::Dummy(ImVec2(0.0f, 8.0f));

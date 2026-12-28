@@ -174,6 +174,7 @@ class PlaybackScreen: public Screen {
     int scrub(const PlayerModel::Snapshot& snap, float x, float w, float y, float height, bool *held);
     enum class Control { SHUFFLE, PREVIOUS, PLAY, NEXT, REPEAT };
     void press(Control control, const PlayerModel::Snapshot& snap);
+    void swipeSong(ImVec2 a, ImVec2 b, const PlayerModel::Snapshot& snap);
     void focusPlay();
     std::string timerLeft() const;
     void drawTimer(ImVec2 center, ImU32 icon = COL_GREENV, ImU32 text = COL_WHITE);

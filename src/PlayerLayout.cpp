@@ -217,6 +217,7 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
     drawTransport(snap);
     drawSeek(snap);
     if (target("##mini", {132, 499}, 238, 74)) expanded = true;
+    swipeSong({13, 462}, {251, 536}, snap);
     auto action = [&](float x, const char *name, const char *icon, Tab next) {
         bool hit = target(name, {x, 499}, 70, 67);
         bool active = tab == next || (tab == Tab::LOG && next == Tab::SETTINGS);
@@ -235,6 +236,7 @@ void PlaybackScreen::drawSong(const PlayerModel::Snapshot &snap) {
     const bool links = !nothing && !snap.uri.empty() && snap.uri == nowLinks.uri;
     drawArt({722, 56}, COVER_PANE, coverArt(snap, &Cover::pane), nullptr, 6.0f);
     if (links && target("##cover", {829, 163}, 214, 214)) goNowAlbum();
+    swipeSong({722, 56}, {936, 270}, snap);
 
     const std::string title = nothing ? "Nothing playing" : snap.name;
     const std::string artist = nothing ? (gui->cspot_started ? "Choose a playlist" : "Connecting to Spotify...")
@@ -305,6 +307,7 @@ void PlaybackScreen::drawExpanded(const PlayerModel::Snapshot &snap) {
     label(gui->font_bold, 36, {486, 141}, COL_WHITE, fitText(gui->font_bold, title, 304), false);
     bool album = links && (target("##cover", {232, 281}, 382, 382) ||
                            target("##title", {669, 141}, 366, 50));
+    swipeSong({41, 90}, {423, 472}, snap);
     bool credits = false;
     const std::string note = notice(snap);
     if (note.empty()) {
@@ -406,6 +409,13 @@ void PlaybackScreen::drawSeek(const PlayerModel::Snapshot &snap) {
     const float timeY = expanded ? y + 26 : y, margin = expanded ? -18 : 30;
     label(gui->log_font, 17, {x - margin, timeY}, COL_GREY, fmtTime(ms));
     label(gui->log_font, 17, {x + w + margin, timeY}, COL_GREY, fmtTime(snap.durationMs));
+}
+
+// A finger that swipes the song away, as in Spotify.
+void PlaybackScreen::swipeSong(ImVec2 a, ImVec2 b, const PlayerModel::Snapshot &snap) {
+    if (idle(snap) || !ImGui::GetCurrentContext()->OpenPopupStack.empty()) return;
+    const int way = Input::swiped(a, b);
+    if (way != 0) press(way < 0 ? Control::NEXT : Control::PREVIOUS, snap);
 }
 
 void PlaybackScreen::press(Control control, const PlayerModel::Snapshot &snap) {

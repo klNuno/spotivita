@@ -79,11 +79,15 @@ made-up library.
 | --- | --- | --- |
 | Open the full player | Tap the song at bottom left, or Now playing in Aero | Square |
 | Play or pause | Tap the play button | START |
-| Previous or next | Tap either side of Play | L or R |
-| Move through a list | Swipe up or down | D-pad or left stick to select, right stick to scroll |
+| Previous or next | Tap either side of Play, or swipe the cover | L or R |
+| Move through a list | Swipe up or down, on the screen or on the rear touch pad | D-pad or left stick to select, right stick to scroll |
 | Open the song menu | Tap the three dots | Triangle on a song |
 | Return | Tap Back or the down arrow | Cancel (usually circle) |
 | Switch views | Tap a shortcut | SELECT cycles through Library, Search, Settings, Queue and Lyrics |
+
+The rear touch pad scrolls, so your fingers leave the screen free. In Settings
+it can also take gestures (swipe sideways for the next or previous song, tap
+twice to pause, tap with two fingers for the full player) or do nothing.
 
 Drag the seek bar to move within a song. The expanded player gives you a
 longer bar, larger buttons and direct access to Queue and Lyrics. Press

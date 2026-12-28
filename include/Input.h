@@ -55,6 +55,7 @@ int swiped(const ImVec2 &a, const ImVec2 &b);
 // The panel under the console: what it does, kept from one start to the next.
 // Scroll moves the page shown, Gestures also tells the gestures. GUI thread.
 RearMode rearTouch();
+bool hasRear();   // not on a PS TV
 void setRearTouch(RearMode mode);
 // The one that ended this frame.
 RearGesture rearGesture();

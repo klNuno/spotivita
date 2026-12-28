@@ -47,6 +47,7 @@ void PlaybackScreen::drawAero(const PlayerModel::Snapshot &snap) {
     const float side = Theme::CASE_SIDE * scale;
     const ImVec2 cover(at.x + Theme::CASE_LEFT * scale + side / 2, at.y + Theme::CASE_TOP * scale + side / 2);
     const bool album = links && target("##cover", cover, side, side);
+    swipeSong({cover.x - side / 2, cover.y - side / 2}, {cover.x + side / 2, cover.y + side / 2}, snap);
 
     float x = 16;
     auto tabTo = [&](const char *name, float width, bool active) {
@@ -166,6 +167,7 @@ void PlaybackScreen::drawDock(const PlayerModel::Snapshot &snap) {
     const std::string artist = nothing ? (gui->cspot_started ? "Choose a playlist" : "Connecting to Spotify...")
                                        : (snap.artist.empty() ? snap.album : snap.artist);
     if (target("##mini", {140, 501}, 248, 76, LIT)) expanded = !expanded;
+    swipeSong({16, 463}, {264, 539}, snap);
     // The font at this size: fitText measures at the font's own.
     ImFont *bold = gui->font_bold;
     const float size = 27;
