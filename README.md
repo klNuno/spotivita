@@ -66,9 +66,9 @@ before sharing the console. Each installation keeps its own device ID.
 | --- | --- |
 | ![Search results with songs, artists, albums and playlists](docs/search.png) | ![Artist page with popular songs](docs/artist.png) |
 
-| Aero theme | Aero library |
+| Aero theme | An artist in Aero |
 | --- | --- |
-| ![A record in its jewel case beside the song, between two bars of black glass](docs/aero.png) | ![The library on a white page beside the record](docs/aero-library.png) |
+| ![A record in its jewel case beside the song, between two bars of black glass](docs/aero.png) | ![An artist page on a white sheet beside the record](docs/aero-library.png) |
 
 They come from the app in the [Vita3K](https://vita3k.org) emulator, with a
 made-up library.

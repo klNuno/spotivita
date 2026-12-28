@@ -50,7 +50,7 @@ def _pixels(mask):
     return mask.repeat(BLOCK, 0).repeat(BLOCK, 1)
 
 
-def write(path, frames, fps, quality=78):
+def write(path, frames, fps, quality=88):
     """`frames` gives RGB arrays whose sides are multiples of 16."""
     drawn, parts, shown = None, [], []
     pool = ThreadPoolExecutor(2)
