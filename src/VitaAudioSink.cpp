@@ -6,6 +6,7 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "Logger.h"
@@ -26,26 +27,14 @@ constexpr uint32_t kBytesPerSecond = kSampleRate * 2 * sizeof(int16_t);
 constexpr SceUInt kBlockMicros = kFramesPerBlock * 1000000ULL / kSampleRate;
 constexpr size_t kOutputStack = 0x4000;
 
+uint64_t nowMs() { return sceKernelGetProcessTimeWide() / 1000; }
+
 }  // namespace
 
-VitaAudioSink::VitaAudioSink() : queue_(kRingBytes, kBlockBytes) {
+VitaAudioSink::VitaAudioSink() : queue_(kRingBytes, kBlockBytes), level_(SCE_AUDIO_VOLUME_0DB) {
     softwareVolumeControl = false;
 
-    // The BGM port keeps playing while the app is in the background; release
-    // first in case a previous sink (logout, then login) still holds it.
-    sceAppMgrReleaseBgmPort();
-    int bgm = sceAppMgrAcquireBgmPort();
-    if (bgm < 0) {
-        CSPOT_LOG(error, "sceAppMgrAcquireBgmPort failed (0x%X)", bgm);
-    }
-
-    port_ = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, kFramesPerBlock, kSampleRate,
-                                SCE_AUDIO_OUT_MODE_STEREO);
-    if (port_ < 0) {
-        // The output thread still drains the ring at the speaker's pace, so
-        // the decoder neither spins nor blocks forever.
-        CSPOT_LOG(error, "sceAudioOutOpenPort failed (0x%X)", port_);
-    }
+    openPort();
 
 #ifdef SPOTIVITA_DEVKIT
     // Silent measurements on someone's console.
@@ -76,6 +65,35 @@ VitaAudioSink::~VitaAudioSink() {
     }
 }
 
+// Released first: a sink from before a logout may still hold it, or the port
+// failed.
+void VitaAudioSink::openPort() {
+    if (port_ >= 0) sceAudioOutReleasePort(port_);
+    // The BGM port keeps playing while the app is in the background.
+    sceAppMgrReleaseBgmPort();
+    acquireBackground();
+
+    port_ = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, kFramesPerBlock, kSampleRate,
+                                SCE_AUDIO_OUT_MODE_STEREO);
+    if (port_ < 0) {
+        CSPOT_LOG(error, "sceAudioOutOpenPort failed (0x%X)", port_.load());
+        recovery_.refused(nowMs());
+        return;
+    }
+    CSPOT_LOG(info, "Audio port open");
+    applyVolume();   // a new port plays at full
+}
+
+void VitaAudioSink::acquireBackground() {
+    const int bgm = sceAppMgrAcquireBgmPort();
+    if (bgm >= 0) {
+        background_.worked();
+        return;
+    }
+    CSPOT_LOG(error, "sceAppMgrAcquireBgmPort failed (0x%X)", bgm);
+    background_.refused(nowMs());
+}
+
 void *VitaAudioSink::outputThread(void *self) {
     static_cast<VitaAudioSink *>(self)->runOutput();
     return nullptr;
@@ -87,7 +105,6 @@ void VitaAudioSink::runOutput() {
     // waits until the block is accepted. Fill the other one meanwhile.
     alignas(64) static uint8_t blocks[2][kBlockBytes];
     int turn = 0;
-    int errors = 0;
     uint32_t cuts = 0;
     uint64_t askedAt = sceKernelGetProcessTimeWide();
     while (queue_.popBlock(blocks[turn])) {
@@ -101,23 +118,39 @@ void VitaAudioSink::runOutput() {
         } else if (waitedMs > 2 * kBlockMicros / 1000) {
             CSPOT_LOG(info, "Sound starts");
         }
-        if (port_ < 0) {
-            sceKernelDelayThread(kBlockMicros);
-            askedAt = sceKernelGetProcessTimeWide();
-            continue;
-        }
         if (muted_) memset(blocks[turn], 0, kBlockBytes);
-        int res = sceAudioOutOutput(port_, blocks[turn]);
+        play(blocks[turn]);
         turn ^= 1;
-        if (res < 0 && errors++ < 8) {
-            CSPOT_LOG(error, "sceAudioOutOutput failed (0x%X)", res);
-        }
         askedAt = sceKernelGetProcessTimeWide();
     }
     if (port_ >= 0) {
         sceAudioOutOutput(port_, nullptr);   // waits for the last block to play
     }
     threadRunning_ = false;
+}
+
+// Hands a block to the port, or takes as long as the speaker would: without
+// that a port that fails lets the song race by in silence, and the decoder
+// neither spins nor blocks forever.
+void VitaAudioSink::play(const uint8_t *block) {
+    while (true) {
+        if (port_ >= 0) {
+            const int res = sceAudioOutOutput(port_, block);
+            if (res >= 0) {
+                recovery_.worked();
+                if (background_.due(nowMs())) acquireBackground();
+                return;
+            }
+            if (recovery_.mayPass()) CSPOT_LOG(error, "sceAudioOutOutput failed (0x%X)", res);
+            recovery_.failed();
+        }
+        if (recovery_.due(nowMs())) {
+            openPort();
+            if (port_ >= 0) continue;   // it starts with the block that failed
+        }
+        sceKernelDelayThread(kBlockMicros);
+        if (!recovery_.mayPass()) return;
+    }
 }
 
 void VitaAudioSink::feedPCMFrames(const uint8_t *buffer, size_t bytes) {
@@ -139,12 +172,14 @@ uint32_t VitaAudioSink::bufferedMs() const {
 }
 
 void VitaAudioSink::volumeChanged(uint16_t volume) {
-    if (port_ < 0) return;
     // Spotify's 0..65535 onto the port's 0..SCE_AUDIO_VOLUME_0DB.
-    int level = volume / 2;
-    if (level > SCE_AUDIO_VOLUME_0DB) {
-        level = SCE_AUDIO_VOLUME_0DB;
-    }
+    level_ = std::min<int>(volume / 2, SCE_AUDIO_VOLUME_0DB);
+    applyVolume();
+}
+
+void VitaAudioSink::applyVolume() {
+    if (port_ < 0) return;
+    const int level = level_;
     int vol[2] = {level, level};
     sceAudioOutSetVolume(port_, (SceAudioOutChannelFlag) (SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH),
                          vol);

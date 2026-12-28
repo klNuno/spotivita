@@ -30,6 +30,9 @@ build_and_run() {
 
 strict=(-Wall -Wextra -Werror -Iinclude -Ipatch)
 build_and_run audio_queue_test "${strict[@]}" tests/playback/audio_queue_test.cpp src/CircularBuffer.cpp
+# Its own folder first: a console whose audio port fails.
+build_and_run audio_sink_test -Itests/playback/sink "${strict[@]}" -Itests/playback/stubs -isystem cspot/cspot/bell/include \
+    tests/playback/audio_sink_test.cpp src/VitaAudioSink.cpp src/CircularBuffer.cpp
 build_and_run playback_rules_test "${strict[@]}" tests/playback/playback_rules_test.cpp
 build_and_run connect_test "${strict[@]}" tests/playback/connect_test.cpp
 build_and_run player_model_test "${strict[@]}" -Itests/playback/stubs tests/playback/player_model_test.cpp
