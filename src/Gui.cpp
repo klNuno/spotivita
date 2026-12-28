@@ -297,8 +297,9 @@ void GUI::start() {
         }
         // Nobody looks: one frame a second, so that what hangs on one goes on.
         // A press or a release that waits needs one at once: frames consume them.
-        const bool dark = screenOff.lasts(input || Input::animating());
-        if (dark) wake = input ? 1 : 0;
+        const bool moves = input || Input::animating();
+        const bool dark = screenOff.lasts(moves);
+        if (dark) wake = moves ? 1 : 0;
         shown = current_shared;
 
         const uint64_t now = sceKernelGetProcessTimeWide();
