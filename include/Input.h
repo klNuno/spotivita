@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+struct ImVec2;
+
 // Input layer between the Vita hardware and ImGui, replacing the imgui-vita
 // touch emulation. That emulation only turned a touch into a click when the
 // finger lifted within 250 ms and moved under 10 px, and had no drag-to-scroll,
@@ -41,6 +43,11 @@ bool animating();
 uint32_t pressed();
 bool displayShortcut();
 bool playerShortcut();
+
+// -1 when a finger that went down between the corners a and b was swiped to the
+// left this frame, 1 to the right, else 0. That finger then taps nothing. Call
+// it on each frame the rectangle is drawn: it also says who wants swipes.
+int swiped(const ImVec2 &a, const ImVec2 &b);
 
 // The system's cancel button (circle, or cross on Japanese consoles) went
 // down this frame.

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 // A finger on a panel. The console gives it the same id until it lifts.
 struct TouchPoint {
@@ -41,4 +42,37 @@ class Glide {
     static constexpr float SLOWEST = 0.4f;
 
     float speed_ = 0.0f;   // pixels a frame
+};
+
+// A quick stroke sideways. Times are in ms.
+class Swipe {
+ public:
+    void down(float x, float y, uint64_t at) {
+        x_ = x;
+        y_ = y;
+        at_ = at;
+        over_ = false;
+    }
+
+    // Where the finger is, or was when it lifted: -1 once it went left far
+    // enough, 1 for right. A finger that takes its time, or goes up or down,
+    // means something else until it lifts.
+    int reach(float x, float y, uint64_t at) {
+        if (over_) return 0;
+        const float dx = x - x_;
+        over_ = at - at_ > LONGEST_MS || fabsf(dx) >= FAR;
+        if (at - at_ > LONGEST_MS || fabsf(dx) < FAR || fabsf(dx) <= fabsf(y - y_)) return 0;
+        return dx < 0.0f ? -1 : 1;
+    }
+
+    float x() const { return x_; }
+    float y() const { return y_; }
+
+ private:
+    static constexpr float FAR = 80.0f;
+    static constexpr uint64_t LONGEST_MS = 400;
+
+    float x_ = 0.0f, y_ = 0.0f;
+    uint64_t at_ = 0;
+    bool over_ = true;
 };

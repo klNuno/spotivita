@@ -48,6 +48,10 @@ ImGuiID g_glideOwner = 0;
 bool g_glideDrawn = false;     // its list was in the last frame
 ImGuiID g_exactOwner = 0;      // ImGui drops the fraction of a scroll: see scrollBy
 float g_exactY = 0.0f;
+Swipe g_swipe;                 // what the finger down did since it landed
+int g_swiped = 0;              // this frame
+bool g_swipeWanted = false;    // it landed where swiped() looks
+bool g_swipeTaken = false;     // it swiped: no tap, no scroll
 float g_stickY = 0.0f;
 float g_stickHold = 0.0f;      // how long the right stick has been held, in frames
 
@@ -181,16 +185,24 @@ void new_frame(bool acceptInput) {
     g_touchStarted = f.touch && !g_prev.touch;
     g_releasedAt = !f.touch && g_prev.touch;
     g_dragDy = 0.0f;
+    g_swiped = 0;
+    if (!g_touchStarted && (f.touch || g_releasedAt) && acceptInput && g_swipeWanted && !g_scrolling) {
+        g_swiped = g_swipe.reach(f.x, f.y, now / 1000);
+        if (g_swiped != 0) g_swipeTaken = true;
+    }
     if (g_touchStarted) {
         g_startY = g_lastY = f.y;
         g_scrolling = false;
         g_owner = 0;
+        g_swipe.down(f.x, f.y, now / 1000);
+        g_swipeWanted = g_swipeTaken = false;
         g_glide.stop();         // a new touch catches a flung list
         g_glideOwner = 0;
     } else if (f.touch) {
         float dy = f.y - g_lastY;
         g_lastY = f.y;
-        if (!g_scrolling && g_owner != 0 && fabsf(f.y - g_startY) > SCROLL_SLOP) {
+        const bool sideways = g_swipeWanted && fabsf(f.x - g_swipe.x()) > fabsf(f.y - g_startY);
+        if (!g_scrolling && g_owner != 0 && !g_swipeTaken && !sideways && fabsf(f.y - g_startY) > SCROLL_SLOP) {
             g_scrolling = true;
             dy = f.y - g_startY;   // no jump: the slop distance scrolls too
         }
@@ -204,9 +216,9 @@ void new_frame(bool acceptInput) {
         g_scrolling = false;
     }
 
-    // While scrolling, the pointer leaves the screen: the pressed item sees its
+    // While scrolling or swiped, the pointer leaves the screen: the pressed item sees its
     // press end outside itself, which ImGui treats as "no click".
-    if (g_scrolling) {
+    if (g_scrolling || g_swipeTaken) {
         io.MousePos = ImVec2(-FLT_MAX, -FLT_MAX);
         io.MouseDown[0] = false;
     } else if (f.touch || (g_releasedAt && !g_scrolling)) {
@@ -280,6 +292,12 @@ bool animating() {
     return !g_injected.empty();
 }
 
+int swiped(const ImVec2 &a, const ImVec2 &b) {
+    if (g_swipe.x() < a.x || g_swipe.x() >= b.x || g_swipe.y() < a.y || g_swipe.y() >= b.y) return 0;
+    if (g_touchStarted) g_swipeWanted = true;
+    return g_swiped;
+}
+
 bool back_pressed() {
     return (g_pressed & g_cancel) != 0;
 }
@@ -299,11 +317,13 @@ void inject_tap(int x, int y) {
     down.touch = true;
     down.x = static_cast<float>(x);
     down.y = static_cast<float>(y);
+    Frame up = down;   // a finger lifts where it was
+    up.touch = false;
     std::lock_guard<std::mutex> g(g_injectMutex);
     g_injected.push_back(down);
     g_injected.push_back(down);
-    g_injected.push_back(Frame());
-    g_injected.push_back(Frame());
+    g_injected.push_back(up);
+    g_injected.push_back(up);
 }
 
 void inject_swipe(int x1, int y1, int x2, int y2, int frames) {
@@ -317,8 +337,10 @@ void inject_swipe(int x1, int y1, int x2, int y2, int frames) {
         f.y = y1 + (y2 - y1) * t;
         g_injected.push_back(f);
     }
-    g_injected.push_back(Frame());
-    g_injected.push_back(Frame());
+    Frame up = g_injected.back();
+    up.touch = false;
+    g_injected.push_back(up);
+    g_injected.push_back(up);
 }
 
 void inject_buttons(uint32_t buttons) {

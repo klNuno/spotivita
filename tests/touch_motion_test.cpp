@@ -57,6 +57,30 @@ void aFingerThatRestsDoesNotFling() {
 // The first frame after a second of rest.
 void anIdleSpellIsNoJump() { CHECK(near(Glide::frames(1.0f), 3.0f, 0.001f)); }
 
+void aQuickStrokeSidewaysIsASwipe() {
+    Swipe swipe;
+    CHECK_EQ(swipe.reach(500, 100, 0), 0);   // no finger yet
+    swipe.down(300, 200, 1000);
+    CHECK_EQ(swipe.reach(250, 200, 1100), 0);
+    CHECK_EQ(swipe.reach(219, 230, 1200), -1);
+    CHECK_EQ(swipe.reach(100, 230, 1250), 0);   // once a finger
+    swipe.down(300, 200, 2000);
+    CHECK_EQ(swipe.reach(380, 200, 2400), 1);   // seen only when it lifted
+}
+
+void otherStrokesAreNot() {
+    Swipe swipe;
+    swipe.down(300, 200, 1000);   // slow
+    CHECK_EQ(swipe.reach(340, 200, 1300), 0);
+    CHECK_EQ(swipe.reach(400, 200, 1401), 0);
+    CHECK_EQ(swipe.reach(100, 200, 1402), 0);
+    swipe.down(300, 200, 2000);   // short
+    CHECK_EQ(swipe.reach(379, 200, 2100), 0);
+    swipe.down(300, 200, 3000);   // a scroll that leans
+    CHECK_EQ(swipe.reach(385, 300, 3100), 0);
+    CHECK_EQ(swipe.reach(500, 300, 3200), 0);
+}
+
 }  // namespace
 
 int main() {
@@ -64,5 +88,7 @@ int main() {
     aSlowScreenGoesAsFar();
     aFingerThatRestsDoesNotFling();
     anIdleSpellIsNoJump();
-    return check_report("touch motion", 4);
+    aQuickStrokeSidewaysIsASwipe();
+    otherStrokesAreNot();
+    return check_report("touch motion", 6);
 }
