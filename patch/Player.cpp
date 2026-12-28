@@ -18,6 +18,12 @@ bool broken(SpotifyTrack &track)
     return track.failed || (track.audioStream != nullptr && track.audioStream->byteStream->failed());
 }
 
+// Cspot thread.
+bool denied(SpotifyTrack &track)
+{
+    return track.failed && track.lastFailure.kind == spotivita::TrackFailureKind::KeyDenied;
+}
+
 // A preload plays at the end of the current track only with its key and
 // stream ready; otherwise the end of file loads the next track the usual way,
 // and handleLoad still adopts this preload.
@@ -366,12 +372,13 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
     std::lock_guard<std::mutex> guard(loadTrackMutex);
 
     // A preload of this very track, asked from its start, has a head start.
-    // Any other preload belongs to a queue position spirc just left.
+    // Any other preload belongs to a queue position spirc just left. One whose
+    // key was denied only says so: the same answer would cost two more requests.
     const std::vector<uint8_t> &gid = trackReference->gid;
     SpotifyTrack *adopted = nullptr;
     if (position_ms == 0 && !gid.empty())
     {
-        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid && !broken(t); });
+        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid && (!broken(t) || denied(t)); });
     }
     delete this->slots.takePreload();
 
@@ -421,7 +428,11 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
         {
             track->trackInfoReceived = this->trackChanged;
         }
-        if (track->keyReady)
+        if (track->failed)
+        {
+            reportFailure(track, track->lastFailure);
+        }
+        else if (track->keyReady)
         {
             track->loadedTrackCallback();
         }

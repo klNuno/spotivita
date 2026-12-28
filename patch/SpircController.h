@@ -78,6 +78,7 @@ private:
     // Failed tracks in a row (key refused, unavailable, undecodable). Back to
     // 0 when a track plays to its end or the user picks a track.
     int consecutiveFailures = 0;
+    bool keysDenied = false;   // each of them for its key
     // Stopped on a failure or at the end of the queue: play loads the current
     // track again.
     bool reloadOnPlay = false;
@@ -137,8 +138,9 @@ public:
      *
      * A refused audio key is retried with a growing delay (KeyRetrying), then
      * playback stops paused on the track (KeyRefused, stopped): play tries it
-     * again. An unavailable or undecodable track is skipped (skipping), and
-     * several failures in a row stop playback (TooManyFailures, stopped).
+     * again. An unavailable or undecodable track, or one whose key is denied,
+     * is skipped (skipping), and several failures in a row stop playback
+     * (TooManyFailures or AccountDenied, stopped).
      * issue.message is ready to show. Copy what you need: do not call this
      * controller from it.
      */

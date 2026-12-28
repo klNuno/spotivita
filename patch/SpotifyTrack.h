@@ -56,6 +56,7 @@ private:
     std::vector<uint8_t> keyTrackId;
     int keyAttempts = 0;
     int keyFailures = 0;
+    int keyRefusals = 0;   // with kKeyRefusedCode
 public:
     SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackRef, uint32_t position_ms, bool isPaused);
     ~SpotifyTrack();

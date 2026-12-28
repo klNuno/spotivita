@@ -159,6 +159,37 @@ void aSongThatFailsDuringAPauseStaysQuiet() {
     CHECK(vita.plays(1));
 }
 
+void aSongWhoseKeyIsRefusedIsSkipped() {
+    Vita vita(3);
+    vita.spirc.nextSong();
+    vita.player->trackFailed({spotivita::TrackFailureKind::KeyDenied, spotivita::kKeyRefusedCode, 2, 0});
+    vita.player->finishLoad();
+    CHECK(vita.plays(2));
+}
+
+void anAccountWithoutKeysIsTold() {
+    using spotivita::TrackFailureKind;
+    const spotivita::TrackFailure denied{TrackFailureKind::KeyDenied, spotivita::kKeyRefusedCode, 2, 0};
+    Vita vita(5);
+    std::string message;
+    vita.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &now) { message = now.message; };
+    vita.spirc.nextSong();
+    for (int i = 0; i < 3; i++) vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Spotify refuses audio keys to this account. Playback stopped.");
+    CHECK(vita.player->paused && vita.screenPaused);
+
+    // One song out of three was missing: the account is not the reason.
+    vita.choose(5, 0);
+    vita.player->trackFailed({TrackFailureKind::Unavailable});
+    for (int i = 0; i < 2; i++) vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Several songs in a row could not be played. Playback stopped.");
+
+    // The only song of its queue.
+    vita.choose(1, 0);
+    vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Spotify refused the key of this song.");
+}
+
 // The player's word that a song ended comes after what was pressed meanwhile.
 void aSongThatEndsAsAButtonIsPressed() {
     Vita vita(3);
@@ -313,10 +344,11 @@ int main() {
     void (*const tests[])() = {anotherDeviceTakesOverAndPlayGoesOn, theLastButtonPressedDuringALoadHolds,
                                nextOnTheLastSongStops, nextTwiceBeforeTheLastSongStopsToo,
                                theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver,
-                               aSongThatFailsDuringAPauseStaysQuiet, aSongThatEndsAsAButtonIsPressed,
+                               aSongThatFailsDuringAPauseStaysQuiet, aSongWhoseKeyIsRefusedIsSkipped,
+                               anAccountWithoutKeysIsTold, aSongThatEndsAsAButtonIsPressed,
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
                                theAccountHearsTheLastWordOnly};
     for (auto test : tests) test();
-    return check_report("spirc", 12);
+    return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

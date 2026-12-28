@@ -50,6 +50,7 @@ struct Vita {
         player.endOfFileCallback = [this]() { ended++; };
         player.trackAdvanced = [this](const std::vector<uint8_t> &, const TrackInfo &, bool) { advanced++; };
         player.trackFailed = [this](const spotivita::TrackFailure &failure) { failures.push_back(failure); };
+        CHECK(until([this]() { return player.isRunning.load(); }));
     }
     ~Vita() { player.stop(); }
 
@@ -178,6 +179,49 @@ void everyRestrictionOfTheAccountCounts() {
     CHECK(vita.playable());
 }
 
+// Code 1: asked again, Spotify says the same.
+void aRefusedKeyIsAskedTwiceAndNoMore() {
+    Vita vita;
+    vita.load(1);
+    vita.link->answerMetadata();
+    vita.link->refuseKeys(1);
+    vita.link->pass(999);
+    CHECK_EQ(vita.link->keysAsked, 1);
+    vita.link->pass(1);
+    CHECK_EQ(vita.link->keysAsked, 2);
+    vita.link->refuseKeys(1);
+    vita.link->pass(60000);
+    CHECK_EQ(vita.link->keysAsked, 2);
+    CHECK(!vita.failures.empty() && vita.failures.back().kind == spotivita::TrackFailureKind::KeyDenied);
+
+    // Code 2 is a queue to wait in: five retries, as before.
+    Vita throttled;
+    throttled.load(1);
+    throttled.link->answerMetadata();
+    throttled.refuseEveryKey(2);
+    CHECK_EQ(throttled.link->keysAsked, 6);
+    CHECK(throttled.failures.back().kind == spotivita::TrackFailureKind::KeyRefused);
+}
+
+void aKeyRefusedAheadIsNotAskedAgain() {
+    Vita vita;
+    vita.play(1);
+    vita.player.preload(Vita::songNumber(2));
+    vita.link->answerMetadata();
+    vita.refuseEveryKey(1);
+    CHECK_EQ(vita.link->keysAsked, 3);
+
+    vita.load(2);
+    vita.link->answerMetadata();
+    vita.link->pass();
+    CHECK_EQ(vita.link->keysAsked, 3);
+    CHECK_EQ(vita.failures.size(), 1u);
+
+    vita.load(2);   // play, pressed on it
+    vita.link->answerMetadata();
+    CHECK_EQ(vita.link->keysAsked, 4);
+}
+
 }  // namespace
 
 int main() {
@@ -187,6 +231,8 @@ int main() {
         aSongPlaysWhileTheCountryIsUnknown,
         aSongWithoutAFileTriesItsAlternatives,
         everyRestrictionOfTheAccountCounts,
+        aRefusedKeyIsAskedTwiceAndNoMore,
+        aKeyRefusedAheadIsNotAskedAgain,
     };
     for (auto test : tests) test();
     return check_report("track_test", sizeof(tests) / sizeof(tests[0]));

@@ -257,7 +257,7 @@ void SpotifyTrack::episodeInformationCallback(std::unique_ptr<MercuryResponse> r
 void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused)
 {
     this->keyTrackId = trackId;
-    this->keyFailures = 0;
+    this->keyFailures = this->keyRefusals = 0;
     sendKeyRequest();
     // The start of the file travels with the key instead of after it: a song
     // starts one round trip sooner.
@@ -295,7 +295,6 @@ void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
     {
         CSPOT_LOG(info, "Successfully got audio key!");
         auto audioKey = std::vector<uint8_t>(res.begin() + 4, res.begin() + 4 + 16);
-        this->keyFailures = 0;
         this->audioStream->byteStream->setKey(audioKey);
         this->keyReady = true;
         if (loadedTrackCallback != nullptr)
@@ -310,8 +309,10 @@ void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
     {
         code = ntohs(extract<uint16_t>(res, 4));
     }
-    this->keyFailures++;
-    uint32_t delay = spotivita::keyRetryDelayMs(this->keyFailures);
+    const bool refused = code == spotivita::kKeyRefusedCode;
+    int &failures = refused ? this->keyRefusals : this->keyFailures;
+    failures++;
+    uint32_t delay = refused && failures > 1 ? 0 : spotivita::keyRetryDelayMs(failures);
     CSPOT_LOG(error, "Audio key refused (code %d, attempt %d), %s", code, this->keyAttempts,
               delay > 0 ? "retrying" : "giving up");
 
@@ -321,7 +322,7 @@ void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
     failure.retryInMs = delay;
     if (delay == 0)
     {
-        failure.kind = spotivita::TrackFailureKind::KeyRefused;
+        failure.kind = refused ? spotivita::TrackFailureKind::KeyDenied : spotivita::TrackFailureKind::KeyRefused;
         fail(failure);
         return;
     }

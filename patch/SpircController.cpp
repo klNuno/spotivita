@@ -183,19 +183,27 @@ void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
         // more keys while the access point throttles them.
         stopOnFailure(spotivita::makeIssue(Kind::KeyRefused, failure));
         return;
+    case spotivita::TrackFailureKind::KeyDenied:
     case spotivita::TrackFailureKind::Unavailable:
     case spotivita::TrackFailureKind::StreamFailed:
         break;
     }
 
-    Kind kind = failure.kind == spotivita::TrackFailureKind::Unavailable ? Kind::Unavailable
+    const bool denied = failure.kind == spotivita::TrackFailureKind::KeyDenied;
+    Kind kind = denied ? Kind::KeyDenied
+                : failure.kind == spotivita::TrackFailureKind::Unavailable ? Kind::Unavailable
                                                                           : Kind::StreamFailed;
+    keysDenied = denied && (consecutiveFailures == 0 || keysDenied);
     consecutiveFailures++;
+    spotivita::PlaybackIssue issue = spotivita::makeIssue(kind, failure);
     if (spotivita::stopAfterFailures(consecutiveFailures, state->innerFrame.state.track_count)) {
-        stopOnFailure(spotivita::makeIssue(Kind::TooManyFailures, failure));
+        if (keysDenied && consecutiveFailures < spotivita::kMaxConsecutiveFailures) {
+            stopOnFailure(spotivita::stoppedIssue(issue));   // too few songs to blame the account
+        } else {
+            stopOnFailure(spotivita::makeIssue(keysDenied ? Kind::AccountDenied : Kind::TooManyFailures, failure));
+        }
         return;
     }
-    spotivita::PlaybackIssue issue = spotivita::makeIssue(kind, failure);
     showIssue(issue);
     // nextTrack() wraps to zero even without repeat. Keep the failed
     // track selected when there is no successor, so play retries it. The same
