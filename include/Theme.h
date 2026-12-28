@@ -25,6 +25,8 @@ void button(ImVec2 a, ImVec2 b, bool primary, bool held);
 void roundButton(ImVec2 center, bool held);
 void rowLight(ImVec2 a, ImVec2 b, bool held);
 void playOrb(ImVec2 center, bool held);
+// Dark glass under a short message.
+void balloon(ImDrawList *dl, ImVec2 a, ImVec2 b, float opacity);
 void pill(ImVec2 a, ImVec2 b);
 void seekBar(float x0, float x1, float y, float at, bool held);
 // The cover in its jewel case, the disc half out of it and turning with the

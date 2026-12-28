@@ -33,19 +33,20 @@ std::string displayable(ImFont *font, const std::string &text) {
     if (p >= end) return text;
 
     std::string out;
-    bool dropped = false;
+    bool dropped = false, coming = false;
     for (p = start; p < end;) {
         int len = next(p, &c);
         if (len <= 0) break;
         const bool keep = drawn(c);
         if (keep && !(c == ' ' && (out.empty() || out.back() == ' '))) out.append(p, len);
-        if (!keep) SystemGlyphs::request(c);
+        if (!keep) coming |= SystemGlyphs::request(c);
         dropped |= !keep;
         p += len;
     }
     if (!dropped) return text;
     while (!out.empty() && out.back() == ' ') out.pop_back();
-    return out.empty() ? std::string("?") : out;
+    if (out.empty()) return coming ? " " : "?";
+    return out;
 }
 
 // Cuts text to maxW pixels with a trailing "...", on UTF-8 boundaries.

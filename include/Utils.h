@@ -3,6 +3,7 @@
 #include <psp2/appmgr.h>
 #include "Picture.h"
 #include "Render.h"
+#include <ctime>
 #include <string>
 #include <vector>
 #include <utility>
@@ -38,6 +39,10 @@ void remove_files(const std::string &dir, const std::string &name = "");
 // Past `keep` files, removes the oldest until half of that is left.
 void prune_dir(const char *dir, size_t keep);
 bool init_network();
+// A Vita left empty for long starts again years back, where no certificate is
+// valid yet. This app did not exist before 2026.
+inline bool clockIsWrong() { return time(nullptr) < 1767225600; }
+constexpr char CLOCK_IS_WRONG[] = "The date of this Vita is wrong. Set it in the console's settings.";
 // True when ux0:data/cspot/loopback exists: every listening socket stays on
 // 127.0.0.1 and Zeroconf is skipped. Used under Vita3K, where a socket bound to
 // all interfaces would raise the Windows firewall prompt on the host.

@@ -179,6 +179,15 @@ void playOrb(ImVec2 c, bool held) {
     stamp(held ? ORB_DOWN : ORB, {c.x - 54, c.y - 54}, {c.x + 54, c.y + 54});
 }
 
+void balloon(ImDrawList *dl, ImVec2 a, ImVec2 b, float opacity) {
+    const float middle = (a.y + b.y) / 2;
+    dl->AddRectFilled({a.x - 1, a.y - 1}, {b.x + 1, b.y + 3}, fade(IM_COL32(8, 30, 44, 90), opacity), 6);
+    dl->AddRectFilled(a, b, fade(IM_COL32(20, 30, 37, 245), opacity), 5);
+    const ImU32 lit = fade(IM_COL32(255, 255, 255, 84), opacity), dim = fade(IM_COL32(255, 255, 255, 26), opacity);
+    dl->AddRectFilledMultiColor({a.x + 1, a.y + 2}, {b.x - 1, middle}, lit, lit, dim, dim);
+    dl->AddRect(a, b, fade(IM_COL32(206, 226, 238, 200), opacity), 5);
+}
+
 void pill(ImVec2 a, ImVec2 b) { stretch(PILL, 27, 0, 27, 0, {a.x - 1, a.y - 1}, {b.x + 1, b.y + 2}); }
 
 void seekBar(float x0, float x1, float y, float at, bool held) {
@@ -186,6 +195,15 @@ void seekBar(float x0, float x1, float y, float at, bool held) {
     if (at > x0 + 14) stretch(FILL, 7, 0, 7, 0, {x0 + 1, y - 5}, {at, y + 5});
     const float grow = held ? 4 : 0;
     stamp(KNOB, {at - 16 - grow, y - 16 - grow}, {at + 16 + grow, y + 18 + grow});
+}
+
+// The page colour of a cover is dark, for white text. Printed on a disc, it is
+// the same colour at full strength.
+static ImU32 inkOf(ImU32 tint) {
+    int part[] = {static_cast<int>(tint & 255), static_cast<int>(tint >> 8 & 255), static_cast<int>(tint >> 16 & 255)};
+    const int most = std::max({part[0], part[1], part[2], 1});
+    for (int &p : part) p = p * 225 / most;
+    return IM_COL32(part[0], part[1], part[2], 255);
 }
 
 void jewelCase(ImVec2 at, float k, const Art &cover, ImU32 tint, int positionMs) {
@@ -209,7 +227,8 @@ void jewelCase(ImVec2 at, float k, const Art &cover, ImU32 tint, int positionMs)
     const float x = r * cosf(angle), y = r * sinf(angle);
     dl->AddImageQuad(image, {c.x - x + y, c.y - y - x}, {c.x + x + y, c.y + y - x}, {c.x + x - y, c.y + y + x},
                      {c.x - x - y, c.y - y + x}, uv(PRINT.x, PRINT.y), uv(PRINT.x + PRINT.w, PRINT.y),
-                     uv(PRINT.x + PRINT.w, PRINT.y + PRINT.h), uv(PRINT.x, PRINT.y + PRINT.h), fade(tint, 0.62f));
+                     uv(PRINT.x + PRINT.w, PRINT.y + PRINT.h), uv(PRINT.x, PRINT.y + PRINT.h),
+                     fade(cover.image ? inkOf(tint) : GLASS_GREY, 0.66f));
     drawArt(art, artSide, cover, nullptr, 0);
     stamp(CASE, {at.x - 12 * k, at.y - 8 * k}, {at.x + (CASE.w - 12) * k, at.y + (CASE.h - 8) * k});
 }

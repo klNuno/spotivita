@@ -1,14 +1,15 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "GuiUtils.h"
 #include "Render.h"
 #include "Screen.h"
 
 // Shown until a Spotify login works. Two ways in: pick "Spotivita" in a
-// phone's Spotify Connect list (Zeroconf, started by main.cpp), or type the
-// code shown here on spotify.com/pair (pairing::controller()).
+// phone's Spotify Connect list (Zeroconf, started by main.cpp), or scan or type
+// the code shown here for spotify.com/pair (pairing::controller()).
 class LoginScreen : public Screen {
  public:
     explicit LoginScreen(GUI *gui);
@@ -22,8 +23,11 @@ class LoginScreen : public Screen {
  private:
     void drawPhonePanel(float x, float y, float width);
     void drawCodePanel(float x, float y, float width);
+    void drawQr(const std::string &link);
 
     vita2d_texture *logo = nullptr;
     int logoW = 0;
     int logoH = 0;
+    std::string qrLink;
+    std::vector<uint8_t> qr;
 };

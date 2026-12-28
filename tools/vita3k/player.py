@@ -315,7 +315,7 @@ def check():
         expect("saved", 0)
         command("tap 661 27")
         expect("tab", "settings")
-        command("tap 557 245")
+        command("tap 519 194")
         expect("theme", "oled")
         assert not (DATA / "aero").exists()
         assert not (DATA / "authBlob.json").exists()

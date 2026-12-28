@@ -644,7 +644,15 @@ void PlaybackScreen::tick() {
         coverUrl = imageUrl;
         coverRetryAtUs = 0;
         coverFailures = 0;
-        if (!imageUrl.empty()) fetchCover(imageUrl);
+        // In a run of skips, only the picture of the song it stops on.
+        const bool skipping = now < coverChangedAtUs + 1000000;
+        coverChangedAtUs = now;
+        if (!imageUrl.empty() && skipping) {
+            coverRetryAtUs = now + 400000;
+            Frames::within(400);
+        } else if (!imageUrl.empty()) {
+            fetchCover(imageUrl);
+        }
     } else if (coverRetryAtUs != 0 && now >= coverRetryAtUs) {
         coverRetryAtUs = 0;
         fetchCover(coverUrl);
@@ -713,6 +721,12 @@ void PlaybackScreen::tickPlayback() {
     gui->player.refresh(&local);
     const PlayerModel::Snapshot &snap = local;
     tickConnect(snap);
+    // Only a phone moves this one: without a word, the Vita just seems quiet.
+    if (snap.volume != volumeTold) {
+        const int percent = (snap.volume * 100 + 32767) / 65535;
+        if (volumeTold >= 0) gui->toast("Volume " + std::to_string(percent) + "%, set in Spotify.");
+        volumeTold = snap.volume;
+    }
     if (sleepAtUs == 0 && !sleepEndOfTrack) return;
     bool due = sleepAtUs != 0 && sceKernelGetProcessTimeWide() >= sleepAtUs;
     // End of track: just before it ends, or once another one took its place
@@ -1715,7 +1729,7 @@ bool PlaybackScreen::drawBackHeader(const std::string &title, float avail) {
     const bool back = backButton(gui->small_icon_font);
     ImGui::SameLine();
     ImGui::PushFont(gui->font_bold);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8.0f);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (Theme::aero() ? 1.0f : 8.0f));
     ImGui::TextUnformatted(fitText(gui->font_bold, title, avail - 72.0f).c_str());
     ImGui::PopFont();
     return back;

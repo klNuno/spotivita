@@ -323,7 +323,7 @@ class PlaybackScreen: public Screen {
     std::string coverUrl;          // url of the cover shown or being fetched
     std::string coverOf;           // uri of its track
     std::string nextCoverAfter;    // uri of the track whose successor has its cover
-    uint64_t coverAskedAtUs = 0, coverRetryAtUs = 0;
+    uint64_t coverAskedAtUs = 0, coverChangedAtUs = 0, coverRetryAtUs = 0;
     int coverFailures = 0;
     ImU32 lastTint = 0;
     Frames::Transition coverIn{260};
@@ -409,6 +409,7 @@ class PlaybackScreen: public Screen {
     uint64_t handledRemoteStart = 0;   // takeover already paused this Vita
     uint64_t handledLocalStart = 0;    // the other device was already paused
 
+    int volumeTold = -1;
     // Sleep timer: pause at sleepAtUs (process time), or when the track
     // named sleepTrack ends.
     uint64_t sleepAtUs = 0;

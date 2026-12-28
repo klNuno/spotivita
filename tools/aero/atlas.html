@@ -88,11 +88,16 @@
 <div class="edge" style="left:38px;top:16px;width:2px;height:311px"></div>
 <div id="gloss"></div>
 <div id="disc"></div><div id="hub"></div>
-<svg id="print" width="304" height="304" fill="none" stroke="#fff">
-  <path stroke-width="46" d="M152 54 A98 98 0 0 1 250 152"/>
-  <path stroke-width="46" d="M152 250 A98 98 0 0 1 82.7 221.3"/>
-  <path stroke-width="5" d="M54 152 A98 98 0 0 1 82.7 82.7" opacity=".9"/>
-  <path stroke-width="5" stroke-dasharray="12 5 22 5 8 5" d="M69 152 A83 83 0 0 1 93.3 93.3" opacity=".9"/>
+<svg id="print" width="304" height="304" fill="none">
+  <mask id="words" maskUnits="userSpaceOnUse" x="0" y="0" width="304" height="304"><g fill="none" stroke="#fff">
+    <circle cx="152" cy="152" r="98" stroke-width="58" pathLength="360" stroke-dasharray="336 24" transform="rotate(-20 152 152)"/>
+    <g stroke="#000" stroke-width="7">
+      <path stroke-dasharray="26 5 34 5 15 5 40 400" d="M152 40 A112 112 0 0 1 264 152"/>
+      <path stroke-dasharray="18 5 30 5 12 400" d="M152 56 A96 96 0 0 1 248 152" stroke-width="4"/>
+      <path stroke-dasharray="30 5 14 5 44 400" d="M152 264 A112 112 0 0 1 40 152" stroke-width="4"/>
+      <path stroke-dasharray="22 5 38 400" d="M152 251 A99 99 0 0 1 53 152" stroke-width="4"/>
+    </g></g></mask>
+  <circle cx="152" cy="152" r="98" stroke="#fff" stroke-width="58" mask="url(#words)"/>
 </svg>
 <div class="orb" style="left:384px;top:312px"><i></i><b></b></div>
 <div class="orb down" style="left:492px;top:312px"><i></i><b></b></div>

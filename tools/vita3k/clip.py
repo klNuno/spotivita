@@ -50,10 +50,10 @@ def _pixels(mask):
     return mask.repeat(BLOCK, 0).repeat(BLOCK, 1)
 
 
-def write(path, frames, fps, quality=82):
+def write(path, frames, fps, quality=78):
     """`frames` gives RGB arrays whose sides are multiples of 16."""
     drawn, parts, shown = None, [], []
-    pool = ThreadPoolExecutor(4)
+    pool = ThreadPoolExecutor(2)
     for n, frame in enumerate(frames):
         if drawn is None:
             drawn = np.zeros_like(frame)
@@ -89,18 +89,17 @@ def write(path, frames, fps, quality=82):
 
 def worst_block(path, frames, fps):
     """Largest mean error of a block, over the whole clip, against its source."""
-    worst, at = 0.0, 0
+    worst = 0.0
     with Image.open(path) as clip:
-        ends, end = [], 0
-        for i in range(clip.n_frames):
-            clip.seek(i)
-            clip.load()
-            end += clip.info["duration"]
-            ends.append((end, np.asarray(clip.convert("RGB")).astype(np.int16)))
-    for n, frame in enumerate(frames):
-        while ends[at][0] <= round(n * 1000 / fps) and at + 1 < len(ends):
-            at += 1
-        error = np.abs(ends[at][1] - frame).mean(2)
-        h, w = error.shape
-        worst = max(worst, error.reshape(h // BLOCK, BLOCK, w // BLOCK, BLOCK).mean((1, 3)).max())
+        end, still = 0, -1
+        for n, frame in enumerate(frames):
+            while end <= round(n * 1000 / fps) and still + 1 < clip.n_frames:
+                still += 1
+                clip.seek(still)
+                clip.load()
+                end += clip.info["duration"]
+                shown = np.asarray(clip.convert("RGB")).astype(np.int16)
+            error = np.abs(shown - frame).mean(2)
+            h, w = error.shape
+            worst = max(worst, error.reshape(h // BLOCK, BLOCK, w // BLOCK, BLOCK).mean((1, 3)).max())
     return worst

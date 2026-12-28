@@ -189,15 +189,15 @@ void GUI::drawToast() {
     ImVec2 ts = font->CalcTextSizeA(font->FontSize, FLT_MAX, wrap, toastText.c_str());
     ImVec2 pad(20.0f, 12.0f);
     ImVec2 size(ts.x + pad.x * 2.0f, ts.y + pad.y * 2.0f);
-    // Over the right pane, above the tab row, so the scrubber and its times
-    // stay visible. Wide toasts slide left as far as the screen edge.
-    float x = 692.0f - size.x * 0.5f;
+    // Over the right pane, above the bar below it, so the scrubber and its
+    // times stay visible. Wide toasts slide left as far as the screen edge.
+    const bool aero = Theme::aero();
+    float x = (aero ? 658.0f : 692.0f) - size.x * 0.5f;
     if (x + size.x > 944.0f) x = 944.0f - size.x;
     if (x < 16.0f) x = 16.0f;
-    ImVec2 p0(x, 544.0f - size.y - 96.0f);
-    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
-                      fade(Theme::aero() ? IM_COL32(16, 34, 47, 240) : IM_COL32(48, 48, 48, 245), shade),
-                      Theme::aero() ? 4.0f : 10.0f);
+    const ImVec2 p0(x, (aero ? 418.0f : 448.0f) - size.y), p1(x + size.x, p0.y + size.y);
+    if (aero) Theme::balloon(dl, p0, p1, shade);
+    else dl->AddRectFilled(p0, p1, fade(IM_COL32(48, 48, 48, 245), shade), 10.0f);
     dl->AddText(font, font->FontSize, ImVec2(p0.x + pad.x, p0.y + pad.y),
                 IM_COL32(255, 255, 255, static_cast<int>(255 * shade)), toastText.c_str(), NULL, wrap);
 }

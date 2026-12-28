@@ -41,8 +41,9 @@ accounts, so a successful sign-in does not guarantee playback.
    and install it with VitaShell. Its TITLEID is `SPOTIVITA`, so it sits next
    to an existing CSpot install instead of replacing it.
 2. Open Spotivita and choose Get a code, or press triangle.
-3. Visit [spotify.com/pair](https://spotify.com/pair) on your phone or computer
-   and enter the code shown on the Vita.
+3. Scan the QR code with your phone, or visit
+   [spotify.com/pair](https://spotify.com/pair) and enter the code shown on the
+   Vita.
 
 You can also sign in from the Spotify app. On the same Wi-Fi, open its device
 picker and select Spotivita.
@@ -67,7 +68,7 @@ before sharing the console. Each installation keeps its own device ID.
 
 | Aero theme | Aero library |
 | --- | --- |
-| ![Aero with a glass disc and lyrics over the waves](docs/aero.png) | ![An artist page in Aero](docs/aero-library.png) |
+| ![A record in its jewel case beside the song, between two bars of black glass](docs/aero.png) | ![The library on a white page beside the record](docs/aero-library.png) |
 
 They come from the app in the [Vita3K](https://vita3k.org) emulator, with a
 made-up library.
@@ -76,7 +77,7 @@ made-up library.
 
 | Action | Touch | Buttons |
 | --- | --- | --- |
-| Open the full player | Tap the mini player at bottom left, or the expand button by the Aero disc | Square |
+| Open the full player | Tap the song at bottom left, or Now playing in Aero | Square |
 | Play or pause | Tap the play button | START |
 | Previous or next | Tap either side of Play | L or R |
 | Move through a list | Swipe up or down | D-pad or left stick to select, right stick to scroll |
@@ -132,7 +133,8 @@ square and SELECT together to turn the display off.
   times, then pauses and shows the reason. Press play to retry.
 - Play, pause, next, previous, seek, shuffle and repeat, handled on the Vita.
   Previous restarts the song after its first 3 seconds, like Spotify.
-- The console's volume buttons set the level. The app always plays at full.
+- The console's volume buttons set the level. The app plays at full until the
+  volume is moved from the Spotify app, and says so.
 - A sleep timer stops the music after 15 minutes, 30 minutes, 1 hour or at the
   end of the song.
 - Audio quality in Settings: Low (96 kb/s), Normal (160 kb/s) or Very high
@@ -156,9 +158,9 @@ square and SELECT together to turn the display off.
 
 - OLED black is the default. The library sits on the left, the current song
   on the right and the playback controls along the bottom.
-- Tap "Try Aero" before signing in or pick Aero in Settings. The disc and
-  playback controls move to the left. Timed lyrics appear directly over the
-  waves. The choice survives a restart.
+- Tap "Try Aero" before signing in or pick Aero in Settings. The tabs move to
+  the top, the song sits in a jewel case whose disc turns while it plays, and
+  the controls line up on a bar of black glass. The choice survives a restart.
 - The player uses built-in fonts for Latin, Greek and Cyrillic. Japanese,
   Chinese and Korean characters load on demand from the Vita's system fonts.
 - It draws with vita2d and precompiled shaders, so `libshacccg.suprx` is not

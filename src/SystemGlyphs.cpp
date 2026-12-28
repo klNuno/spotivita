@@ -214,13 +214,15 @@ int reserve() {
 
 void reserved(int rect) { region = rect; }
 
-void request(unsigned int c) {
+bool request(unsigned int c) {
     if (!((c >= 0x3000 && c <= 0x318f) || (c >= 0x3400 && c <= 0x9fff) ||
-          (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff01 && c <= 0xffef))) return;
-    if (missing[c] || asked[c] || pending.size() >= slots) return;
+          (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff01 && c <= 0xffef))) return false;
+    if (missing[c]) return false;
+    if (asked[c] || pending.size() >= slots) return true;
     asked.set(c);
     pending.push_back(static_cast<ImWchar>(c));
     Frames::within(0);
+    return true;
 }
 
 bool update() {

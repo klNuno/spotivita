@@ -245,6 +245,7 @@ set_source_files_properties(src/Utils.cpp src/Picture.cpp src/Render.cpp src/Dra
 include(tools/curl.cmake)
 
 include_directories(
+  ${CMAKE_SOURCE_DIR}
   ${CMAKE_SOURCE_DIR}/include
   ${VITASDK}/arm-vita-eabi/include/freetype2
   ${CMAKE_SOURCE_DIR}/cspot/cspot/include
@@ -266,6 +267,7 @@ add_executable(${PROJECT_NAME}
   src/SystemGlyphs.cpp
   src/Lyrics.cpp
   src/Pairing.cpp
+  third_party/qrcodegen/qrcodegen.c
   src/DeviceId.cpp
   src/PlaybackScreen.cpp
   src/PlayerLayout.cpp
@@ -357,6 +359,9 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
   NAME ${VITA_APP_NAME}
   FILE "${notices}" licenses.txt
   FILE common_data/sce_sys/icon0.png sce_sys/icon0.png
+  FILE common_data/sce_sys/livearea/contents/bg0.png sce_sys/livearea/contents/bg0.png
+  FILE common_data/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
+  FILE common_data/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
   FILE common_data/fa-solid-900.ttf fa-solid-900.ttf
   FILE common_data/icon_alpha.png icon_alpha.png
   FILE common_data/PlusJakartaSans-Regular.ttf PlusJakartaSans-Regular.ttf

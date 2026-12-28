@@ -9,8 +9,10 @@
 #include "Font.h"
 #include "Frames.h"
 #include "Gui.h"
+#include "Input.h"
 #include "PlayerParts.h"
 #include "Theme.h"
+#include "Utils.h"
 #include "Widgets.h"
 
 namespace Parts {
@@ -45,6 +47,7 @@ bool idle(const PlayerModel::Snapshot &snap) { return snap.durationMs == 0 && sn
 
 std::string notice(const PlayerModel::Snapshot &snap) {
     if (!snap.issue.empty()) return snap.issue;
+    if (clockIsWrong()) return CLOCK_IS_WRONG;
     return snap.waitedMs > WAIT_TOLD_MS ? "Waiting for the network..." : "";
 }
 
@@ -351,9 +354,12 @@ void PlaybackScreen::drawTimer(ImVec2 c, ImU32 icon, ImU32 text) {
 
 void PlaybackScreen::drawRemoteBar(ImVec2 p, float width) {
     auto *dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p, {p.x + width, p.y + 38}, COL_CARD, 16);
-    label(gui->small_icon_font, 20, {p.x + 17, p.y + 19}, COL_GREENV, deviceIcon(remote.deviceType));
-    label(gui->log_font, 17, {p.x + 33, p.y + 19}, COL_GREENV,
+    const bool aero = Theme::aero();
+    if (aero) Theme::balloon(dl, p, {p.x + width, p.y + 38}, 1);
+    else dl->AddRectFilled(p, {p.x + width, p.y + 38}, COL_CARD, 16);
+    label(gui->small_icon_font, 20, {p.x + 17, p.y + 19}, aero ? Theme::GLASS_LIT : COL_GREENV,
+          deviceIcon(remote.deviceType));
+    label(gui->log_font, aero ? 20 : 17, {p.x + 33, p.y + 19}, aero ? COL_WHITE : COL_GREENV,
           fitText(gui->log_font, remote.deviceName, width - 134), false);
     ImGui::SetCursorPos({p.x + width - 94, p.y + 2});
     ImGui::PushFont(gui->log_font);
@@ -429,7 +435,8 @@ void PlaybackScreen::press(Control control, const PlayerModel::Snapshot &snap) {
 void PlaybackScreen::focusPlay() {
     if (!expanded || !previousPage) return;
     auto *ctx = ImGui::GetCurrentContext();
-    bool pad = !ctx->NavDisableHighlight;
+    // The last touch moved the pointer, unless Square opened this.
+    const bool pad = ctx->NavDisableMouseHover || Input::playerShortcut();
     auto *window = ImGui::GetCurrentWindow();
     ImGui::FocusWindow(window);
     ImGui::SetFocusID(ImGui::GetID("##play"), window);
