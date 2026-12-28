@@ -2363,16 +2363,18 @@ void PlaybackScreen::draw() {
         scePowerRequestDisplayOff();
         pressed = 0;
     }
+    const RearGesture rear = Input::rearGesture();
     if (gui->cspot_started || remoteMode) {
-        if (pressed & SCE_CTRL_START) togglePlay(shown);
-        if (pressed & SCE_CTRL_LTRIGGER) previous(shown);
-        if (pressed & SCE_CTRL_RTRIGGER) skipNext();
+        if ((pressed & SCE_CTRL_START) || rear == RearGesture::DoubleTap) togglePlay(shown);
+        if ((pressed & SCE_CTRL_LTRIGGER) || rear == RearGesture::SwipeRight) previous(shown);
+        if ((pressed & SCE_CTRL_RTRIGGER) || rear == RearGesture::SwipeLeft) skipNext();
     }
     // Circle closes a menu (ImGui does it) without leaving the page. A menu
     // sets the flag again each frame it is drawn.
     bool menuWasOpen = popupOpen;
     popupOpen = false;
     if (!menuWasOpen) {
+        if (rear == RearGesture::TwoFingers) expanded = !expanded;
         if (Input::playerShortcut()) {
             expanded = !expanded;
             ImGui::GetCurrentContext()->NavDisableHighlight = false;

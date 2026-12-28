@@ -2,6 +2,7 @@
 
 // Standard headers stay outside the #ifdef: cpplint does not look inside it.
 #include <atomic>
+#include <cctype>
 #include <condition_variable>  // NOLINT
 #include <cstdint>
 #include <cstdlib>
@@ -300,6 +301,26 @@ void serve(int fd) {
             if (!(in >> frames)) frames = 12;
             Input::inject_swipe(x1, y1, x2, y2, frames);
             sendText(fd, "OK\n");
+        } else if (cmd == "rear") {
+            in >> std::ws;
+            std::vector<Input::RearStroke> strokes;
+            Input::RearStroke s;
+            if (isalpha(in.peek())) {
+                std::string mode;
+                in >> mode;
+                const RearMode set = mode == "off" ? RearMode::Off
+                                                   : mode == "gestures" ? RearMode::Gestures : RearMode::Scroll;
+                sendText(fd, callOnGui([set] {
+                    Input::setRearTouch(set);
+                    return std::string("OK\n");
+                }));
+                continue;
+            }
+            while (in >> s.x1 >> s.y1 >> s.x2 >> s.y2 >> s.from >> s.ms) strokes.push_back(s);
+            sendText(fd, callOnGui([strokes] {
+                return std::string(Input::inject_rear(strokes) ? "OK\n"
+                                                               : "ERR the rear panel is off, or no finger given\n");
+            }));
         } else if (cmd == "press") {
             std::string names;
             in >> names;

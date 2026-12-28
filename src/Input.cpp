@@ -1,5 +1,7 @@
 #include "Input.h"
+#include "CliFile.h"
 #include "InputLatch.h"
+#include "Utils.h"
 
 #include <psp2/apputil.h>
 #include <psp2/ctrl.h>
@@ -13,6 +15,9 @@
 #include <cstring>
 #include <deque>
 #include <mutex>  // NOLINT
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace Input {
 namespace {
@@ -24,6 +29,9 @@ const float SCROLL_SLOP = 14.0f;
 
 std::mutex g_injectMutex;
 std::deque<Frame> g_injected;
+
+const char REAR_PATH[] = "ux0:data/cspot/rear";
+const char *const REAR_MODES[] = {"off", "scroll", "gestures"};   // as RearMode
 
 uint32_t g_confirm = SCE_CTRL_CROSS;
 uint32_t g_cancel = SCE_CTRL_CIRCLE;
@@ -55,6 +63,18 @@ bool g_swipeTaken = false;     // it swiped: no tap, no scroll
 float g_stickY = 0.0f;
 float g_stickHold = 0.0f;      // how long the right stick has been held, in frames
 
+RearTouch g_rear;
+PanelWatch g_rearWatch;
+RearMode g_rearMode = RearMode::Scroll;
+bool g_rearThere = true;       // a PS TV has none
+bool g_rearOn = false;         // the panel is sampled
+bool g_rearHeld = false;       // a finger scrolls with it
+float g_rearDy = 0.0f;         // as g_dragDy
+RearGesture g_rearGesture = RearGesture::None;
+std::vector<RearStroke> g_rearScript;
+uint64_t g_rearScriptAt = 0;   // its start and how far it was played, in ms
+uint64_t g_rearScriptSeen = 0;
+
 // A quarter of a second of samples: more than the slowest frame.
 const int SAMPLES = 16;
 
@@ -78,6 +98,64 @@ void readHardware() {
             points[k] = {seen.report[k].id, seen.report[k].x * 0.5f, seen.report[k].y * 0.5f};
         }
         g_hardware.panel(seen.timeStamp, points, count);
+    }
+}
+
+void sampleRear(bool wanted) {
+    const bool on = wanted && g_rearThere && g_rearMode != RearMode::Off;
+    if (on == g_rearOn) return;
+    g_rearOn = on;
+    sceTouchSetSamplingState(SCE_TOUCH_PORT_BACK, on ? SCE_TOUCH_SAMPLING_STATE_START : SCE_TOUCH_SAMPLING_STATE_STOP);
+    g_rear.reset();
+    g_rearWatch.reset();
+    g_rearScript.clear();
+}
+
+// The injected fingers, a sample every 8 ms up to now.
+void playRear(uint64_t now) {
+    uint64_t end = 0;
+    for (const RearStroke &s : g_rearScript) end = std::max<uint64_t>(end, g_rearScriptAt + s.from + s.ms);
+    while (g_rearScriptSeen + 8 <= now) {
+        g_rearScriptSeen += 8;
+        std::vector<TouchPoint> points;
+        for (size_t i = 0; i < g_rearScript.size(); i++) {
+            const RearStroke &s = g_rearScript[i];
+            const uint64_t from = g_rearScriptAt + s.from;
+            if (g_rearScriptSeen < from || g_rearScriptSeen >= from + s.ms) continue;
+            const float part = static_cast<float>(g_rearScriptSeen - from) / s.ms;
+            points.push_back({static_cast<int>(i), s.x1 + (s.x2 - s.x1) * part, s.y1 + (s.y2 - s.y1) * part});
+        }
+        g_rear.sample(g_rearScriptSeen, points.data(), static_cast<int>(points.size()));
+        if (g_rearScriptSeen < end) continue;
+        g_rearScript.clear();   // the last sample lifted them all
+        return;
+    }
+}
+
+void readRear() {
+    static SceTouchData panels[SAMPLES];
+    if (!g_rearOn) return;
+    const uint64_t now = sceKernelGetProcessTimeWide() / 1000;
+    if (!g_rearScript.empty()) {
+        playRear(now);
+        return;
+    }
+    const int count = sceTouchPeek(SCE_TOUCH_PORT_BACK, panels, SAMPLES);
+    const bool newestFirst = count > 1 && panels[0].timeStamp > panels[count - 1].timeStamp;
+    uint64_t newest = 0;
+    for (int i = 0; i < count; i++) {
+        const SceTouchData &seen = panels[newestFirst ? count - 1 - i : i];
+        TouchPoint points[SCE_TOUCH_MAX_REPORT];
+        const int fingers = std::min<int>(seen.reportNum, SCE_TOUCH_MAX_REPORT);
+        for (int k = 0; k < fingers; k++) {
+            points[k] = {seen.report[k].id, static_cast<float>(seen.report[k].x), static_cast<float>(seen.report[k].y)};
+        }
+        newest = seen.timeStamp;
+        g_rear.sample(newest / 1000, points, fingers);
+    }
+    if (g_rearWatch.stalled(count <= 0, newest, now)) {
+        sampleRear(false);
+        sampleRear(true);
     }
 }
 
@@ -121,6 +199,14 @@ void init() {
         g_cancel = SCE_CTRL_CROSS;
     }
 
+    std::string rear;
+    read_file(REAR_PATH, &rear);
+    for (int i = 0; i < 3; i++) {
+        if (rear == REAR_MODES[i]) g_rearMode = static_cast<RearMode>(i);
+    }
+    g_rear.setMode(g_rearMode);
+    g_rearThere = sceKernelGetModel() != SCE_KERNEL_MODEL_VITATV;
+
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
@@ -132,9 +218,13 @@ bool poll() {
     const Frame &now = g_hardware.now();
     const Frame before = g_polled;
     g_polled = now;
-    return g_hardware.pending() || now.buttons != 0 || now.buttons != before.buttons ||
-           now.touch || now.touch != before.touch ||
-           stickPushed(now.lx) || stickPushed(now.ly) || stickPushed(now.rx) || stickPushed(now.ry) ||
+    const bool held = now.buttons != 0 || now.touch ||
+                      stickPushed(now.lx) || stickPushed(now.ly) || stickPushed(now.rx) || stickPushed(now.ry);
+    sampleRear(true);
+    readRear();
+    if (held) g_rear.block();
+    return held || g_hardware.pending() || g_rear.pending() || g_rear.scrolling() ||
+           now.buttons != before.buttons || now.touch != before.touch ||
            stickMoved(now.lx, before.lx) || stickMoved(now.ly, before.ly) ||
            stickMoved(now.rx, before.rx) || stickMoved(now.ry, before.ry);
 }
@@ -142,6 +232,7 @@ bool poll() {
 void forget() {
     readHardware();
     g_hardware.forget();
+    sampleRear(false);
 }
 
 void new_frame(bool acceptInput) {
@@ -180,6 +271,17 @@ void new_frame(bool acceptInput) {
         g_glideOwner = 0;
     }
     g_glideDrawn = false;
+
+    g_rearDy = g_rear.takeScroll();
+    g_rearGesture = g_rear.takeGesture();
+    if (!acceptInput) {
+        g_rearDy = 0.0f;
+        g_rearGesture = RearGesture::None;
+    }
+    const bool rearHeld = acceptInput && g_rear.scrolling();
+    if (rearHeld && !g_rearHeld) cancel_scroll();
+    if (rearHeld || g_rearDy != 0.0f) g_glide.follow(g_rearDy, g_frames);
+    g_rearHeld = rearHeld;
 
     // Touch state machine: press, maybe turn into a scroll, release.
     g_touchStarted = f.touch && !g_prev.touch;
@@ -263,6 +365,10 @@ void scroll_area() {
     if (g_glideOwner == id) g_glideDrawn = true;
     if (g_scrolling && g_owner == id && g_dragDy != 0.0f) {
         scrollBy(id, -g_dragDy);
+    } else if ((g_rearHeld || g_rearDy != 0.0f) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) {
+        g_glideOwner = id;
+        g_glideDrawn = true;
+        scrollBy(id, -g_rearDy);
     } else if (g_glideOwner == id && g_glide.moving()) {
         scrollBy(id, -g_glide.coast(g_frames));
         if (g_exactY <= 0.0f || g_exactY >= ImGui::GetScrollMaxY()) {
@@ -285,7 +391,7 @@ void cancel_scroll() {
 }
 
 bool animating() {
-    if ((g_glideOwner != 0 && g_glide.moving()) || g_stickY != 0.0f) {
+    if ((g_glideOwner != 0 && g_glide.moving()) || g_stickY != 0.0f || !g_rearScript.empty()) {
         return true;
     }
     std::lock_guard<std::mutex> g(g_injectMutex);
@@ -297,6 +403,16 @@ int swiped(const ImVec2 &a, const ImVec2 &b) {
     if (g_touchStarted) g_swipeWanted = true;
     return g_swiped;
 }
+
+RearMode rearTouch() { return g_rearMode; }
+
+void setRearTouch(RearMode mode) {
+    g_rearMode = mode;
+    g_rear.setMode(mode);
+    CliFile().writeFile(REAR_PATH, REAR_MODES[static_cast<int>(mode)]);
+}
+
+RearGesture rearGesture() { return g_rearGesture; }
 
 bool back_pressed() {
     return (g_pressed & g_cancel) != 0;
@@ -351,6 +467,14 @@ void inject_buttons(uint32_t buttons) {
     g_injected.push_back(f);
     g_injected.push_back(Frame());
     g_injected.push_back(Frame());
+}
+
+bool inject_rear(std::vector<RearStroke> strokes) {
+    if (!g_rearOn || strokes.empty()) return false;
+    g_rear.reset();
+    g_rearScript = std::move(strokes);
+    g_rearScriptAt = g_rearScriptSeen = sceKernelGetProcessTimeWide() / 1000;
+    return true;
 }
 
 }  // namespace Input
