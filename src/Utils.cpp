@@ -283,6 +283,23 @@ int spclient_get(const char *url, const std::string &bearer, uint8_t **bytes, lo
     return request(&session, MAX_IDLE_S, url, bytes, status, fields, body ? "POST" : "GET", body, true, true);
 }
 
+std::string redirect_of(const char *url) {
+    CURL *handle = curl_easy_init();
+    if (!handle) return "";
+    curl_apply_tls(handle);
+    curl_easy_setopt(handle, CURLOPT_URL, url);
+    curl_easy_setopt(handle, CURLOPT_NOBODY, 1L);
+    curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT, 8L);
+    curl_easy_setopt(handle, CURLOPT_TIMEOUT, 20L);
+    const CURLcode result = curl_easy_perform(handle);
+    char *target = nullptr;
+    if (result == CURLE_OK) curl_easy_getinfo(handle, CURLINFO_REDIRECT_URL, &target);
+    else CSPOT_LOG(error, "Transfer failed: %s", curl_easy_strerror(result));
+    const std::string out = target ? target : "";
+    curl_easy_cleanup(handle);
+    return out;
+}
+
 int image_get(const char *url, uint8_t **bytes) {
     Session session = imageSessions.take();
     int size = request(&session, MAX_IDLE_S, url, bytes, nullptr, {}, "GET", nullptr, true, true, false);

@@ -162,6 +162,12 @@ uint32_t MercuryManager::requestAudioKey(std::vector<uint8_t> trackId, std::vect
     return sequence;
 }
 
+uint32_t MercuryManager::keyRestMs()
+{
+    std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
+    return this->keyRest.leftMs(monotonicMs());
+}
+
 // A finished track is deleted after the next one may already have asked for
 // its key: only the owner's own requests go.
 void MercuryManager::freeAudioKeyCallback(const void *owner)
@@ -501,6 +507,9 @@ void MercuryManager::handlePacket(Packet &packet) {
         auto seqId = ntohl(extract<uint32_t>(packet.data, 0));
         std::lock_guard<std::recursive_mutex> callbackGuard(callbackMutex);
         auto success = static_cast<MercuryType>(packet.command) == MercuryType::AUDIO_KEY_SUCCESS_RESPONSE;
+        if (success) this->keyRest.given();
+        else if (packet.data.size() >= 6 && ntohs(extract<uint16_t>(packet.data, 4)) == spotivita::kKeyThrottledCode)
+            this->keyRest.refused(monotonicMs());
         // Moved out first: the callback may request another key.
         spotivita::AudioKeyTable<audioKeyCallback>::Entry request;
         if (this->keyRequests.take(seqId, &request) && request.callback != nullptr)

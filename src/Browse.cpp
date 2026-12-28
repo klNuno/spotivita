@@ -5,6 +5,7 @@
 #include "Gui.h"
 #include "GuiUtils.h"
 #include "Keyboard.h"
+#include "PlayQueue.h"
 #include "ScreenUtil.h"
 #include "Theme.h"
 #include "Widgets.h"
@@ -482,7 +483,10 @@ bool PlaybackScreen::drawItem(const CatalogItem &it, const std::string &id, floa
         std::string uri = it.uri, name = it.name, artist = joinNames(it.artists);
         Link album = it.album;
         std::vector<Link> links = it.artists;
-        auto open = [this, uri, name, artist, album, links] { openTrackMenu(uri, name, artist, album, links); };
+        const int ms = it.durationMs;
+        auto open = [this, uri, name, artist, ms, album, links] {
+            openTrackMenu(uri, name, artist, ms, album, links);
+        };
         if (more) open();
         if (focused) focusedMenu = open;
     }
@@ -805,7 +809,7 @@ void PlaybackScreen::fetchLinks(const std::string &uri) {
 }
 
 void PlaybackScreen::openTrackMenu(const std::string &uri, const std::string &name, const std::string &artist,
-                                   const Link &album, const std::vector<Link> &links) {
+                                   int durationMs, const Link &album, const std::vector<Link> &links) {
     menu = TrackLinks();
     menu.uri = uri;
     menu.name = name;
@@ -820,7 +824,44 @@ void PlaybackScreen::openTrackMenu(const std::string &uri, const std::string &na
         menu.state = LoadState::LOADING;
         fetchLinks(uri);
     }
+    menu.durationMs = durationMs;
     menuRequested = true;
+}
+
+void PlaybackScreen::addToQueue(const TrackLinks &song) {
+    if (!gui->cspot_started) {
+        gui->toast("Connecting to Spotify...");
+        return;
+    }
+    askQueue(song.uri, {song.name, song.artist, song.durationMs, ""});
+}
+
+// Only the player knows what it has decoded already, so it tells where the song
+// goes. A list sent meanwhile took the place of the one it went in: once more.
+void PlaybackScreen::askQueue(const std::string &uri, const SongInfo &info) {
+    gui->addToQueueCallback(uri, [this, uri, info, sent = queueSent](int index) {
+        gui->net.deliver([this, uri, info, sent, index] {
+            if (sent == queueSent) queueTook(uri, info, index);
+            else if (!queueUris.empty()) askQueue(uri, info);
+            else gui->toast("The queue changed. Add the song again.");
+        });
+    });
+}
+
+void PlaybackScreen::queueTook(const std::string &uri, const SongInfo &info, int index) {
+    if (index < 0) {   // there is no queue: it plays
+        queueNames = {{uri, info}};
+        playUris({uri}, 0, false, "");
+        return;
+    }
+    gui->toast("Added to your queue.");
+    const size_t at = queueFrom + index;
+    if (at == 0 || at > queueUris.size()) return;   // the list of a phone: it is not known here
+    if (!originalOrder.empty()) insertAfter(&originalOrder, queueUris[at - 1], uri);
+    queueUris.insert(queueUris.begin() + at, uri);
+    queueNames.emplace(uri, info);
+    queueNext++;
+    nextCoverAfter.clear();
 }
 
 void PlaybackScreen::drawTrackMenu() {
@@ -848,7 +889,7 @@ void PlaybackScreen::drawTrackMenu() {
         dl->PushClipRectFullScreen();
         const ImVec2 end(wp.x + ws.x, wp.y + ws.y);
         dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImGui::GetIO().DisplaySize,
-                          Theme::aero() ? IM_COL32(6, 28, 44, 130) : IM_COL32(0, 0, 0, 170));
+                          COL_VEIL);
         if (Theme::aero()) Theme::sheet(wp, end);
         else dl->AddRectFilled(wp, end, COL_CARD, 12.0f);
         dl->PopClipRect();
@@ -886,6 +927,11 @@ void PlaybackScreen::drawTrackMenu() {
     };
     if (entry("##saved", ICON_FA_HEART, isSaved(menu.uri) ? "Remove from this Vita" : "Save on this Vita")) {
         toggleSaved({menu.name, menu.artist, menu.album.name, menu.uri});
+        ImGui::CloseCurrentPopup();
+    }
+    // The queue of another device is its own.
+    if (!remoteMode && entry("##queue", ICON_FA_LIST, "Add to queue")) {
+        addToQueue(menu);
         ImGui::CloseCurrentPopup();
     }
     Link go;
@@ -940,7 +986,7 @@ void PlaybackScreen::goNowArtist() {
         openArtist(nowLinks.artists[0].uri);
     } else {
         // Several artists: the menu lists them.
-        openTrackMenu(nowLinks.uri, nowLinks.name, nowLinks.artist, nowLinks.album, nowLinks.artists);
+        openTrackMenu(nowLinks.uri, nowLinks.name, nowLinks.artist, local.durationMs, nowLinks.album, nowLinks.artists);
     }
 }
 
@@ -1073,7 +1119,7 @@ bool PlaybackScreen::browseCommand(const std::string &cmd, const std::string &ar
             if (viewDirty || viewOf != openIndex) buildView();
             if (n >= view.size()) return false;
             const TrackRow &r = playlists[openIndex].tracks[view[n]];
-            openTrackMenu(r.uri, r.name, r.artist, Link(), {});
+            openTrackMenu(r.uri, r.name, r.artist, r.durationMs, Link(), {});
             return true;
         }
         const std::vector<CatalogItem> *items = nullptr;
@@ -1085,11 +1131,16 @@ bool PlaybackScreen::browseCommand(const std::string &cmd, const std::string &ar
         }
         if (items == nullptr || n >= items->size() || (*items)[n].kind != CatalogItem::TRACK) return false;
         const CatalogItem &it = (*items)[n];
-        openTrackMenu(it.uri, it.name, joinNames(it.artists), it.album, it.artists);
+        openTrackMenu(it.uri, it.name, joinNames(it.artists), it.durationMs, it.album, it.artists);
         return true;
     }
     if (cmd == "menupick") {
-        // menupick album | artist [K]
+        // menupick queue | album | artist [K]
+        if (first == "queue" && !menu.uri.empty()) {
+            addToQueue(menu);
+            menu = TrackLinks();
+            return true;
+        }
         if (menu.state != LoadState::LOADED) return false;
         TrackLinks picked = menu;
         size_t k = static_cast<size_t>(atoi(rest.c_str()));

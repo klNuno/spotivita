@@ -34,7 +34,7 @@ if [[ ! -f "$VITASDK/.spotivita-sdk" || tools/vita3k/sdk.sha256 -nt "$VITASDK/.s
     touch "$VITASDK/.spotivita-sdk"
 fi
 if [[ ! -x "$host/python/bin/python" ]]; then
-    uv venv --python 3.12 "$host/python"
+    uv venv --clear --python 3.12 "$host/python"
 fi
 uv pip install --python "$host/python" cmake==3.31.10 ninja==1.13.2 protobuf==4.25.8 \
     protoc-wheel-0==25.3 setuptools==80.10.2 cpplint==2.0.2 pillow==13.0.0

@@ -70,6 +70,8 @@ int download(const char *url, uint8_t **return_buffer, const char *method = "GET
 int spclient_get(const char *url, const std::string &bearer, uint8_t **return_buffer,
                  long *status = nullptr, const char *accept = nullptr,
                  const std::string *body = nullptr, const char *contentType = nullptr);
+// Where this page sends a browser. Empty when it does not answer.
+std::string redirect_of(const char *url);
 // An image, over connections of their own (any thread).
 int image_get(const char *url, uint8_t **return_buffer);
 std::string cover_art_path(const std::string &url);

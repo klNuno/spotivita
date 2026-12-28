@@ -423,6 +423,7 @@ void SpircController::prevSong() {
 void SpircController::replaceQueue() {
     State &queue = state->innerFrame.state;
     unplayable.clear();
+    addedFrom = addedEnd = 0;
     player->forgetRefusals();
     for (pb_size_t i = 0; i < queue.track_count; i++) {
         TrackRef &song = queue.track[i];
@@ -643,6 +644,36 @@ void SpircController::playTracks(const std::vector<std::string> &uris,
     notify();
 }
 
+int SpircController::addToQueue(const std::string &uri) {
+    State &queue = state->innerFrame.state;
+    const std::vector<uint8_t> gid = trackGid(uri);
+    if (gid.empty() || queue.track_count == 0) return -1;
+    // Once the queue is over PlayerState is back on its first song.
+    const uint32_t next = queueOver ? queue.track_count : queue.playing_track_index + 1;
+    if (next < addedFrom || next > addedEnd) addedFrom = addedEnd = next;
+    const uint32_t at = addedEnd++;
+
+    queue.track = static_cast<TrackRef *>(realloc(queue.track, (queue.track_count + 1) * sizeof(TrackRef)));
+    memmove(queue.track + at + 1, queue.track + at, (queue.track_count - at) * sizeof(TrackRef));
+    queue.track_count++;
+    TrackRef &song = queue.track[at];
+    song = {};
+    song.gid = static_cast<pb_bytes_array_t *>(malloc(PB_BYTES_ARRAY_T_ALLOCSIZE(gid.size())));
+    song.gid->size = gid.size();
+    memcpy(song.gid->bytes, gid.data(), gid.size());
+    song.uri = strdup(uri.c_str());
+    song.has_queued = song.queued = true;
+
+    // Behind songs that cannot play, it may be what comes next all the same.
+    if (at == next || static_cast<int>(at) == upcoming()) dropPrepared();
+    if (queueOver) {
+        queue.playing_track_index = at;
+        loadTrack(0, false);
+    }
+    notify();
+    return static_cast<int>(at);
+}
+
 void SpircController::seek(uint32_t positionMs) {
     auto &queue = state->innerFrame.state;
     if (spotivita::seekReloads(queueOver, queue.status == PlayStatus_kPlayStatusPlay, loading, player->isIdle(),
@@ -669,13 +700,20 @@ void SpircController::seek(uint32_t positionMs) {
     // it pushes after that is the new position.
     flushAudio();
     if (!loading) starting = false;   // pressed again, the song starts over
+    if (reloadOnPlay) loadPositionMs = positionMs;   // nothing is loaded: play starts there
     player->seekMs(positionMs);
     notify();
+}
+
+void SpircController::playFrom(uint32_t positionMs) {
+    seek(positionMs);
+    if (isPaused()) setPause(false);
 }
 
 void SpircController::setShuffle(bool shuffle) {
     if (state->innerFrame.state.track_count == 0) return;
     dropPrepared();
+    addedFrom = addedEnd = 0;
     state->setShuffle(shuffle);
     notify();
 }

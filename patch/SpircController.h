@@ -111,6 +111,8 @@ private:
     // Songs of this queue, by gid, that turned out unplayable while the one
     // before them played: the queue passes over them.
     std::vector<std::vector<uint8_t>> unplayable;
+    // Where the songs added to this queue by hand stand, see addToQueue().
+    uint32_t addedFrom = 0, addedEnd = 0;
     int upcoming() const;
     void passUnplayable();
     void preloadUpcoming();
@@ -244,9 +246,30 @@ public:
                     bool shuffled = false, bool reorder = false);
 
     /**
+     * @brief Adds a song after the one the decoder plays
+     *
+     * Songs added one after another play in that order. The queue starts again
+     * with the song when it was over.
+     *
+     * @return its index among the tracks of this queue, -1 when there is no
+     * queue or the URI is not a track
+     */
+    int addToQueue(const std::string &uri);
+
+    /**
+     * @brief Where the song it plays or loads is, among the tracks last sent
+     */
+    int currentIndex() const { return state->innerFrame.state.playing_track_index; }
+
+    /**
      * @brief Seeks the current track and notifies spotify SPIRC
      */
     void seek(uint32_t positionMs);
+
+    /**
+     * @brief The same, and plays if it was paused
+     */
+    void playFrom(uint32_t positionMs);
 
     /**
      * @brief Sets shuffle on the local queue and notifies spotify SPIRC

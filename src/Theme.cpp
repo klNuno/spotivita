@@ -2,17 +2,20 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include "Frames.h"
 #include "Utils.h"
 #include "Widgets.h"
 
 namespace Theme {
 namespace {
-constexpr char path[] = "ux0:data/cspot/aero";
 vita2d_texture *sky = nullptr;
 vita2d_texture *atlas = nullptr;
-bool enabled = false;
-bool wanted = false;
+Look shown = Look::Oled;
+Look wanted = Look::Oled;
+
+// An empty file of this name is the choice made. None is OLED black.
+std::string pathOf(Look look) { return std::string("ux0:data/cspot/") + key(look); }
 
 struct Piece { float x, y, w, h; };
 // As tools/aero/atlas.html places them, shadows included.
@@ -65,75 +68,102 @@ void drop() {
     sky = atlas = nullptr;
 }
 
-void apply(bool useAero) {
-    int w, h;
-    if (useAero && !sky) LoadTextureFromFile("app0:sky.jpg", &sky, &w, &h);
-    if (useAero && !atlas) LoadTextureFromFile("app0:aero.png", &atlas, &w, &h);
-    enabled = useAero && sky && atlas;
-    if (!enabled) drop();
+// The page colour of a cover is dark, for white text. The same colour at full
+// strength.
+ImU32 inkOf(ImU32 tint) {
+    int part[] = {static_cast<int>(tint & 255), static_cast<int>(tint >> 8 & 255), static_cast<int>(tint >> 16 & 255)};
+    const int most = std::max({part[0], part[1], part[2], 1});
+    for (int &p : part) p = p * 225 / most;
+    return IM_COL32(part[0], part[1], part[2], 255);
+}
 
-    auto pick = [](ImU32 oled, ImU32 aero) { return enabled ? aero : oled; };
-    COL_TEXT = pick(COL_WHITE, IM_COL32(15, 44, 68, 255));
-    COL_GREY = pick(IM_COL32(179, 179, 179, 255), IM_COL32(86, 112, 130, 255));
-    COL_DIM = pick(IM_COL32(110, 110, 110, 255), IM_COL32(158, 175, 187, 255));
-    COL_GREENV = pick(IM_COL32(30, 215, 96, 255), IM_COL32(11, 111, 179, 255));
-    COL_ON = pick(COL_DARK, COL_WHITE);
-    COL_CARD = pick(IM_COL32(40, 40, 40, 255), IM_COL32(222, 233, 240, 255));
+void apply(Look look) {
+    int w, h;
+    if (look == Look::Aero && !sky) LoadTextureFromFile("app0:sky.jpg", &sky, &w, &h);
+    if (look == Look::Aero && !atlas) LoadTextureFromFile("app0:aero.png", &atlas, &w, &h);
+    // Its pictures did not load: stay with the default.
+    if (look == Look::Aero && !(sky && atlas)) look = Look::Oled;
+    shown = look;
+    if (look != Look::Aero) drop();
+
+    auto grey = [](int level) { return IM_COL32(level, level, level, 255); };
+    auto pick = [look](ImU32 oled, ImU32 light, ImU32 aero) {
+        return look == Look::Aero ? aero : look == Look::Light ? light : oled;
+    };
+    COL_TEXT = pick(COL_WHITE, COL_DARK, IM_COL32(15, 44, 68, 255));
+    COL_GREY = pick(grey(179), grey(94), IM_COL32(86, 112, 130, 255));
+    COL_DIM = pick(grey(110), grey(150), IM_COL32(158, 175, 187, 255));
+    COL_GREENV = pick(COL_LEAF, IM_COL32(17, 122, 55, 255), IM_COL32(11, 111, 179, 255));
+    COL_ON = pick(COL_DARK, COL_WHITE, COL_WHITE);
+    COL_PANEL = pick(COL_DARK, COL_WHITE, COL_WHITE);
+    COL_GROUND = pick(grey(0), grey(228), grey(0));
+    COL_CARD = pick(grey(40), grey(233), IM_COL32(222, 233, 240, 255));
     COL_ROW_HI = COL_CARD;
-    COL_TRACK = pick(IM_COL32(83, 83, 83, 255), IM_COL32(158, 183, 199, 255));
-    COL_BLANK = pick(IM_COL32(40, 40, 40, 255), IM_COL32(214, 225, 233, 255));
-    COL_SIGN = pick(IM_COL32(127, 127, 127, 255), IM_COL32(125, 150, 166, 255));
+    COL_TILE = pick(IM_COL32(255, 255, 255, 23), IM_COL32(255, 255, 255, 120), COL_CARD);
+    COL_ROUND = pick(IM_COL32(0, 0, 0, 105), IM_COL32(0, 0, 0, 24), COL_CLEAR);
+    COL_VEIL = pick(IM_COL32(0, 0, 0, 170), IM_COL32(0, 0, 0, 90), IM_COL32(6, 28, 44, 130));
+    COL_NOTE = pick(IM_COL32(255, 212, 127, 255), IM_COL32(150, 76, 0, 255), IM_COL32(255, 212, 127, 255));
+    COL_TRACK = pick(grey(83), grey(190), IM_COL32(158, 183, 199, 255));
+    COL_BLANK = pick(grey(40), grey(217), IM_COL32(214, 225, 233, 255));
+    COL_SIGN = pick(grey(127), grey(135), IM_COL32(125, 150, 166, 255));
 
     auto &style = ImGui::GetStyle();
     auto set = [&style](std::initializer_list<ImGuiCol> roles, ImU32 color) {
         for (auto role : roles) style.Colors[role] = ImGui::ColorConvertU32ToFloat4(color);
     };
+    set({ImGuiCol_WindowBg}, COL_GROUND);
     set({ImGuiCol_Text}, COL_TEXT);
     set({ImGuiCol_TextDisabled}, COL_GREY);
     set({ImGuiCol_Button, ImGuiCol_ButtonHovered, ImGuiCol_FrameBg, ImGuiCol_FrameBgActive}, COL_CARD);
-    set({ImGuiCol_ButtonActive}, pick(IM_COL32(61, 61, 61, 255), IM_COL32(195, 211, 221, 255)));
-    set({ImGuiCol_Header, ImGuiCol_HeaderActive}, pick(COL_CARD, IM_COL32(196, 228, 246, 255)));
-    set({ImGuiCol_HeaderHovered}, pick(IM_COL32(23, 23, 23, 255), IM_COL32(222, 241, 251, 255)));
-    set({ImGuiCol_PopupBg}, pick(IM_COL32(23, 23, 23, 255), IM_COL32(253, 254, 255, 255)));
-    set({ImGuiCol_Border}, pick(IM_COL32(110, 110, 128, 128), IM_COL32(127, 163, 184, 255)));
+    set({ImGuiCol_ButtonActive}, pick(grey(61), grey(208), IM_COL32(195, 211, 221, 255)));
+    set({ImGuiCol_Header, ImGuiCol_HeaderActive}, pick(COL_CARD, grey(208), IM_COL32(196, 228, 246, 255)));
+    set({ImGuiCol_HeaderHovered}, pick(grey(23), grey(217), IM_COL32(222, 241, 251, 255)));
+    set({ImGuiCol_PopupBg}, pick(grey(23), COL_WHITE, IM_COL32(253, 254, 255, 255)));
+    set({ImGuiCol_Border}, pick(IM_COL32(110, 110, 128, 128), grey(196), IM_COL32(127, 163, 184, 255)));
     set({ImGuiCol_ScrollbarGrab, ImGuiCol_ScrollbarGrabHovered, ImGuiCol_ScrollbarGrabActive},
-        pick(COL_CARD, COL_TRACK));
+        pick(COL_CARD, COL_TRACK, COL_TRACK));
     set({ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive, ImGuiCol_CheckMark, ImGuiCol_NavHighlight}, COL_GREENV);
 }
 }  // namespace
 
-bool aero() { return enabled; }
+const char *name(Look look) { return look == Look::Aero ? "Aero" : look == Look::Light ? "Light" : "OLED black"; }
+const char *key(Look look) { return look == Look::Aero ? "aero" : look == Look::Light ? "light" : "oled"; }
+
+Look look() { return shown; }
+
+ImU32 wash(ImU32 tint) { return shown == Look::Light ? mixColors(inkOf(tint), COL_WHITE, 0.68f) : tint; }
 
 void init() {
-    FILE *file = fopen(path, "rb");
-    wanted = file != nullptr;
-    if (file) fclose(file);
+    wanted = Look::Oled;
+    for (Look look : {Look::Light, Look::Aero}) {
+        if (FILE *file = fopen(pathOf(look).c_str(), "rb")) {
+            fclose(file);
+            wanted = look;
+        }
+    }
     apply(wanted);
 }
 
-void select(bool useAero) {
-    if (useAero == wanted) return;
-    wanted = useAero;
+void select(Look look) {
+    if (look == wanted) return;
+    remove(pathOf(wanted).c_str());
+    wanted = look;
     Frames::within(0);
-    if (!useAero) {
-        remove(path);
-    } else if (FILE *file = fopen(path, "wb")) {
-        fclose(file);
-    }
+    if (look == Look::Oled) return;
+    if (FILE *file = fopen(pathOf(look).c_str(), "wb")) fclose(file);
 }
 
 bool settle() {
-    if (wanted == enabled) return false;
+    if (wanted == shown) return false;
     apply(wanted);
-    // Its pictures did not load: stay with the default.
-    wanted = enabled;
+    wanted = shown;
     return true;
 }
 
 void shutdown() { drop(); }
 
 void backdrop() {
-    if (!enabled) return;
+    if (!aero()) return;
     auto *dl = ImGui::GetWindowDrawList();
     dl->PushClipRectFullScreen();
     dl->AddImage(Render::tex_id(sky), {0, 0}, {960, 544});
@@ -195,15 +225,6 @@ void seekBar(float x0, float x1, float y, float at, bool held) {
     if (at > x0 + 14) stretch(FILL, 7, 0, 7, 0, {x0 + 1, y - 5}, {at, y + 5});
     const float grow = held ? 4 : 0;
     stamp(KNOB, {at - 16 - grow, y - 16 - grow}, {at + 16 + grow, y + 18 + grow});
-}
-
-// The page colour of a cover is dark, for white text. Printed on a disc, it is
-// the same colour at full strength.
-static ImU32 inkOf(ImU32 tint) {
-    int part[] = {static_cast<int>(tint & 255), static_cast<int>(tint >> 8 & 255), static_cast<int>(tint >> 16 & 255)};
-    const int most = std::max({part[0], part[1], part[2], 1});
-    for (int &p : part) p = p * 225 / most;
-    return IM_COL32(part[0], part[1], part[2], 255);
 }
 
 void jewelCase(ImVec2 at, float k, const Art &cover, ImU32 tint, int positionMs) {

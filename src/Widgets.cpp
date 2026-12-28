@@ -270,7 +270,7 @@ bool pillButton(const char *label, ImVec2 size, ImU32 bg, ImU32 fg) {
 
 bool retryButton(const char *label) {
     const bool aero = Theme::aero();
-    return pillButton(label, {160, 44}, aero ? COL_GREENV : COL_WHITE, aero ? COL_ON : COL_DARK);
+    return pillButton(label, {160, 44}, aero ? COL_GREENV : COL_TEXT, aero ? COL_ON : COL_PANEL);
 }
 
 bool wideButton(const char *label, float width) {
@@ -286,7 +286,7 @@ bool backButton(ImFont *icons) {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         Theme::roundButton({p.x + 22, p.y + 22}, ImGui::GetCurrentContext()->ActiveId == ImGui::GetID(label));
     }
-    const bool hit = iconButton(label, {44, 44}, COL_WHITE, Theme::aero() ? COL_CLEAR : IM_COL32(0, 0, 0, 105));
+    const bool hit = iconButton(label, {44, 44}, Theme::aero() ? COL_WHITE : COL_TEXT, COL_ROUND);
     ImGui::PopStyleVar();
     ImGui::PopFont();
     return hit;

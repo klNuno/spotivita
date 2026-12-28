@@ -20,7 +20,7 @@ class PlayerModel {
  public:
     void setTrack(const std::string& name, const std::string& album,
                   const std::string& artist, const std::string& imageUrl,
-                  int durationMs, const std::string& uri) {
+                  int durationMs, const std::string& uri, int queueIndex = -1) {
         std::lock_guard<std::mutex> g(mutex_);
         uri_ = uri;
         name_ = name;
@@ -28,6 +28,8 @@ class PlayerModel {
         artist_ = artist;
         imageUrl_ = imageUrl;
         durationMs_ = durationMs;
+        queueIndex_ = queueIndex;
+        starts_++;
         jumpLocked(0);
         version_++;
     }
@@ -111,6 +113,8 @@ class PlayerModel {
     struct Snapshot {
         std::string name, album, artist, imageUrl, issue;
         std::string uri;          // spotify:track:<id>, "" for an episode
+        int queueIndex = -1;      // where it is among the tracks last sent, -1: unknown
+        unsigned starts = 0;      // songs shown so far, the same one again too
         int durationMs = 0;
         int positionMs = 0;
         bool paused = true;
@@ -138,6 +142,8 @@ class PlayerModel {
         s->name = name_;
         s->issue = issue_;
         s->uri = uri_;
+        s->queueIndex = queueIndex_;
+        s->starts = starts_;
         s->album = album_;
         s->artist = artist_;
         s->imageUrl = imageUrl_;
@@ -192,6 +198,8 @@ class PlayerModel {
     std::string artist_;
     std::string imageUrl_;
     int durationMs_ = 0;
+    int queueIndex_ = -1;
+    unsigned starts_ = 0;
     int positionAnchorMs_ = 0;
     uint64_t anchorAtUs_ = 0;
     int decodedMs_ = 0;

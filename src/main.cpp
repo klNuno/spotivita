@@ -418,7 +418,8 @@ void wire_player_events(GUI *gui, const std::shared_ptr<VitaAudioSink> &audioSin
             if (auto t = std::get_if<TrackInfo>(&event.data)) {
                 std::string id = spotify_hex_to_base62(t->gid);
                 gui->player.setTrack(t->name, t->album, t->artist, t->imageUrl, t->duration,
-                                     id.empty() ? std::string() : "spotify:track:" + id);
+                                     id.empty() ? std::string() : "spotify:track:" + id,
+                                     spircController->currentIndex());
             }
         } else if (event.eventType == CSpotEventType::PLAY_PAUSE) {
             if (auto p = std::get_if<bool>(&event.data)) {
@@ -456,8 +457,14 @@ void wire_gui_controls(GUI *gui) {
             spircController->playTracks(uris, context, index, window, shuffled, reorder);
         });
     };
+    gui->addToQueueCallback = [](const std::string &uri, const std::function<void(int)> &added) {
+        queue_cspot([uri, added] { added(spircController->addToQueue(uri)); });
+    };
     spircController->queueEnded = [gui]() { gui->queueEnded = true; };
     gui->seekCallback = [](int ms) { queue_cspot([ms] { spircController->seek(static_cast<uint32_t>(ms)); }); };
+    gui->playFromCallback = [](int ms) {
+        queue_cspot([ms] { spircController->playFrom(static_cast<uint32_t>(ms)); });
+    };
     gui->shuffleCallback = [](bool on) { queue_cspot([on] { spircController->setShuffle(on); }); };
     gui->repeatCallback = [](int mode) { queue_cspot([mode] { spircController->setRepeat(mode); }); };
 

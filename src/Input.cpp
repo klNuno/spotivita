@@ -56,6 +56,7 @@ ImGuiID g_glideOwner = 0;
 bool g_glideDrawn = false;     // its list was in the last frame
 ImGuiID g_exactOwner = 0;      // ImGui drops the fraction of a scroll: see scrollBy
 float g_exactY = 0.0f;
+float g_scrolled = 0.0f;       // see scrolled()
 Swipe g_swipe;                 // what the finger down did since it landed
 int g_swiped = 0;              // this frame
 bool g_swipeWanted = false;    // it landed where swiped() looks
@@ -172,6 +173,7 @@ float stickAxis(uint8_t v) {
 // Moves the list being drawn. Without the fraction ImGui drops, a slow scroll
 // goes further one way than the other.
 void scrollBy(ImGuiID id, float dy) {
+    g_scrolled += dy;
     float y = ImGui::GetScrollY();
     if (g_exactOwner == id && fabsf(g_exactY - y) < 1.0f) y = g_exactY;
     g_exactOwner = id;
@@ -357,6 +359,7 @@ void new_frame(bool acceptInput) {
 
 void scroll_area() {
     ImGuiID id = ImGui::GetID("##touchscroll");
+    g_scrolled = 0.0f;
     if (g_touchStarted &&
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
                                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
@@ -371,7 +374,8 @@ void scroll_area() {
         scrollBy(id, -g_rearDy);
     } else if (g_glideOwner == id && g_glide.moving()) {
         scrollBy(id, -g_glide.coast(g_frames));
-        if (g_exactY <= 0.0f || g_exactY >= ImGui::GetScrollMaxY()) {
+        const float most = ImGui::GetScrollMaxY();
+        if (most > 0.0f && (g_exactY <= 0.0f || g_exactY >= most)) {
             g_glide.stop();   // hit an end: stop instead of pushing forever
         }
     }
@@ -382,6 +386,8 @@ void scroll_area() {
         scrollBy(id, g_stickY * 14.0f * boost * g_frames);
     }
 }
+
+float scrolled() { return g_scrolled; }
 
 void cancel_scroll() {
     g_owner = 0;

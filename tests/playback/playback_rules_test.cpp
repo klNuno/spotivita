@@ -47,6 +47,25 @@ void keyRetries() {
     CHECK_EQ(spotivita::keyRetryDelayMs(6), 0u);
 }
 
+void keysRestForAllSongs() {
+    tests++;
+    spotivita::KeyRest rest;
+    CHECK_EQ(rest.leftMs(0), 0u);
+    // The same pauses as for one song, whichever song is refused.
+    uint64_t now = 5000;
+    for (uint32_t pause : {1000, 3000, 8000, 15000, 15000, 15000, 15000}) {
+        rest.refused(now);
+        CHECK_EQ(rest.leftMs(now), pause);
+        CHECK_EQ(rest.leftMs(now + pause - 1), 1u);
+        now += pause;
+        CHECK_EQ(rest.leftMs(now), 0u);
+    }
+    rest.given();
+    CHECK_EQ(rest.leftMs(now), 0u);
+    rest.refused(now);
+    CHECK_EQ(rest.leftMs(now), 1000u);
+}
+
 void seekAfterTheDecoder() {
     tests++;
     using spotivita::seekReloads;
@@ -401,6 +420,7 @@ void loudness() {
 int main() {
     loudness();
     keyRetries();
+    keysRestForAllSongs();
     seekAfterTheDecoder();
     preloadTime();
     upcoming();
