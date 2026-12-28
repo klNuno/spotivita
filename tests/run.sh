@@ -35,6 +35,7 @@ check dealer_pulse_test & jobs+=($!)
 check screen_off_test & jobs+=($!)
 check utf16_test & jobs+=($!)
 check mdns_test -Ipatch & jobs+=($!)
+check http_retry_test & jobs+=($!)
 check config_test patch/ConfigJSON.cpp cspot/cspot/bell/src/JSONObject.cpp "$out/cJSON.o" -Ipatch -isystem tests/playback/track \
     -isystem tests/playback/stubs -isystem cspot/cspot/include -isystem cspot/cspot/bell/include & jobs+=($!)
 check cli_file_test src/CliFile.cpp -Icspot/cspot/include -Icspot/cspot/bell/include -Wl,--wrap=rename -pthread & jobs+=($!)
