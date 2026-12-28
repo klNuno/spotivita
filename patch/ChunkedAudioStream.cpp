@@ -57,6 +57,7 @@ ChunkedAudioStream::ChunkedAudioStream(const std::vector<uint8_t> &fileId, std::
     this->byteStream = std::make_shared<ChunkedByteStream>(manager);
     this->byteStream->setFileId(fileId);
     this->byteStream->setReadsEnd(this->durationMs == 0);
+    this->byteStream->setStart(startPositionMs, this->durationMs);
     this->byteStream->open();
     vorbisFile = { };
     vorbisCallbacks =

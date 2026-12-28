@@ -26,6 +26,8 @@
 // a Vorbis reader that does not know how long the song is looks for it there.
 #define HEADER_BYTES 0x10000
 #define TAIL_BYTES 0x4000
+// How far a guess at the place of a time in the file is taken to miss.
+#define START_MARGIN 0x8000
 
 // Ranges kept ahead of the reader: 16 MB, nearly 7 minutes at 320 kb/s, so a
 // song is whole in memory seconds after it starts. The console's Wi-Fi can take
@@ -125,8 +127,7 @@ void ChunkedByteStream::advanceOpen() {
                 end->keepInMemory = true;
                 chunks.push_back(end);
             }
-            // The rest of the first chunk; the first range already has its start.
-            chunks.push_back(mercuryManager->fetchAudioChunk(fileId, audioKey, HEADER_BYTES / 4, AUDIO_CHUNK_SIZE / 4));
+            askStart();
         }
         header->keepInMemory = true;
         header = nullptr;
@@ -145,6 +146,22 @@ void ChunkedByteStream::advanceOpen() {
         BELL_LOG(error, "cspot", "Header chunk failed or timed out, retrying");
         askHeader();
     }
+}
+
+// The range the music starts in, and the one next to it when the guess is close.
+void ChunkedByteStream::askStart() {
+    const auto ask = [this](size_t index) {
+        if (index > 0) requestChunk(index);
+        // The rest of the first chunk; the first range already has its start.
+        else chunks.push_back(mercuryManager->fetchAudioChunk(fileId, audioKey, HEADER_BYTES / 4, AUDIO_CHUNK_SIZE / 4));
+    };
+    uint64_t at = 0;
+    if (durationMs > 0) at = std::min<uint64_t>(uint64_t{fileSize} * startMs / durationMs, fileSize - 1);
+    const size_t index = at / AUDIO_CHUNK_SIZE;
+    const size_t inside = at % AUDIO_CHUNK_SIZE;
+    ask(index);
+    if (index > 0 && inside < START_MARGIN) ask(index - 1);
+    else if (inside >= AUDIO_CHUNK_SIZE - START_MARGIN && (index + 1) * AUDIO_CHUNK_SIZE < fileSize) ask(index + 1);
 }
 
 void ChunkedByteStream::open() {

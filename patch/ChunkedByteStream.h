@@ -49,6 +49,8 @@ private:
 
     size_t fileSize = 0;
     bool readsEnd = true;
+    uint32_t startMs = 0;
+    uint32_t durationMs = 0;   // 0: not known
 
     // Last audio packet seen, for stalled() (readMutex)
     uint64_t quietSinceMs = 0;
@@ -74,6 +76,7 @@ private:
     // Its answer is lost: a range asked after it is complete, and it is silent.
     bool overtaken(const std::shared_ptr<AudioChunk> &chunk);
     void askHeader();
+    void askStart();
     void advanceOpen();
     // Waits until `chunk` loaded or failed. False on a timeout or an abort.
     bool waitForChunk(const std::shared_ptr<AudioChunk> &chunk);
@@ -99,6 +102,12 @@ public:
     // Whether the opening asks for the end of the file at once: true for a
     // reader that starts there. Before open().
     void setReadsEnd(bool needed) { readsEnd = needed; }
+    // Where the reader jumps after the headers: the opening asks for the ranges
+    // it guesses there before any other. Before open().
+    void setStart(uint32_t positionMs, uint32_t ofMs) {
+        startMs = positionMs;
+        durationMs = ofMs;
+    }
     // Asks for the first range and returns at once.
     void open();
     // Moves the opening on without waiting, then the first ranges of a file

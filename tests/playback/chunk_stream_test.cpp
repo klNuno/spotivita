@@ -625,6 +625,44 @@ void refusedRangesWaitBetweenAttempts() {
     cancel.join();
 }
 
+void aStartInTheMiddleAsksForItsPlaceFirst() {
+    const size_t bytes = 10 * kChunk + 5000;
+    auto plain = song(bytes);
+    // The first bytes of the ranges asked after the header, a song of 100 s.
+    auto asked = [&](uint32_t positionMs, uint32_t durationMs) {
+        auto ap = std::make_shared<MercuryManager>(plain);
+        ChunkedByteStream stream(ap);
+        stream.setFileId(std::vector<uint8_t>(20, 1));
+        stream.setKey(key());
+        stream.setReadsEnd(false);
+        stream.setStart(positionMs, durationMs);
+        stream.open();
+        CHECK(stream.waitReady());
+        std::vector<size_t> starts;
+        for (const auto &r : ap->requests()) starts.push_back(r.start);
+        CHECK(!starts.empty() && starts[0] == 0);
+        starts.erase(starts.begin());
+        // What was not asked is found all the same.
+        uint8_t buf[1024];
+        stream.seek(0x10000);
+        CHECK(stream.read(buf, sizeof(buf)) > 0 && buf[0] == plain[0x10000]);
+        return starts;
+    };
+    auto at = [&](size_t byte) { return static_cast<uint32_t>(uint64_t{byte} * 100000 / bytes); };
+    const size_t half = kChunk / 2;
+    using Starts = std::vector<size_t>;
+    CHECK(asked(0, 100000) == Starts{0x10000});
+    CHECK(asked(at(4 * kChunk + half), 100000) == Starts{4 * kChunk});
+    // The guess can miss by a little: the neighbour too, near an edge.
+    CHECK(asked(at(4 * kChunk + 9000), 100000) == (Starts{4 * kChunk, 3 * kChunk}));
+    CHECK(asked(at(5 * kChunk - 9000), 100000) == (Starts{4 * kChunk, 5 * kChunk}));
+    CHECK(asked(at(kChunk + 9000), 100000) == (Starts{kChunk, 0x10000}));
+    CHECK(asked(at(half + 9000), 100000) == Starts{0x10000});
+    // Past the end, then with no duration.
+    CHECK(asked(200000, 100000) == (Starts{10 * kChunk, 9 * kChunk}));
+    CHECK(asked(50000, 0) == Starts{0x10000});
+}
+
 void aSilentWifiIsNotALostAnswer() {
     auto plain = song(2 * kChunk);
     auto ap = std::make_shared<MercuryManager>(plain);
@@ -685,5 +723,7 @@ int main() {
     MercuryManager::clockSpeed = 10;
     abortEndsEveryWait();
     refusedRangesWaitBetweenAttempts();
-    return check_report("chunk stream", 21);
+    MercuryManager::clockSpeed = 1;
+    aStartInTheMiddleAsksForItsPlaceFirst();
+    return check_report("chunk stream", 22);
 }
