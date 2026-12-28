@@ -35,6 +35,7 @@ const int WAKE_FRAMES = 4;
 // show the answer.
 const uint64_t INPUT_POLL_US = 16000;
 const uint64_t TOAST_US = 3500000;
+const uint64_t TOAST_FADE_US = 125000;   // in, and out
 
 void applySpotifyTheme() {
     ImGui::StyleColorsDark();

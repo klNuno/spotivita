@@ -25,14 +25,14 @@ void whatTurnedItOffDoesNot() {
     CHECK(screen.lasts(true) && screen.lasts(false) && !screen.lasts(true));
 }
 
-void thePowerButtonDoesBoth() {
+void aWakeEndsIt() {
     ScreenOff screen;
-    screen.toggle();
+    screen.set(true);
     CHECK(screen.lasts(false));
-    screen.toggle();
+    screen.set(false);
     CHECK(!screen.lasts(false));
     // Nothing is left of the time before.
-    screen.toggle();
+    screen.set(true);
     CHECK(screen.lasts(true));
 }
 
@@ -41,6 +41,6 @@ void thePowerButtonDoesBoth() {
 int main() {
     aTouchEndsIt();
     whatTurnedItOffDoesNot();
-    thePowerButtonDoesBoth();
+    aWakeEndsIt();
     return check_report("screen off", 3);
 }

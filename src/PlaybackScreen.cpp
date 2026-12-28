@@ -2119,6 +2119,12 @@ void PlaybackScreen::drawSettings(float avail) {
     }
     explain(std::to_string(current) + " kb/s. Higher quality uses more data and battery.");
 
+    ImGui::TextUnformatted("Same loudness for every song");
+    const bool level = gui->level_loudness;
+    if (choice("Off##level", 0, 2, !level)) gui->loudnessCallback(false);
+    if (choice("On##level", 1, 2, level)) gui->loudnessCallback(true);
+    explain(level ? "Loud songs are turned down to the level of the others." : "Each song plays as it was recorded.");
+
     if (Input::hasRear()) {
         ImGui::TextUnformatted("Rear touch pad");
         const RearMode mode = Input::rearTouch();
