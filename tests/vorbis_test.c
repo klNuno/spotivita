@@ -87,13 +87,22 @@ static uint32_t decode(int known) {
 }
 
 // An allocation or a read of the whole file fails while it opens, plays and jumps. The next jump works.
-static const char *hinder(int *count, int nth, int known, int *spent) {
+static const char *hinder(int *count, int nth, int known, int to, int *spent) {
     const char *wrong = NULL;
     *count = nth;
     int opened = start(known) == 0;
     if (opened) {
-        if (play() == 0 && count == &allocation) wrong = "no memory passes for the end of the sound";
-        ov_time_seek(&vf, 500);
+        for (int step = 0; step < 4; step++) {
+            int whole = *count >= 0;
+            long n;
+            if (step == 0) n = play();
+            else if (step == 1) n = ov_time_seek(&vf, to);
+            else if (step == 2) while ((n = play()) > 0) {}
+            else n = ov_raw_seek(&vf, file.size / 2);
+            if (!whole || *count >= 0) continue;   // no failure in this step
+            if (step % 2 == 0 && n == 0) wrong = "a failure passes for the end of the sound";
+            if (step % 2 && count == &reading && n != OV_EREAD) wrong = "a jump cut short does not say so";
+        }
     }
     *spent = *count < 0;
     *count = -1;
@@ -226,6 +235,8 @@ int main(int argc, char **argv) {
     }
     uint8_t *tables = memmem(whole, size, "\5vorbis", 7);
     long tables_end = page[2].at;
+    uint32_t place;   // in samples, at the end of the first page that sounds
+    memcpy(&place, whole + page[2].at + Place, 4);
 
     // Memory, then the network, fails once: eight series in a row try each allocation and each read.
     int failed[2] = {0};
@@ -234,7 +245,11 @@ int main(int argc, char **argv) {
     for (int kind = 0; kind < 4; kind++)
         for (int spent = 1, nth = series % 8; spent; nth += 8) {
             fprintf(stderr, "damage 0, %s %d failed\r", kind & 1 ? "read" : "allocation", nth);
-            wrong = hinder(kind & 1 ? &reading : &allocation, nth, kind & 2, &spent);
+            for (int next = 0; next < 2 && !wrong; next++) {   // the place asked for is in a page, then starts the next one
+                int now;
+                wrong = hinder(kind & 1 ? &reading : &allocation, nth, kind & 2, next ? place * 10 / 441 + 10 : 500, &now);
+                spent = next ? spent | now : now;
+            }
             if (wrong) { fprintf(stderr, "\nFAIL: %s\n", wrong); return 1; }
             failed[kind & 1] += spent;
         }

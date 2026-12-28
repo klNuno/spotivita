@@ -626,9 +626,12 @@ static int _fetch_and_process_packet(OggVorbis_File *vf,
 	ret=0;
 	goto cleanup;
       }
-      if(_get_next_page(vf,&og,-1)<0){
-	ret=OV_EOF; /* eof. leave unitialized */
-	goto cleanup;
+      {
+	ogg_int64_t got=_get_next_page(vf,&og,-1);
+	if(got<0){
+	  ret=got==OV_EREAD?OV_EREAD:OV_EOF; /* leave unitialized */
+	  goto cleanup;
+	}
       }
 
 	/* bitrate tracking; add the header's bytes here, the body bytes
@@ -1028,6 +1031,7 @@ ogg_int64_t ov_time_total(OggVorbis_File *vf,int i){
 
 int ov_raw_seek(OggVorbis_File *vf,ogg_int64_t pos){
   ogg_stream_state *work_os=NULL;
+  int failure=OV_EBADLINK;
   ogg_page og={0,0,0,0};
   ogg_packet op={0,0,0,0,0,0};
   
@@ -1108,7 +1112,12 @@ int ov_raw_seek(OggVorbis_File *vf,ogg_int64_t pos){
       }
       
       if(!lastblock){
-	if(_get_next_page(vf,&og,-1)<0){
+	ogg_int64_t got=_get_next_page(vf,&og,-1);
+	if(got==OV_EREAD){
+	  failure=OV_EREAD;
+	  goto seek_error;
+	}
+	if(got<0){
 	  vf->pcm_offset=ov_pcm_total(vf,-1);
 	  break;
 	}
@@ -1170,7 +1179,7 @@ int ov_raw_seek(OggVorbis_File *vf,ogg_int64_t pos){
   vf->pcm_offset=-1;
   ogg_stream_destroy(work_os);
   _decode_clear(vf);
-  return OV_EBADLINK;
+  return failure;
 }
 
 /* Page granularity seek (faster than sample granularity because we
@@ -1198,8 +1207,8 @@ int ov_pcm_seek_page(OggVorbis_File *vf,ogg_int64_t pos){
 
 
   if(link!=vf->current_link){
-    int ret=_set_link_number(vf,link);
-    if(ret) goto seek_error;
+    result=_set_link_number(vf,link);
+    if(result) goto seek_error;
   }else{
     vorbis_dsp_restart(vf->vd);
   }
@@ -1288,9 +1297,10 @@ int ov_pcm_seek_page(OggVorbis_File *vf,ogg_int64_t pos){
       _seek_helper(vf,best);
       vf->pcm_offset=-1;
       
-      if(_get_next_page(vf,&og,-1)<0){
+      result=_get_next_page(vf,&og,-1);
+      if(result<0){
 	ogg_page_release(&og);
-	return OV_EOF; /* shouldn't happen */
+	return result==OV_EREAD?OV_EREAD:OV_EOF; /* shouldn't happen */
       }
 
       ogg_stream_pagein(vf->os,&og);
@@ -1408,7 +1418,15 @@ int ov_pcm_seek(OggVorbis_File *vf,ogg_int64_t pos){
       if(ret<0 && ret!=OV_HOLE)break;
       
       /* suck in a new page */
-      if(_get_next_page(vf,&og,-1)<0)break;
+      {
+	ogg_int64_t got=_get_next_page(vf,&og,-1);
+	if(got==OV_EREAD){
+	  ogg_page_release(&og);
+	  ogg_packet_release(&op);
+	  return OV_EREAD;
+	}
+	if(got<0)break;
+      }
       if(vf->current_serialno!=ogg_page_serialno(&og))_decode_clear(vf);
       
       if(vf->ready_state<STREAMSET){
@@ -1451,14 +1469,17 @@ int ov_pcm_seek(OggVorbis_File *vf,ogg_int64_t pos){
     vorbis_dsp_read(vf->vd,samples);
     vf->pcm_offset+=samples;
     
-    if(samples<target)
-      if(_fetch_and_process_packet(vf,1,1)<=0)
+    if(samples<target){
+      ret=_fetch_and_process_packet(vf,1,1);
+      if(ret==OV_EREAD)break;
+      if(ret<=0)
 	vf->pcm_offset=ov_pcm_total(vf,-1); /* eof */
+    }
   }
 
   ogg_page_release(&og);
   ogg_packet_release(&op);
-  return 0;
+  return ret==OV_EREAD?OV_EREAD:0;
 }
 
 /* seek to a playback time relative to the decompressed pcm stream 
