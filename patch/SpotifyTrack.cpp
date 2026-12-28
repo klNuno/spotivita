@@ -31,8 +31,8 @@ static std::string coverUrl(const ImageGroup *group)
     return "https://i.scdn.co/image/" + bytesToHexString(imageId);
 }
 
-SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackReference, uint32_t position_ms, bool isPaused)
-    : isEpisode(trackReference->isEpisode), startPositionMs(position_ms), startPaused(isPaused)
+SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackReference, uint32_t position_ms, bool isPaused, bool holdKey)
+    : isEpisode(trackReference->isEpisode), startPositionMs(position_ms), startPaused(isPaused), keyHeld(holdKey)
 {
     this->manager = manager;
     this->fileId = std::vector<uint8_t>();
@@ -301,10 +301,20 @@ void SpotifyTrack::episodeInformationCallback(std::unique_ptr<MercuryResponse> r
 void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused)
 {
     this->keyTrackId = trackId;
-    sendKeyRequest();
+    if (!this->keyHeld) sendKeyRequest();
     // The start of the file travels with the key instead of after it: a song
     // starts one round trip sooner.
     this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, this->manager, position_ms, this->durationMs, isPaused);
+    openStream();
+}
+
+void SpotifyTrack::askKey()
+{
+    if (!this->keyHeld) return;
+    this->keyHeld = false;
+    if (this->audioStream == nullptr || this->failed || this->keyReady) return;   // sent once the file is known
+    this->manager->cancelRunLater(this);   // openStream goes further from here
+    sendKeyRequest();
     openStream();
 }
 
@@ -313,7 +323,7 @@ void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint
 // same work, waiting, once it takes the track.
 void SpotifyTrack::openStream()
 {
-    if (this->failed || this->audioStream->byteStream->poll(this->positionBaseMs == 0)) return;
+    if (this->failed || this->audioStream->byteStream->poll(this->positionBaseMs == 0 && !this->keyHeld)) return;
     this->manager->runLater(this->manager->isConnected() ? STREAM_POLL_MS : STREAM_AWAY_MS, [this]() { this->openStream(); }, this);
 }
 

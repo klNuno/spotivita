@@ -282,6 +282,7 @@ void loadsTheWholeSongAhead() {
     stream->setEnableLoadAhead(true);
     // The reader is still in the first ranges, with a request every 1 KB.
     uint8_t buf[1024];
+    CHECK(!stream->hasAhead(3));
     const size_t asked = 3 + 59;
     const auto start = Clock::now();
     for (int i = 1; ap->requests().size() < asked && elapsedMs(start) < 20000; i++) {
@@ -290,6 +291,7 @@ void loadsTheWholeSongAhead() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     CHECK_EQ(ap->requests().size(), asked);
+    CHECK(stream->hasAhead(3));
     // Nothing more to ask for, forward or back.
     for (size_t to : {50 * kChunk + 9, size_t{70000}, 20 * kChunk, size_t{167}}) {
         stream->seek(to);

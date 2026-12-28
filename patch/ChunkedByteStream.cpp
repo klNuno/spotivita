@@ -246,6 +246,11 @@ void ChunkedByteStream::loadAhead(size_t count) {
     if (filling && inFlight < AHEAD_IN_FLIGHT) requestChunk(next);
 }
 
+bool ChunkedByteStream::hasAhead(size_t count) {
+    std::scoped_lock lock(this->readMutex);
+    return state == State::Ready && aheadFrom > std::min((fileSize - 1) / AUDIO_CHUNK_SIZE, pos / AUDIO_CHUNK_SIZE + count);
+}
+
 // ---- Reading ---------------------------------------------------------------
 
 size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {

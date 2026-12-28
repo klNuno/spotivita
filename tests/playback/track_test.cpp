@@ -63,8 +63,16 @@ struct Vita {
         return reference;
     }
     void load(uint8_t number, uint32_t positionMs = 0) {
-        std::function<void()> loaded = [this]() { started++; };
-        player.handleLoad(songNumber(number), loaded, positionMs, false);
+        link->runLater(0, [this, number, positionMs]() {
+            std::function<void()> loaded = [this]() { started++; };
+            player.handleLoad(songNumber(number), loaded, positionMs, false);
+        }, this);
+        link->pass();
+    }
+    // On the cspot thread, like the load.
+    void prepare(uint8_t number) {
+        link->runLater(0, [this, number]() { player.preload(songNumber(number)); }, this);
+        link->pass();
     }
     // Song `number` loads and decodes.
     void play(uint8_t number) {
@@ -102,7 +110,7 @@ struct Vita {
 void aPreparationThatFailedIsForgotten() {
     Vita vita;
     vita.play(1);
-    vita.player.preload(Vita::songNumber(2));
+    vita.prepare(2);
     vita.link->answerMetadata();
     vita.refuseEveryKey(2);
 
@@ -118,7 +126,7 @@ void aPreparationThatFailedIsForgotten() {
 void aPreparationWhoseFileDoesNotOpenIsNotPlayed() {
     Vita vita;
     vita.play(1);
-    vita.player.preload(Vita::songNumber(2));
+    vita.prepare(2);
     vita.link->answerMetadata();
     vita.link->giveKeys();
     ChunkedAudioStream::last->byteStream->broken = true;
@@ -209,12 +217,12 @@ void aRefusedKeyIsAskedTwiceAndNoMore() {
 void aKeyRefusedAheadIsNotAskedAgain() {
     Vita vita;
     vita.play(1);
-    vita.player.preload(Vita::songNumber(2));
+    vita.prepare(2);
     vita.link->answerMetadata();
     vita.refuseEveryKey(1);
     CHECK_EQ(vita.link->keysAsked, 3);
     CHECK_EQ(vita.unplayable, 2);
-    vita.player.preload(Vita::songNumber(3));   // the one after it, meanwhile
+    vita.prepare(3);   // the one after it, meanwhile
     vita.link->answerMetadata();
     const int asked = vita.link->keysAsked;
 
@@ -227,6 +235,49 @@ void aKeyRefusedAheadIsNotAskedAgain() {
     vita.load(2);   // play, pressed on it
     vita.link->answerMetadata();
     CHECK_EQ(vita.link->keysAsked, asked + 1);
+}
+
+void theNextSongIsPreparedEarlyWithoutItsKey() {
+    Vita vita;
+    uint8_t next = 2;
+    vita.player.preloadCallback = [&]() { vita.player.preload(Vita::songNumber(next)); };
+    vita.play(1);
+    auto decode = [&](int ms) {
+        ChunkedAudioStream::decodeMs = ms;
+        CHECK(vita.until([]() { return ChunkedAudioStream::decodeMs == 0; }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        vita.link->pass();
+        vita.link->answerMetadata();
+    };
+    // The song that plays comes first.
+    ChunkedByteStream::fed = false;
+    decode(3000);
+    CHECK_EQ(vita.link->metadataAsked, 1);
+    ChunkedByteStream::fed = true;
+    decode(100);
+    CHECK_EQ(vita.link->metadataAsked, 2);
+    CHECK_EQ(ChunkedAudioStream::opened.load(), 2);
+    CHECK_EQ(vita.link->keysAsked, 1);
+    decode(5000);
+    CHECK_EQ(vita.link->keysAsked, 1);
+    decode(2500);
+    CHECK_EQ(vita.link->keysAsked, 2);
+    CHECK_EQ(ChunkedAudioStream::opened.load(), 2);
+    vita.link->giveKeys();
+    ChunkedAudioStream::ends = StreamEnd::Finished;
+    CHECK(vita.until([&]() { return vita.advanced == 1; }));
+
+    // A skip before that asks the key at once, and only the key.
+    next = 4;
+    vita.play(3);
+    decode(2500);
+    const int keys = vita.link->keysAsked, asked = vita.link->metadataAsked;
+    CHECK(!vita.link->keyWanted());
+    vita.load(4);
+    CHECK_EQ(vita.link->keysAsked, keys + 1);
+    CHECK_EQ(vita.link->metadataAsked, asked);
+    vita.link->giveKeys();
+    CHECK_EQ(vita.started, 3);
 }
 
 spotivita::SongFiles listed() {
@@ -253,7 +304,7 @@ void aSongOfAListStartsWithoutAQuestion() {
 
     // The same, prepared.
     spotivita::songFiles().remember({3}, listed());
-    vita.player.preload(Vita::songNumber(3));
+    vita.prepare(3);
     vita.link->giveKeys();
     title.clear();
     vita.load(3);
@@ -269,7 +320,7 @@ void aSongPlayedAgainAsksNothing() {
     CHECK_EQ(vita.link->metadataAsked + vita.link->keysAsked, 2);
     vita.load(9);
     CHECK_EQ(vita.started, 2);
-    vita.player.preload(Vita::songNumber(9));   // repeat one
+    vita.prepare(9);   // repeat one
     ChunkedAudioStream::ends = StreamEnd::Finished;
     CHECK(vita.until([&]() { return vita.advanced == 1; }));
     CHECK_EQ(vita.link->metadataAsked + vita.link->keysAsked, 2);
@@ -326,7 +377,7 @@ void oldFileIdsAreAskedForAgain() {
 
     // Gone while it was prepared.
     spotivita::songFiles().remember({4}, listed());
-    vita.player.preload(Vita::songNumber(4));
+    vita.prepare(4);
     ChunkedAudioStream::last->byteStream->broken = true;
     vita.load(4);
     CHECK_EQ(vita.link->metadataAsked, 3);
@@ -343,6 +394,7 @@ int main() {
         everyRestrictionOfTheAccountCounts,
         aRefusedKeyIsAskedTwiceAndNoMore,
         aKeyRefusedAheadIsNotAskedAgain,
+        theNextSongIsPreparedEarlyWithoutItsKey,
         aSongOfAListStartsWithoutAQuestion,
         aSongPlayedAgainAsksNothing,
         oldFileIdsAreAskedForAgain,

@@ -60,7 +60,11 @@ constexpr uint32_t kPcmBytesPerSecond = 44100 * 2 * 2;   // s16 stereo at 44.1 k
 
 // The next song starts loading once this one has played for a while: it is then
 // ready when the user skips, and has minutes to arrive when they do not. Quick
-// skips ask no key for songs never played. Near the end it does not wait.
+// skips ask no key for songs never played: Spotify counts those. What it is and
+// the start of its file come sooner, once kPrepareRanges of this song wait for
+// the decoder (10 s at 320 kb/s). Near the end it does not wait.
+constexpr uint32_t kPrepareAfterMs = 2000;
+constexpr uint32_t kPrepareRanges = 3;
 constexpr uint32_t kPreloadAfterMs = 10000;
 constexpr uint32_t kPreloadLeadMs = 30000;
 
@@ -73,9 +77,10 @@ inline uint32_t decodedPositionMs(uint32_t baseMs, uint64_t pcmBytes) {
 // `sinceBytes`: the PCM count when the song started or the queue last changed.
 // An unknown duration (0) never preloads: the end of the track then loads the
 // next one the old way.
-inline bool timeToPreload(uint32_t durationMs, uint32_t baseMs, uint64_t pcmBytes, uint64_t sinceBytes) {
+inline bool timeToPreload(uint32_t durationMs, uint32_t baseMs, uint64_t pcmBytes, uint64_t sinceBytes,
+                          uint32_t afterMs = kPreloadAfterMs) {
     if (durationMs == 0) return false;
-    if (pcmBytes >= sinceBytes + uint64_t{kPreloadAfterMs} * kPcmBytesPerSecond / 1000) return true;
+    if (pcmBytes >= sinceBytes + uint64_t{afterMs} * kPcmBytesPerSecond / 1000) return true;
     return static_cast<uint64_t>(decodedPositionMs(baseMs, pcmBytes)) + kPreloadLeadMs >= durationMs;
 }
 

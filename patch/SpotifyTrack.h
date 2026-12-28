@@ -62,12 +62,16 @@ private:
 
     // Argument of the key request, kept for its retries.
     std::vector<uint8_t> keyTrackId;
+    bool keyHeld;
     int keyAttempts = 0;
     int keyFailures = 0;
     int keyRefusals = 0;   // with kKeyRefusedCode
 public:
-    SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackRef, uint32_t position_ms, bool isPaused);
+    SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackRef, uint32_t position_ms, bool isPaused,
+                 bool holdKey = false);
     ~SpotifyTrack();
+    // Asks for the key that `holdKey` left out (cspot thread).
+    void askKey();
     uint64_t reqSeqNum = -1;
     // Set by the player once it may play the track.
     std::atomic<bool> loaded = false;
@@ -91,7 +95,7 @@ public:
     std::atomic<uint32_t> durationMs{0};
     std::atomic<uint32_t> positionBaseMs{0};
     std::atomic<uint64_t> pcmBytes{0};
-    std::atomic<bool> preloadAsked{false};
+    std::atomic<int> preloadAsked{0};        // 1: the next song without its key, 2: with it
     std::atomic<uint64_t> preloadSince{0};   // pcmBytes when the queue changed
     // Key retries and failures, on the cspot thread. Must not delete the track.
     std::function<void(const spotivita::TrackFailure &)> failureCallback;

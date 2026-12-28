@@ -155,11 +155,18 @@ void Player::feedPCM(uint8_t *data, size_t len)
 void Player::onPcm(SpotifyTrack *track, uint8_t *data, size_t len)
 {
     track->pcmBytes += len;
-    if (!track->preloadAsked &&
-        spotivita::timeToPreload(track->durationMs, track->positionBaseMs, track->pcmBytes, track->preloadSince) &&
-        !track->preloadAsked.exchange(true))
+    const int asked = track->preloadAsked;
+    auto due = [track](uint32_t afterMs) {
+        return spotivita::timeToPreload(track->durationMs, track->positionBaseMs, track->pcmBytes, track->preloadSince, afterMs);
+    };
+    int step = 0;
+    if (asked < 2 && due(spotivita::kPreloadAfterMs)) step = 2;
+    else if (asked < 1 && due(spotivita::kPrepareAfterMs) && track->audioStream->byteStream->hasAhead(spotivita::kPrepareRanges)) step = 1;
+    if (step > 0)
     {
-        post(track->loadId, [this]() {
+        track->preloadAsked = step;
+        post(track->loadId, [this, step]() {
+            this->preloadKeys = step == 2;
             if (this->preloadCallback != nullptr) this->preloadCallback();
         });
     }
@@ -332,11 +339,20 @@ void Player::preload(std::shared_ptr<TrackReference> trackReference)
     std::lock_guard<std::mutex> guard(loadTrackMutex);
     const std::vector<uint8_t> &gid = trackReference->gid;
     if (gid.empty()) return;
-    if (this->slots.preloadMatches([&gid](SpotifyTrack &t) { return t.gid == gid; })) return;
+    // Without its key only this thread takes it.
+    SpotifyTrack *waiting = nullptr;
+    if (this->slots.preloadMatches([&gid, &waiting](SpotifyTrack &t) {
+            if (!t.keyReady) waiting = &t;
+            return t.gid == gid;
+        }))
+    {
+        if (waiting != nullptr && this->preloadKeys) waiting->askKey();
+        return;
+    }
     delete this->slots.takePreload();
 
     CSPOT_LOG(info, "Preloading the next track");
-    SpotifyTrack *track = new SpotifyTrack(this->manager, trackReference, 0, false);
+    SpotifyTrack *track = new SpotifyTrack(this->manager, trackReference, 0, false, !this->preloadKeys);
     // Silent until handleLoad adopts it: no track info, no failure on screen.
     track->failureCallback = [this, track](const spotivita::TrackFailure &failure) {
         this->onPreloadFailed(track, failure);
@@ -394,7 +410,7 @@ void Player::dropPreload()
     if (currentTrack != nullptr)
     {
         currentTrack->preloadSince = currentTrack->pcmBytes.load();
-        currentTrack->preloadAsked = false;
+        currentTrack->preloadAsked = 0;
     }
     currentTrackMutex.unlock();
 }
@@ -464,4 +480,5 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
         track->trackInfoReceived = this->trackChanged;
     }
     if (track->keyReady) track->loadedTrackCallback();
+    else track->askKey();
 }

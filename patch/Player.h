@@ -47,6 +47,7 @@ private:
         spotivita::TrackFailure failure;
     };
     std::vector<Denied> denied;
+    bool preloadKeys = true;   // cspot thread: false the first time
     void onPreloadFailed(SpotifyTrack *track, const spotivita::TrackFailure &failure);
     bool loadDenied(const std::vector<uint8_t> &gid);
     void runTask();
@@ -62,7 +63,8 @@ public:
     ~Player();
     // A track ended by itself and no preload was ready: spirc moves the queue on.
     std::function<void()> endOfFileCallback;
-    // timeToPreload(): spirc may preload().
+    // timeToPreload(): spirc may preload(). Called a first time to prepare the
+    // song, a second one for its key.
     std::function<void()> preloadCallback;
     // The song prepared, by its gid, cannot be played: spirc may preload() the
     // one after it.
