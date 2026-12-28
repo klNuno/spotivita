@@ -1,4 +1,5 @@
 #include "Player.h"
+#include <algorithm>
 #include "Logger.h"
 
 // #include <valgrind/memcheck.h>
@@ -11,12 +12,19 @@ bool loadReady(SpotifyTrack &track)
     return track.loaded;
 }
 
+// A preload that gave up. The reason may be over by the time its song is due:
+// it is then loaded afresh.
+bool broken(SpotifyTrack &track)
+{
+    return track.failed || (track.audioStream != nullptr && track.audioStream->byteStream->failed());
+}
+
 // A preload plays at the end of the current track only with its key and
 // stream ready; otherwise the end of file loads the next track the usual way,
 // and handleLoad still adopts this preload.
 bool preloadReady(SpotifyTrack &track)
 {
-    return track.loaded && track.keyReady && !track.failed;
+    return track.loaded && track.keyReady && !broken(track);
 }
 
 }  // namespace
@@ -147,11 +155,18 @@ void Player::feedPCM(uint8_t *data, size_t len)
 void Player::onPcm(SpotifyTrack *track, uint8_t *data, size_t len)
 {
     track->pcmBytes += len;
-    if (!track->preloadAsked &&
-        spotivita::timeToPreload(track->durationMs, track->positionBaseMs, track->pcmBytes, track->preloadSince) &&
-        !track->preloadAsked.exchange(true))
+    const int asked = track->preloadAsked;
+    auto due = [track](uint32_t afterMs) {
+        return spotivita::timeToPreload(track->durationMs, track->positionBaseMs, track->pcmBytes, track->preloadSince, afterMs);
+    };
+    int step = 0;
+    if (asked < 2 && due(spotivita::kPreloadAfterMs)) step = 2;
+    else if (asked < 1 && due(spotivita::kPrepareAfterMs) && track->audioStream->byteStream->hasAhead(spotivita::kPrepareRanges)) step = 1;
+    if (step > 0)
     {
-        post(track->loadId, [this]() {
+        track->preloadAsked = step;
+        post(track->loadId, [this, step]() {
+            this->preloadKeys = step == 2;
             if (this->preloadCallback != nullptr) this->preloadCallback();
         });
     }
@@ -255,6 +270,8 @@ SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcm
     {
         spotivita::TrackFailure failure;
         failure.kind = spotivita::TrackFailureKind::StreamFailed;
+        failure.oldIds = track->oldIds && end == StreamEnd::OpenFailed;
+        if (failure.oldIds) spotivita::songFiles().forget(track->gid);
         post(id, [this, failure]() {
             if (this->trackFailed != nullptr) this->trackFailed(failure);
         });
@@ -322,12 +339,24 @@ void Player::preload(std::shared_ptr<TrackReference> trackReference)
     std::lock_guard<std::mutex> guard(loadTrackMutex);
     const std::vector<uint8_t> &gid = trackReference->gid;
     if (gid.empty()) return;
-    if (this->slots.preloadMatches([&gid](SpotifyTrack &t) { return t.gid == gid; })) return;
+    // Without its key only this thread takes it.
+    SpotifyTrack *waiting = nullptr;
+    if (this->slots.preloadMatches([&gid, &waiting](SpotifyTrack &t) {
+            if (!t.keyReady) waiting = &t;
+            return t.gid == gid;
+        }))
+    {
+        if (waiting != nullptr && this->preloadKeys) waiting->askKey();
+        return;
+    }
     delete this->slots.takePreload();
 
     CSPOT_LOG(info, "Preloading the next track");
-    SpotifyTrack *track = new SpotifyTrack(this->manager, trackReference, 0, false);
-    // Silent until handleLoad adopts it: no track info, no failure report.
+    SpotifyTrack *track = new SpotifyTrack(this->manager, trackReference, 0, false, !this->preloadKeys);
+    // Silent until handleLoad adopts it: no track info, no failure on screen.
+    track->failureCallback = [this, track](const spotivita::TrackFailure &failure) {
+        this->onPreloadFailed(track, failure);
+    };
     track->loadedTrackCallback = [this, track]() {
         this->slots.withPreload(track, [this, track]() {
             this->wire(track);
@@ -335,6 +364,37 @@ void Player::preload(std::shared_ptr<TrackReference> trackReference)
         });
     };
     delete this->slots.swapPreload(track);
+    if (track->keyReady) track->loadedTrackCallback();
+}
+
+// Cspot thread, inside a callback of `track`. A failure that may pass leaves the
+// song in its place in the queue.
+void Player::onPreloadFailed(SpotifyTrack *track, const spotivita::TrackFailure &failure)
+{
+    const bool refused = failure.kind == spotivita::TrackFailureKind::KeyDenied;
+    if (!refused && failure.kind != spotivita::TrackFailureKind::Unavailable) return;
+    if (refused) this->denied.push_back({track->gid, track->info, failure});
+    this->manager->runLater(0, [this, gid = track->gid]() {
+        // Still the song that follows?
+        if (!this->slots.preloadMatches([&gid](SpotifyTrack &t) { return t.gid == gid && t.failed; })) return;
+        if (this->preloadFailed != nullptr) this->preloadFailed(gid);
+    }, this);
+}
+
+// The load of a song whose key was denied a moment ago. Asked for once more, it
+// is tried again.
+bool Player::loadDenied(const std::vector<uint8_t> &gid)
+{
+    auto known = std::find_if(this->denied.begin(), this->denied.end(), [&gid](const Denied &d) { return d.gid == gid; });
+    if (known == this->denied.end()) return false;
+    Denied refusal = std::move(*known);
+    this->denied.erase(known);
+    delete this->slots.cancelLoad();
+    if (this->trackChanged != nullptr) this->trackChanged(refusal.info);
+    post(this->slots.latestId(), [this, failure = refusal.failure]() {
+        if (this->trackFailed != nullptr) this->trackFailed(failure);
+    });
+    return true;
 }
 
 void Player::dropLoad()
@@ -344,12 +404,13 @@ void Player::dropLoad()
 
 void Player::dropPreload()
 {
+    this->denied.clear();
     delete this->slots.takePreload();
     currentTrackMutex.lock();
     if (currentTrack != nullptr)
     {
         currentTrack->preloadSince = currentTrack->pcmBytes.load();
-        currentTrack->preloadAsked = false;
+        currentTrack->preloadAsked = 0;
     }
     currentTrackMutex.unlock();
 }
@@ -358,21 +419,26 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
 {
     std::lock_guard<std::mutex> guard(loadTrackMutex);
 
+    const std::vector<uint8_t> &gid = trackReference->gid;
+    if (loadDenied(gid)) return;
+
     // A preload of this very track, asked from its start, has a head start.
     // Any other preload belongs to a queue position spirc just left.
-    const std::vector<uint8_t> &gid = trackReference->gid;
     SpotifyTrack *adopted = nullptr;
     if (position_ms == 0 && !gid.empty())
     {
-        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid; });
+        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid && !broken(t); });
     }
-    delete this->slots.takePreload();
+    if (SpotifyTrack *left = this->slots.takePreload())
+    {
+        if (left->oldIds && broken(*left)) spotivita::songFiles().forget(left->gid);
+        delete left;
+    }
 
     SpotifyTrack *track = adopted;
     if (track == nullptr)
     {
         track = new SpotifyTrack(this->manager, trackReference, position_ms, isPaused);
-        track->trackInfoReceived = this->trackChanged;
     }
     else
     {
@@ -403,24 +469,16 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
     // (use after free in the audio key callback).
     delete this->slots.swapLoad(track);
 
-    if (adopted != nullptr)
+    // Known already for a preload, or a song whose file was: see songFiles().
+    if (track->hasInfo)
     {
-        if (track->hasInfo)
-        {
-            TrackInfo info = track->info;
-            if (this->trackChanged != nullptr) this->trackChanged(info);
-        }
-        else
-        {
-            track->trackInfoReceived = this->trackChanged;
-        }
-        if (track->failed)
-        {
-            reportFailure(track, track->lastFailure);
-        }
-        else if (track->keyReady)
-        {
-            track->loadedTrackCallback();
-        }
+        TrackInfo info = track->info;
+        if (this->trackChanged != nullptr) this->trackChanged(info);
     }
+    else
+    {
+        track->trackInfoReceived = this->trackChanged;
+    }
+    if (track->keyReady) track->loadedTrackCallback();
+    else track->askKey();
 }

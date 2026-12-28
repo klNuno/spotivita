@@ -15,10 +15,14 @@ namespace spotivita {
 
 // Error code given to a key request that got no answer in time.
 constexpr uint16_t kKeyTimeoutCode = 0xFFFF;
+// Refused for good, to this song or to the whole account: asked again, Spotify
+// says the same. Code 2 is about too many requests. Both from users' reports.
+constexpr uint16_t kKeyRefusedCode = 1;
 
 enum class TrackFailureKind {
     KeyRetrying,   // a key request failed, another one is scheduled
     KeyRefused,    // every key request failed: the track gives up
+    KeyDenied,     // kKeyRefusedCode twice: no key for this track
     Unavailable,   // no playable file (country restriction, no Vorbis file)
     StreamFailed,  // the stream could not be opened or kept failing to decode
 };
@@ -28,6 +32,7 @@ struct TrackFailure {
     uint16_t code = 0;        // access point key error code, kKeyTimeoutCode for a timeout
     int attempt = 0;          // key requests sent so far
     uint32_t retryInMs = 0;   // KeyRetrying: delay before the next request
+    bool oldIds = false;      // StreamFailed: of a file known from before, which is now forgotten
 };
 
 // Delay before the next audio key request after `failures` failed requests in
@@ -55,7 +60,11 @@ constexpr uint32_t kPcmBytesPerSecond = 44100 * 2 * 2;   // s16 stereo at 44.1 k
 
 // The next song starts loading once this one has played for a while: it is then
 // ready when the user skips, and has minutes to arrive when they do not. Quick
-// skips ask no key for songs never played. Near the end it does not wait.
+// skips ask no key for songs never played: Spotify counts those. What it is and
+// the start of its file come sooner, once kPrepareRanges of this song wait for
+// the decoder (10 s at 320 kb/s). Near the end it does not wait.
+constexpr uint32_t kPrepareAfterMs = 2000;
+constexpr uint32_t kPrepareRanges = 3;
 constexpr uint32_t kPreloadAfterMs = 10000;
 constexpr uint32_t kPreloadLeadMs = 30000;
 
@@ -68,9 +77,10 @@ inline uint32_t decodedPositionMs(uint32_t baseMs, uint64_t pcmBytes) {
 // `sinceBytes`: the PCM count when the song started or the queue last changed.
 // An unknown duration (0) never preloads: the end of the track then loads the
 // next one the old way.
-inline bool timeToPreload(uint32_t durationMs, uint32_t baseMs, uint64_t pcmBytes, uint64_t sinceBytes) {
+inline bool timeToPreload(uint32_t durationMs, uint32_t baseMs, uint64_t pcmBytes, uint64_t sinceBytes,
+                          uint32_t afterMs = kPreloadAfterMs) {
     if (durationMs == 0) return false;
-    if (pcmBytes >= sinceBytes + uint64_t{kPreloadAfterMs} * kPcmBytesPerSecond / 1000) return true;
+    if (pcmBytes >= sinceBytes + uint64_t{afterMs} * kPcmBytesPerSecond / 1000) return true;
     return static_cast<uint64_t>(decodedPositionMs(baseMs, pcmBytes)) + kPreloadLeadMs >= durationMs;
 }
 
@@ -117,6 +127,8 @@ struct PlaybackIssue {
         None,             // the last issue is over: a track started
         KeyRetrying,      // Spotify refused the key, another request is scheduled
         KeyRefused,       // every key request failed: stopped on this track
+        KeyDenied,        // no key for this track: skipped
+        AccountDenied,    // nor for the ones before it: stopped
         Unavailable,      // this track has no playable file: skipped
         StreamFailed,     // this track could not be decoded: skipped
         TooManyFailures,  // several tracks in a row failed: stopped
@@ -141,6 +153,11 @@ inline std::string issueMessage(const PlaybackIssue &issue) {
                std::to_string((issue.retryInMs + 999) / 1000) + " s.";
     case PlaybackIssue::Kind::KeyRefused:
         return "Spotify refused the audio key (" + code + "). Press play to try again.";
+    case PlaybackIssue::Kind::KeyDenied:
+        return issue.skipping ? "Spotify refused the key of this song. Skipping it."
+                              : "Spotify refused the key of this song.";
+    case PlaybackIssue::Kind::AccountDenied:
+        return "Spotify refuses audio keys to this account. Playback stopped.";
     case PlaybackIssue::Kind::Unavailable:
         return issue.skipping ? "This song is not available. Skipping it."
                               : "This song is not available.";
@@ -160,8 +177,10 @@ inline PlaybackIssue makeIssue(PlaybackIssue::Kind kind, const TrackFailure &fai
     issue.attempt = failure.attempt;
     issue.retryInMs = failure.retryInMs;
     issue.stopped = kind == PlaybackIssue::Kind::KeyRefused ||
+                    kind == PlaybackIssue::Kind::AccountDenied ||
                     kind == PlaybackIssue::Kind::TooManyFailures;
-    issue.skipping = kind == PlaybackIssue::Kind::Unavailable ||
+    issue.skipping = kind == PlaybackIssue::Kind::KeyDenied ||
+                     kind == PlaybackIssue::Kind::Unavailable ||
                      kind == PlaybackIssue::Kind::StreamFailed;
     issue.message = issueMessage(issue);
     return issue;

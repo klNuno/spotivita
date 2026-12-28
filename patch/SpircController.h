@@ -78,6 +78,7 @@ private:
     // Failed tracks in a row (key refused, unavailable, undecodable). Back to
     // 0 when a track plays to its end or the user picks a track.
     int consecutiveFailures = 0;
+    bool keysDenied = false;   // each of them for its key
     // Stopped on a failure or at the end of the queue: play loads the current
     // track again.
     bool reloadOnPlay = false;
@@ -98,7 +99,13 @@ private:
     bool isPaused() const;
     bool advanceQueue(bool paused = false);
     void endQueue();
+    // Songs of this queue, by gid, that turned out unplayable while the one
+    // before them played: the queue passes over them.
+    std::vector<std::vector<uint8_t>> unplayable;
+    int upcoming() const;
+    void passUnplayable();
     void preloadUpcoming();
+    void dropPrepared();
     void onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo);
     void onTrackFailed(const spotivita::TrackFailure &failure);
     void stopOnFailure(const spotivita::PlaybackIssue &issue);
@@ -106,7 +113,7 @@ private:
     void clearIssue();
 public:
     // The next song was prepared with settings that just changed: again.
-    void prepareNextAgain() { player->dropPreload(); }
+    void prepareNextAgain() { dropPrepared(); }
 
     /**
      * @brief Drops the PCM already queued in the sink
@@ -137,8 +144,9 @@ public:
      *
      * A refused audio key is retried with a growing delay (KeyRetrying), then
      * playback stops paused on the track (KeyRefused, stopped): play tries it
-     * again. An unavailable or undecodable track is skipped (skipping), and
-     * several failures in a row stop playback (TooManyFailures, stopped).
+     * again. An unavailable or undecodable track, or one whose key is denied,
+     * is skipped (skipping), and several failures in a row stop playback
+     * (TooManyFailures or AccountDenied, stopped).
      * issue.message is ready to show. Copy what you need: do not call this
      * controller from it.
      */

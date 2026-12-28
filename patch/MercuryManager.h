@@ -121,7 +121,7 @@ public:
   std::function<bool()> networkUp;
   uint16_t audioChunkSequence;
   std::shared_ptr<TimeProvider> timeProvider;
-  char countryCode[2];
+  char countryCode[2] = {};   // zeros until Spotify says it
 
   bool timeoutHandler();
   // False from the loss of the link until the next login. Meanwhile execute()

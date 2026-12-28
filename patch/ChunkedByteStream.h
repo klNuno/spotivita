@@ -106,8 +106,13 @@ public:
     void abort();
     // A range kept failing: the bytes read so far are not the whole file.
     bool lost() const { return lostChunk; }
+    // The opening gave up: there is nothing to read.
+    bool failed() const { return state == State::Failed; }
 
     void setEnableLoadAhead(bool loadAhead);
+    // Player thread. The `count` ranges after the one being read are here, or
+    // all there is.
+    bool hasAhead(size_t count);
 
     // ---- ByteStream methods ----
     // Bytes read, fewer than asked at the end of a chunk; 0 at the end of the

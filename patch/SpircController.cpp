@@ -2,6 +2,7 @@
 #include "ConfigJSON.h"
 #include "Logger.h"
 #include "SpotifyTrack.h"
+#include <algorithm>
 #include <cstring>
 
 // The account is told the whole queue, about 10 KB for a hundred songs.
@@ -26,6 +27,10 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
         if (!advanceQueue(isPaused())) endQueue();
     };
     player->preloadCallback = [this]() { preloadUpcoming(); };
+    player->preloadFailed = [this](const std::vector<uint8_t> &gid) {
+        unplayable.push_back(gid);
+        preloadUpcoming();
+    };
     player->trackAdvanced = [this](const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo) {
         onGaplessAdvance(gid, info, hasInfo);
     };
@@ -50,6 +55,7 @@ SpircController::~SpircController() {
 // Moves to the track after the current one, as at the end of a track. False
 // when the queue is over and nothing loads.
 bool SpircController::advanceQueue(bool paused) {
+    passUnplayable();
     if (state->nextTrack()) {
         loadTrack(0, paused);
     } else if (spotivita::continueInApp(window, repeatQueue)) {
@@ -73,16 +79,41 @@ void SpircController::endQueue() {
     notify();
 }
 
+// The index that plays after the current one, -1 for none. Past the unplayable
+// songs, unless they are so many in a row that the usual way has to stop on them.
+int SpircController::upcoming() const {
+    const State &s = state->innerFrame.state;
+    int next = s.playing_track_index;
+    for (int passed = 0; passed < spotivita::kMaxConsecutiveFailures; passed++) {
+        next = spotivita::upcomingIndex(next, s.track_count, s.repeat, repeatQueue,
+                                        spotivita::continueInApp(window, repeatQueue));
+        if (next < 0 || s.track == NULL) return -1;
+        const std::vector<uint8_t> gid = TrackReference(&s.track[next]).gid;
+        if (std::find(unplayable.begin(), unplayable.end(), gid) == unplayable.end()) return next;
+    }
+    return -1;
+}
+
+// PlayerState::nextTrack() then lands on the song that was prepared.
+void SpircController::passUnplayable() {
+    State &s = state->innerFrame.state;
+    const int next = unplayable.empty() || s.repeat ? -1 : upcoming();
+    if (next >= 0) s.playing_track_index = next > 0 ? next - 1 : s.track_count - 1;
+}
+
+void SpircController::dropPrepared() {
+    unplayable.clear();
+    player->dropPreload();
+}
+
 // Load the song that follows the playing one, so it starts at once on a skip and
 // without a break at the end. Nothing when the app sends the next part of its list (its
 // first track loads the usual way) or while a load or a failure stop is on.
 void SpircController::preloadUpcoming() {
     if (loading || reloadOnPlay) return;
-    State &s = state->innerFrame.state;
-    int next = spotivita::upcomingIndex(s.playing_track_index, s.track_count, s.repeat, repeatQueue,
-                                        spotivita::continueInApp(window, repeatQueue));
-    if (next < 0 || s.track == NULL) return;
-    player->preload(std::make_shared<TrackReference>(&s.track[next]));
+    const int next = upcoming();
+    if (next < 0) return;
+    player->preload(std::make_shared<TrackReference>(&state->innerFrame.state.track[next]));
 }
 
 // The preload took over at the end of the last track: the queue moves on as
@@ -91,6 +122,7 @@ void SpircController::preloadUpcoming() {
 void SpircController::onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo) {
     consecutiveFailures = 0;
     bool wasPaused = state->innerFrame.state.status == PlayStatus_kPlayStatusPause;
+    passUnplayable();
     bool wrapped = !state->nextTrack();
     if ((wrapped && !repeatQueue) || state->getCurrentTrack()->gid != gid) {
         // The queue changed without dropping the preload: play what it says.
@@ -106,6 +138,7 @@ void SpircController::onGaplessAdvance(const std::vector<uint8_t> &gid, const Tr
     }
     state->setPlaybackState(wasPaused ? PlaybackState::Paused : PlaybackState::Playing);
     state->updatePositionMs(0);
+    loadPositionMs = 0;
     clearIssue();
 
     cancelTransition();
@@ -183,19 +216,31 @@ void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
         // more keys while the access point throttles them.
         stopOnFailure(spotivita::makeIssue(Kind::KeyRefused, failure));
         return;
+    case spotivita::TrackFailureKind::KeyDenied:
     case spotivita::TrackFailureKind::Unavailable:
     case spotivita::TrackFailureKind::StreamFailed:
-        break;
-    }
-
-    Kind kind = failure.kind == spotivita::TrackFailureKind::Unavailable ? Kind::Unavailable
-                                                                          : Kind::StreamFailed;
-    consecutiveFailures++;
-    if (spotivita::stopAfterFailures(consecutiveFailures, state->innerFrame.state.track_count)) {
-        stopOnFailure(spotivita::makeIssue(Kind::TooManyFailures, failure));
+        if (!failure.oldIds) break;
+        // Its file has another id by now: from the start of its load.
+        loadTrack(loadPositionMs, isPaused());
+        notify();
         return;
     }
+
+    const bool denied = failure.kind == spotivita::TrackFailureKind::KeyDenied;
+    Kind kind = denied ? Kind::KeyDenied
+                : failure.kind == spotivita::TrackFailureKind::Unavailable ? Kind::Unavailable
+                                                                          : Kind::StreamFailed;
+    keysDenied = denied && (consecutiveFailures == 0 || keysDenied);
+    consecutiveFailures++;
     spotivita::PlaybackIssue issue = spotivita::makeIssue(kind, failure);
+    if (spotivita::stopAfterFailures(consecutiveFailures, state->innerFrame.state.track_count)) {
+        if (keysDenied && consecutiveFailures < spotivita::kMaxConsecutiveFailures) {
+            stopOnFailure(spotivita::stoppedIssue(issue));   // too few songs to blame the account
+        } else {
+            stopOnFailure(spotivita::makeIssue(keysDenied ? Kind::AccountDenied : Kind::TooManyFailures, failure));
+        }
+        return;
+    }
     showIssue(issue);
     // nextTrack() wraps to zero even without repeat. Keep the failed
     // track selected when there is no successor, so play retries it. The same
@@ -256,7 +301,7 @@ void SpircController::setPause(bool isPaused, bool notifyPlayer) {
 
 void SpircController::disconnect(void) {
     skipTo();
-    player->dropPreload();
+    dropPrepared();
     state->setActive(false);
     // Now: no pass of this thread follows it.
     manager->cancelRunLater(&untold);
@@ -362,6 +407,7 @@ void SpircController::prevSong() {
 // of the old songs, and kept the song of a slot whose new entry is an episode.
 void SpircController::replaceQueue() {
     State &queue = state->innerFrame.state;
+    unplayable.clear();
     for (pb_size_t i = 0; i < queue.track_count; i++) {
         TrackRef &song = queue.track[i];
         free(song.gid);
@@ -465,7 +511,7 @@ void SpircController::handleFrame(std::vector<uint8_t> &data) {
     }
     case MessageType_kMessageTypeReplace: {
         if (!takeRemoteQueue()) break;
-        player->dropPreload();
+        dropPrepared();
         this->notify();
         break;
     }
@@ -477,7 +523,7 @@ void SpircController::handleFrame(std::vector<uint8_t> &data) {
     }
     case MessageType_kMessageTypeRepeat: {
         CSPOT_LOG(debug, "Got repeat frame");
-        player->dropPreload();
+        dropPrepared();
         state->setRepeat(state->remoteFrame.state.repeat);
         this->notify();
         break;
@@ -567,7 +613,7 @@ void SpircController::playTracks(const std::vector<std::string> &uris,
     // restart the decoder or shuffle its window a second time.
     const bool goesOn = !reorder && aboutToPlay(rs.track[start].gid);
     if (!reorder) state->setActive(true);
-    if (reorder || goesOn) player->dropPreload();
+    if (reorder || goesOn) dropPrepared();
     else skipTo();
     replaceQueue();
     state->innerFrame.state.shuffle = shuffled;
@@ -608,7 +654,7 @@ void SpircController::seek(uint32_t positionMs) {
 
 void SpircController::setShuffle(bool shuffle) {
     if (state->innerFrame.state.track_count == 0) return;
-    player->dropPreload();
+    dropPrepared();
     state->setShuffle(shuffle);
     notify();
 }
@@ -616,7 +662,7 @@ void SpircController::setShuffle(bool shuffle) {
 void SpircController::setRepeat(int mode) {
     // PlayerState's repeat flag replays the current track; the queue repeat
     // lives here.
-    player->dropPreload();
+    dropPrepared();
     repeatQueue = (mode == 1);
     state->setRepeat(mode == 2);
     notify();
@@ -625,7 +671,7 @@ void SpircController::setRepeat(int mode) {
 void SpircController::reloadAfterReconnect() {
     // A preload may still be waiting for metadata on the lost session.
     // Do not adopt that request when the current track ends.
-    player->dropPreload();
+    dropPrepared();
     if (!loading) return;
     CSPOT_LOG(info, "Reconnected during a load, loading the track again");
     loadTrack(loadPositionMs, pausedWhileLoading, true);

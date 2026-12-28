@@ -31,7 +31,8 @@ static std::string coverUrl(const ImageGroup *group)
     return "https://i.scdn.co/image/" + bytesToHexString(imageId);
 }
 
-SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackReference, uint32_t position_ms, bool isPaused)
+SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackReference, uint32_t position_ms, bool isPaused, bool holdKey)
+    : isEpisode(trackReference->isEpisode), startPositionMs(position_ms), startPaused(isPaused), keyHeld(holdKey)
 {
     this->manager = manager;
     this->fileId = std::vector<uint8_t>();
@@ -40,6 +41,39 @@ SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_
     episodeInfo = {};
     trackInfo = {};
 
+    spotivita::SongFiles known;
+    if (isEpisode || !spotivita::songFiles().find(this->gid, &known))
+    {
+        askMetadata();
+        return;
+    }
+    // One round trip less before the music.
+    CSPOT_LOG(info, "The file of this song is known");
+    this->oldIds = true;
+    this->fileId = known.file(configMan->format);
+    this->durationMs = known.durationMs;
+    publishInfo({
+        .name = known.name,
+        .album = known.album,
+        .artist = known.artist,
+        .imageUrl = known.imageUrl,
+        .duration = known.durationMs,
+        .gid = bytesToHexString(this->gid),
+    });
+    if (known.keyFile != this->fileId)
+    {
+        requestAudioKey(this->fileId, this->gid, position_ms, isPaused);
+        return;
+    }
+    this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, this->manager, position_ms, this->durationMs, isPaused);
+    takeKey(known.key);
+    openStream();
+}
+
+void SpotifyTrack::askMetadata()
+{
+    const uint32_t position_ms = this->startPositionMs;
+    const bool isPaused = this->startPaused;
     mercuryCallback trackResponseLambda = [=](std::unique_ptr<MercuryResponse> res) {
         this->trackInformationCallback(std::move(res), position_ms, isPaused);
     };
@@ -48,13 +82,13 @@ SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_
         this->episodeInformationCallback(std::move(res), position_ms, isPaused);
     };
 
-    if (trackReference->isEpisode)
+    if (this->isEpisode)
     {
-        this->reqSeqNum = this->manager->execute(MercuryType::GET, "hm://metadata/3/episode/" + bytesToHexString(trackReference->gid), episodeResponseLambda);
+        this->reqSeqNum = this->manager->execute(MercuryType::GET, "hm://metadata/3/episode/" + bytesToHexString(this->gid), episodeResponseLambda);
     }
     else
     {
-        this->reqSeqNum = this->manager->execute(MercuryType::GET, "hm://metadata/3/track/" + bytesToHexString(trackReference->gid), trackResponseLambda);
+        this->reqSeqNum = this->manager->execute(MercuryType::GET, "hm://metadata/3/track/" + bytesToHexString(this->gid), trackResponseLambda);
     }
 }
 
@@ -88,61 +122,42 @@ static int pickAudioFile(const AudioFile *files, pb_size_t count, AudioFormat wa
     return -1;
 }
 
-bool SpotifyTrack::countryListContains(char *countryList, char *country)
+static bool listContains(const char *countries, const char *country)
 {
-    uint16_t countryList_length = strlen(countryList);
-    for (int x = 0; x + 1 < countryList_length; x += 2)
+    for (; countries[0] != 0 && countries[1] != 0; countries += 2)
     {
-        if (countryList[x] == country[0] && countryList[x + 1] == country[1])
-        {
-            return true;
-        }
+        if (countries[0] == country[0] && countries[1] == country[1]) return true;
     }
     return false;
 }
 
-bool SpotifyTrack::canPlayTrack(int altIndex)
+// Some restrictions are only about the accounts that do not pay.
+static bool concernsPremium(const Restriction &restriction)
 {
-    if(altIndex < 0)
+    for (int x = 0; x < restriction.catalogue_str_count; x++)
     {
-        for (int x = 0; x < trackInfo.restriction_count; x++)
-        {
-            if (trackInfo.restriction[x].countries_allowed != nullptr)
-            {
-                return countryListContains(trackInfo.restriction[x].countries_allowed, manager->countryCode);
-            }
-
-            if (trackInfo.restriction[x].countries_forbidden != nullptr)
-            {
-                return !countryListContains(trackInfo.restriction[x].countries_forbidden, manager->countryCode);
-            }
-        }
+        if (strcmp(restriction.catalogue_str[x], "premium") == 0) return true;
     }
-    else
-    {
-        for (int x = 0; x < trackInfo.alternative[altIndex].restriction_count; x++)
-        {
-            if (trackInfo.alternative[altIndex].restriction[x].countries_allowed != nullptr)
-            {
-                return countryListContains(trackInfo.alternative[altIndex].restriction[x].countries_allowed, manager->countryCode);
-            }
+    return restriction.catalogue_str_count == 0;
+}
 
-            if (trackInfo.alternative[altIndex].restriction[x].countries_forbidden != nullptr)
-            {
-                return !countryListContains(trackInfo.alternative[altIndex].restriction[x].countries_forbidden, manager->countryCode);
-            }
-        }
+static bool allowedIn(const char *country, const Track &song)
+{
+    // Spotify says it a moment after the login: until then the song gets its chance.
+    if (country[0] == 0) return true;
+    for (int x = 0; x < song.restriction_count; x++)
+    {
+        const Restriction &restriction = song.restriction[x];
+        if (!concernsPremium(restriction)) continue;
+        if (restriction.countries_allowed != nullptr && !listContains(restriction.countries_allowed, country)) return false;
+        if (restriction.countries_forbidden != nullptr && listContains(restriction.countries_forbidden, country)) return false;
     }
     return true;
 }
 
 void SpotifyTrack::fail(const spotivita::TrackFailure &failure)
 {
-    if (failure.kind != spotivita::TrackFailureKind::KeyRetrying)
-    {
-        this->lastFailure = failure;
-        this->failed = true;
-    }
+    if (failure.kind != spotivita::TrackFailureKind::KeyRetrying) this->failed = true;
     if (this->failureCallback != nullptr)
     {
         this->failureCallback(failure);
@@ -160,9 +175,22 @@ void SpotifyTrack::publishInfo(const TrackInfo &simpleTrackInfo)
     }
 }
 
+// Keeps the files of a song that anyone may play as it is, for the next time.
+static void remember(const std::vector<uint8_t> &gid, const Track &song, const TrackInfo &info)
+{
+    if (song.restriction_count > 0 || song.alternative_count > 0 || song.duration <= 0) return;
+    spotivita::SongFiles files{info.name, info.album, info.artist, info.imageUrl, info.duration, {}, {}, {}};
+    for (int x = 0; x < song.file_count; x++)
+    {
+        const int format = song.file[x].format;
+        if (format >= AudioFormat_OGG_VORBIS_96 && format <= AudioFormat_OGG_VORBIS_320) files.files[format] = bytesOf(song.file[x].file_id);
+    }
+    if (!files.file(AudioFormat_OGG_VORBIS_320).empty()) spotivita::songFiles().remember(gid, files);
+}
+
 void SpotifyTrack::trackInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused)
 {
-    if (this->keyAttempts > 0 || this->failed)
+    if (this->failed)
         return;
     if (response == nullptr || response->parts.empty())
     {
@@ -193,52 +221,25 @@ void SpotifyTrack::trackInformationCallback(std::unique_ptr<MercuryResponse> res
     };
     this->durationMs = trackInfo.duration > 0 ? static_cast<uint32_t>(trackInfo.duration) : 0;
     publishInfo(simpleTrackInfo);
+    remember(this->gid, trackInfo, simpleTrackInfo);
 
-    int altIndex = -1;
-    bool playable = true;
-    while (!canPlayTrack(altIndex))
-    {
-        altIndex++;
-        CSPOT_LOG(info, "Trying alternative %d", altIndex);
-
-        if (altIndex >= trackInfo.alternative_count) {
-            // no alternatives for song
-            CSPOT_LOG(error, "Track not playable in this country");
-            playable = false;
-            break;
-        }
-    }
-
+    // The song itself, then the recordings that Spotify offers in its place.
     std::vector<uint8_t> trackId;
-    this->fileId = std::vector<uint8_t>();
-
-    if (!playable)
+    this->fileId.clear();
+    for (int alternative = -1; this->fileId.empty() && alternative < static_cast<int>(trackInfo.alternative_count); alternative++)
     {
-    }
-    else if (altIndex < 0)
-    {
-        trackId = bytesOf(trackInfo.gid);
-        int x = pickAudioFile(trackInfo.file, trackInfo.file_count, configMan->format);
-        if (x >= 0)
-        {
-            this->fileId = bytesOf(trackInfo.file[x].file_id);
-        }
-    }
-    else
-    {
-        const Track &alt = trackInfo.alternative[altIndex];
-        trackId = bytesOf(alt.gid);
-        int x = pickAudioFile(alt.file, alt.file_count, configMan->format);
-        if (x >= 0)
-        {
-            this->fileId = bytesOf(alt.file[x].file_id);
-        }
+        const Track &song = alternative < 0 ? trackInfo : trackInfo.alternative[alternative];
+        const int x = allowedIn(manager->countryCode, song) ? pickAudioFile(song.file, song.file_count, configMan->format) : -1;
+        if (x < 0) continue;
+        if (alternative >= 0) CSPOT_LOG(info, "Playing alternative %d", alternative);
+        trackId = bytesOf(song.gid);
+        this->fileId = bytesOf(song.file[x].file_id);
     }
 
     if (this->fileId.empty() || trackId.empty())
     {
         // Used to ask a key for an empty file id and wait forever at 0:00.
-        CSPOT_LOG(error, "No playable Vorbis file for this track");
+        CSPOT_LOG(error, "No Vorbis file to play in this country");
         spotivita::TrackFailure failure;
         failure.kind = spotivita::TrackFailureKind::Unavailable;
         fail(failure);
@@ -250,7 +251,7 @@ void SpotifyTrack::trackInformationCallback(std::unique_ptr<MercuryResponse> res
 
 void SpotifyTrack::episodeInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused)
 {
-    if (this->keyAttempts > 0 || this->failed)
+    if (this->failed)
         return;
     CSPOT_LOG(debug, "Got to episode");
     if (response == nullptr || response->parts.empty())
@@ -300,11 +301,20 @@ void SpotifyTrack::episodeInformationCallback(std::unique_ptr<MercuryResponse> r
 void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused)
 {
     this->keyTrackId = trackId;
-    this->keyFailures = 0;
-    sendKeyRequest();
+    if (!this->keyHeld) sendKeyRequest();
     // The start of the file travels with the key instead of after it: a song
     // starts one round trip sooner.
     this->audioStream = std::make_unique<ChunkedAudioStream>(this->fileId, this->manager, position_ms, this->durationMs, isPaused);
+    openStream();
+}
+
+void SpotifyTrack::askKey()
+{
+    if (!this->keyHeld) return;
+    this->keyHeld = false;
+    if (this->audioStream == nullptr || this->failed || this->keyReady) return;   // sent once the file is known
+    this->manager->cancelRunLater(this);   // openStream goes further from here
+    sendKeyRequest();
     openStream();
 }
 
@@ -313,8 +323,15 @@ void SpotifyTrack::requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint
 // same work, waiting, once it takes the track.
 void SpotifyTrack::openStream()
 {
-    if (this->failed || this->audioStream->byteStream->poll(this->positionBaseMs == 0)) return;
+    if (this->failed || this->audioStream->byteStream->poll(this->positionBaseMs == 0 && !this->keyHeld)) return;
     this->manager->runLater(this->manager->isConnected() ? STREAM_POLL_MS : STREAM_AWAY_MS, [this]() { this->openStream(); }, this);
+}
+
+void SpotifyTrack::takeKey(const std::vector<uint8_t> &key)
+{
+    this->audioStream->byteStream->setKey(key);
+    this->keyReady = true;
+    if (loadedTrackCallback != nullptr) loadedTrackCallback();
 }
 
 void SpotifyTrack::sendKeyRequest()
@@ -338,13 +355,8 @@ void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
     {
         CSPOT_LOG(info, "Successfully got audio key!");
         auto audioKey = std::vector<uint8_t>(res.begin() + 4, res.begin() + 4 + 16);
-        this->keyFailures = 0;
-        this->audioStream->byteStream->setKey(audioKey);
-        this->keyReady = true;
-        if (loadedTrackCallback != nullptr)
-        {
-            loadedTrackCallback();
-        }
+        spotivita::songFiles().rememberKey(this->gid, this->fileId, audioKey);
+        takeKey(audioKey);
         return;
     }
 
@@ -353,8 +365,20 @@ void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
     {
         code = ntohs(extract<uint16_t>(res, 4));
     }
-    this->keyFailures++;
-    uint32_t delay = spotivita::keyRetryDelayMs(this->keyFailures);
+    const bool refused = code == spotivita::kKeyRefusedCode;
+    int &failures = refused ? this->keyRefusals : this->keyFailures;
+    failures++;
+    if (refused && this->oldIds)
+    {
+        // The file may have another id by now: that is the second request.
+        CSPOT_LOG(info, "Key refused for a known file, asking which one it is");
+        this->oldIds = false;
+        spotivita::songFiles().forget(this->gid);
+        this->manager->cancelRunLater(this);
+        askMetadata();
+        return;
+    }
+    uint32_t delay = refused && failures > 1 ? 0 : spotivita::keyRetryDelayMs(failures);
     CSPOT_LOG(error, "Audio key refused (code %d, attempt %d), %s", code, this->keyAttempts,
               delay > 0 ? "retrying" : "giving up");
 
@@ -364,7 +388,7 @@ void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
     failure.retryInMs = delay;
     if (delay == 0)
     {
-        failure.kind = spotivita::TrackFailureKind::KeyRefused;
+        failure.kind = refused ? spotivita::TrackFailureKind::KeyDenied : spotivita::TrackFailureKind::KeyRefused;
         fail(failure);
         return;
     }

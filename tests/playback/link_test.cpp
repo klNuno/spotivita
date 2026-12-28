@@ -62,6 +62,7 @@ int main() {
     manager->startTask();
     CHECK(within(2000, [] { return manager->isRunning.load(); }));
     CHECK(manager->isConnected());
+    CHECK(manager->countryCode[0] == 0 && manager->countryCode[1] == 0);   // not known yet
 
     useButtons(manager);
     CHECK_EQ(Server::sent.load(), 2);

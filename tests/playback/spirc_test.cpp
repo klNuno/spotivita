@@ -159,6 +159,85 @@ void aSongThatFailsDuringAPauseStaysQuiet() {
     CHECK(vita.plays(1));
 }
 
+void aSongWhoseKeyIsRefusedIsSkipped() {
+    Vita vita(3);
+    vita.spirc.nextSong();
+    vita.player->trackFailed({spotivita::TrackFailureKind::KeyDenied, spotivita::kKeyRefusedCode, 2, 0});
+    vita.player->finishLoad();
+    CHECK(vita.plays(2));
+}
+
+void anAccountWithoutKeysIsTold() {
+    using spotivita::TrackFailureKind;
+    const spotivita::TrackFailure denied{TrackFailureKind::KeyDenied, spotivita::kKeyRefusedCode, 2, 0};
+    Vita vita(5);
+    std::string message;
+    vita.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &now) { message = now.message; };
+    vita.spirc.nextSong();
+    for (int i = 0; i < 3; i++) vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Spotify refuses audio keys to this account. Playback stopped.");
+    CHECK(vita.player->paused && vita.screenPaused);
+
+    // One song out of three was missing: the account is not the reason.
+    vita.choose(5, 0);
+    vita.player->trackFailed({TrackFailureKind::Unavailable});
+    for (int i = 0; i < 2; i++) vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Several songs in a row could not be played. Playback stopped.");
+
+    // The only song of its queue.
+    vita.choose(1, 0);
+    vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Spotify refused the key of this song.");
+}
+
+void theSongAfterAnUnplayableOneIsPrepared() {
+    Vita vita(6);
+    auto preparedIs = [&](int index) { return !vita.player->prepared.empty() && vita.player->prepared.back() == index; };
+    vita.player->preloadCallback();
+    CHECK(preparedIs(1));
+    if (vita.player->preloadFailed) vita.player->preloadFailed(vita.player->prepared);
+    CHECK(preparedIs(2));
+    // It follows without a break, or on a skip.
+    vita.player->trackAdvanced(vita.player->prepared, TrackInfo(), true);
+    CHECK(vita.player->loads == 1);
+    vita.link->pass();
+    CHECK_EQ(Wire::sent.state.playing_track_index, 2u);
+    vita.player->preloadCallback();
+    if (vita.player->preloadFailed) vita.player->preloadFailed(vita.player->prepared);
+    vita.spirc.nextSong();
+    vita.player->finishLoad();
+    CHECK(vita.plays(4));
+
+    // Three in a row is no accident: the usual way stops and says so.
+    vita.choose(6, 0);
+    vita.player->finishLoad();
+    vita.player->preloadCallback();
+    for (int i = 0; i < 5 && vita.player->preloadFailed; i++) vita.player->preloadFailed(vita.player->prepared);
+    CHECK(preparedIs(3));
+    vita.player->finishTrack();
+    CHECK_EQ(vita.song(), 1);
+
+    // The last song of a list that starts again.
+    Vita round(4, 2);
+    round.spirc.setRepeat(1);
+    round.player->preloadCallback();
+    if (round.player->preloadFailed) round.player->preloadFailed(round.player->prepared);
+    round.player->finishTrack();
+    round.player->finishLoad();
+    CHECK(round.plays(0));
+}
+
+void aSongWithOldFileIdsIsLoadedAgain() {
+    Vita vita(3, 1);
+    spotivita::TrackFailure failure;
+    failure.oldIds = true;
+    vita.player->idle = true;
+    vita.player->trackFailed(failure);
+    CHECK_EQ(vita.player->loads, 2);
+    vita.player->finishLoad();
+    CHECK(vita.plays(1));
+}
+
 // The player's word that a song ended comes after what was pressed meanwhile.
 void aSongThatEndsAsAButtonIsPressed() {
     Vita vita(3);
@@ -313,10 +392,12 @@ int main() {
     void (*const tests[])() = {anotherDeviceTakesOverAndPlayGoesOn, theLastButtonPressedDuringALoadHolds,
                                nextOnTheLastSongStops, nextTwiceBeforeTheLastSongStopsToo,
                                theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver,
-                               aSongThatFailsDuringAPauseStaysQuiet, aSongThatEndsAsAButtonIsPressed,
+                               aSongThatFailsDuringAPauseStaysQuiet, aSongWhoseKeyIsRefusedIsSkipped,
+                               anAccountWithoutKeysIsTold, theSongAfterAnUnplayableOneIsPrepared,
+                               aSongWithOldFileIdsIsLoadedAgain, aSongThatEndsAsAButtonIsPressed,
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
                                theAccountHearsTheLastWordOnly};
     for (auto test : tests) test();
-    return check_report("spirc", 12);
+    return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }
