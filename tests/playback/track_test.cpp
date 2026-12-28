@@ -69,6 +69,14 @@ struct Vita {
         link->giveKeys();
         CHECK(until([this]() { return !player.isIdle(); }));
     }
+    // Whether Spotify's answer about the song leads to its file.
+    bool playable() {
+        Wire::track = song.track;
+        load(2);
+        link->answerMetadata();
+        link->pass();
+        return link->keyWanted() && failures.empty();
+    }
     // The player thread works meanwhile.
     bool until(const std::function<bool()> &done) {
         for (int i = 0; i < 5000; i++) {
@@ -119,12 +127,66 @@ void aPreparationWhoseFileDoesNotOpenIsNotPlayed() {
     CHECK(vita.failures.empty());
 }
 
+char france[] = "DEFR", germany[] = "DE", premium[] = "premium", freeAccounts[] = "free";
+char *premiumOnly[] = {premium}, *freeOnly[] = {freeAccounts};
+
+void aSongPlaysWhileTheCountryIsUnknown() {
+    Restriction germanyOnly = {germany, nullptr, 0, nullptr};
+    {
+        Vita vita;
+        vita.song.track.restriction_count = 1;
+        vita.song.track.restriction = &germanyOnly;
+        CHECK(!vita.playable());
+    }
+    Vita vita;
+    vita.link->countryCode[0] = vita.link->countryCode[1] = 0;
+    vita.song.track.restriction_count = 1;
+    vita.song.track.restriction = &germanyOnly;
+    CHECK(vita.playable());
+}
+
+void aSongWithoutAFileTriesItsAlternatives() {
+    Vita vita;
+    pb_bytes_array_t gid = {1, {5}}, fileId = {1, {51}};
+    AudioFile file = {&fileId, AudioFormat_OGG_VORBIS_160};
+    Track others[2] = {};   // the first one has no file either
+    others[1].gid = &gid;
+    others[1].file_count = 1;
+    others[1].file = &file;
+    vita.song.track.file_count = 0;
+    vita.song.track.alternative_count = 2;
+    vita.song.track.alternative = others;
+    CHECK(vita.playable());
+    CHECK(vita.link->keyTrack == std::vector<uint8_t>{5});
+    CHECK(vita.link->keyFile == std::vector<uint8_t>{51});
+}
+
+void everyRestrictionOfTheAccountCounts() {
+    Restriction rules[2] = {{france, nullptr, 1, premiumOnly}, {nullptr, france, 1, premiumOnly}};
+    {
+        Vita vita;
+        vita.song.track.restriction_count = 2;
+        vita.song.track.restriction = rules;
+        CHECK(!vita.playable());
+    }
+    // One that is about the accounts that do not pay.
+    rules[0] = {germany, nullptr, 1, freeOnly};
+    rules[1] = {france, nullptr, 1, premiumOnly};
+    Vita vita;
+    vita.song.track.restriction_count = 2;
+    vita.song.track.restriction = rules;
+    CHECK(vita.playable());
+}
+
 }  // namespace
 
 int main() {
     void (*const tests[])() = {
         aPreparationThatFailedIsForgotten,
         aPreparationWhoseFileDoesNotOpenIsNotPlayed,
+        aSongPlaysWhileTheCountryIsUnknown,
+        aSongWithoutAFileTriesItsAlternatives,
+        everyRestrictionOfTheAccountCounts,
     };
     for (auto test : tests) test();
     return check_report("track_test", sizeof(tests) / sizeof(tests[0]));

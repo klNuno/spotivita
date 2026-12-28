@@ -18,6 +18,8 @@ struct AudioFile {
 struct Restriction {
     char *countries_allowed;
     char *countries_forbidden;
+    pb_size_t catalogue_str_count;
+    char **catalogue_str;
 };
 struct Image {
     pb_bytes_array_t *file_id;

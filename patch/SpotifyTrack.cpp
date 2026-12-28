@@ -88,50 +88,35 @@ static int pickAudioFile(const AudioFile *files, pb_size_t count, AudioFormat wa
     return -1;
 }
 
-bool SpotifyTrack::countryListContains(char *countryList, char *country)
+static bool listContains(const char *countries, const char *country)
 {
-    uint16_t countryList_length = strlen(countryList);
-    for (int x = 0; x + 1 < countryList_length; x += 2)
+    for (; countries[0] != 0 && countries[1] != 0; countries += 2)
     {
-        if (countryList[x] == country[0] && countryList[x + 1] == country[1])
-        {
-            return true;
-        }
+        if (countries[0] == country[0] && countries[1] == country[1]) return true;
     }
     return false;
 }
 
-bool SpotifyTrack::canPlayTrack(int altIndex)
+// Some restrictions are only about the accounts that do not pay.
+static bool concernsPremium(const Restriction &restriction)
 {
-    if(altIndex < 0)
+    for (int x = 0; x < restriction.catalogue_str_count; x++)
     {
-        for (int x = 0; x < trackInfo.restriction_count; x++)
-        {
-            if (trackInfo.restriction[x].countries_allowed != nullptr)
-            {
-                return countryListContains(trackInfo.restriction[x].countries_allowed, manager->countryCode);
-            }
-
-            if (trackInfo.restriction[x].countries_forbidden != nullptr)
-            {
-                return !countryListContains(trackInfo.restriction[x].countries_forbidden, manager->countryCode);
-            }
-        }
+        if (strcmp(restriction.catalogue_str[x], "premium") == 0) return true;
     }
-    else
-    {
-        for (int x = 0; x < trackInfo.alternative[altIndex].restriction_count; x++)
-        {
-            if (trackInfo.alternative[altIndex].restriction[x].countries_allowed != nullptr)
-            {
-                return countryListContains(trackInfo.alternative[altIndex].restriction[x].countries_allowed, manager->countryCode);
-            }
+    return restriction.catalogue_str_count == 0;
+}
 
-            if (trackInfo.alternative[altIndex].restriction[x].countries_forbidden != nullptr)
-            {
-                return !countryListContains(trackInfo.alternative[altIndex].restriction[x].countries_forbidden, manager->countryCode);
-            }
-        }
+static bool allowedIn(const char *country, const Track &song)
+{
+    // Spotify says it a moment after the login: until then the song gets its chance.
+    if (country[0] == 0) return true;
+    for (int x = 0; x < song.restriction_count; x++)
+    {
+        const Restriction &restriction = song.restriction[x];
+        if (!concernsPremium(restriction)) continue;
+        if (restriction.countries_allowed != nullptr && !listContains(restriction.countries_allowed, country)) return false;
+        if (restriction.countries_forbidden != nullptr && listContains(restriction.countries_forbidden, country)) return false;
     }
     return true;
 }
@@ -194,51 +179,23 @@ void SpotifyTrack::trackInformationCallback(std::unique_ptr<MercuryResponse> res
     this->durationMs = trackInfo.duration > 0 ? static_cast<uint32_t>(trackInfo.duration) : 0;
     publishInfo(simpleTrackInfo);
 
-    int altIndex = -1;
-    bool playable = true;
-    while (!canPlayTrack(altIndex))
-    {
-        altIndex++;
-        CSPOT_LOG(info, "Trying alternative %d", altIndex);
-
-        if (altIndex >= trackInfo.alternative_count) {
-            // no alternatives for song
-            CSPOT_LOG(error, "Track not playable in this country");
-            playable = false;
-            break;
-        }
-    }
-
+    // The song itself, then the recordings that Spotify offers in its place.
     std::vector<uint8_t> trackId;
-    this->fileId = std::vector<uint8_t>();
-
-    if (!playable)
+    this->fileId.clear();
+    for (int alternative = -1; this->fileId.empty() && alternative < static_cast<int>(trackInfo.alternative_count); alternative++)
     {
-    }
-    else if (altIndex < 0)
-    {
-        trackId = bytesOf(trackInfo.gid);
-        int x = pickAudioFile(trackInfo.file, trackInfo.file_count, configMan->format);
-        if (x >= 0)
-        {
-            this->fileId = bytesOf(trackInfo.file[x].file_id);
-        }
-    }
-    else
-    {
-        const Track &alt = trackInfo.alternative[altIndex];
-        trackId = bytesOf(alt.gid);
-        int x = pickAudioFile(alt.file, alt.file_count, configMan->format);
-        if (x >= 0)
-        {
-            this->fileId = bytesOf(alt.file[x].file_id);
-        }
+        const Track &song = alternative < 0 ? trackInfo : trackInfo.alternative[alternative];
+        const int x = allowedIn(manager->countryCode, song) ? pickAudioFile(song.file, song.file_count, configMan->format) : -1;
+        if (x < 0) continue;
+        if (alternative >= 0) CSPOT_LOG(info, "Playing alternative %d", alternative);
+        trackId = bytesOf(song.gid);
+        this->fileId = bytesOf(song.file[x].file_id);
     }
 
     if (this->fileId.empty() || trackId.empty())
     {
         // Used to ask a key for an empty file id and wait forever at 0:00.
-        CSPOT_LOG(error, "No playable Vorbis file for this track");
+        CSPOT_LOG(error, "No Vorbis file to play in this country");
         spotivita::TrackFailure failure;
         failure.kind = spotivita::TrackFailureKind::Unavailable;
         fail(failure);

@@ -45,8 +45,6 @@ private:
     void onAudioKey(bool success, const std::vector<uint8_t> &res);
     void fail(const spotivita::TrackFailure &failure);
     void publishInfo(const TrackInfo &simpleTrackInfo);
-    bool countryListContains(char *countryList, char *country);
-    bool canPlayTrack(int altIndex);
     Track trackInfo;
     Episode episodeInfo;
 

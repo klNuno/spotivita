@@ -154,6 +154,10 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/SpotifyTrack.cpp
 # TrackInfo carries the track gid, so the app can open its album and artists.
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/SpotifyTrack.h
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+# Which accounts a country restriction is about.
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/metadata.proto
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/metadata.options
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/protobuf)
 # A reconnect fails every pending audio chunk. Upstream kept reading the failed
 # chunk in a busy loop (silence, controls starved); these re-request it, end an
 # unreadable stream like a finished track, and lock currentTrack, which the
