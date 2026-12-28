@@ -143,6 +143,8 @@ square and SELECT together to turn the display off.
   end of the song.
 - Audio quality in Settings: Low (96 kb/s), Normal (160 kb/s) or Very high
   (320 kb/s, the default).
+- "Same loudness for every song" in Settings turns the loud ones down, with the
+  level Spotify stores in each file. Off by default.
 - Press the PS button and the music keeps playing, screen off included. The
   interface stops drawing while it is in the background.
 - Wi-Fi off at launch or lost mid-song: the app keeps retrying, at most 5
