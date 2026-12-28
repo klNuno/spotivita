@@ -558,6 +558,73 @@ void failuresAreAskedAgainThenGiveUp() {
     CHECK_EQ(dead->requests().size(), 4u);
 }
 
+void refusedRangesWaitBetweenAttempts() {
+    auto plain = song(6 * kChunk);
+    std::vector<uint64_t> asked;   // the dates of the requests for range `refused`
+    size_t refused = 0;
+    auto refusing = [&](size_t start) {
+        refused = start;
+        asked.clear();
+        auto ap = std::make_shared<MercuryManager>(plain);
+        ap->answer = [&](const Request &r) {
+            if (r.start != refused) return Answer::Serve;
+            asked.push_back(MercuryManager::monotonicMs());
+            return Answer::Fail;
+        };
+        return ap;
+    };
+    auto spaced = [&](size_t requests) {
+        CHECK_EQ(asked.size(), requests);
+        for (size_t i = 1; i < asked.size(); i++) CHECK(asked[i] - asked[i - 1] >= (500u << std::min<size_t>(i - 1, 2)));
+    };
+    // The opening, from the cspot thread alone.
+    auto ap = refusing(0);
+    auto stream = openStream(ap);
+    const auto start = Clock::now();
+    while (!stream->poll() && elapsedMs(start) < 3000) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(stream->failed());
+    spaced(4);
+
+    // The range that the reader needs.
+    ap = refusing(2 * kChunk);
+    stream = openStream(ap);
+    CHECK(stream->waitReady());
+    CHECK_EQ(readAll(stream.get()).size(), 2 * kChunk - 167);
+    CHECK(stream->lost());
+    spaced(4);
+
+    // One it has not reached: while it plays, then while the song is prepared.
+    for (bool plays : {true, false}) {
+        ap = refusing(3 * kChunk);
+        stream = openStream(ap);
+        CHECK(stream->waitReady());
+        stream->setEnableLoadAhead(plays);
+        uint8_t buf[64];
+        const auto since = Clock::now();
+        while (elapsedMs(since) < 500) {
+            if (plays) CHECK(stream->read(buf, sizeof(buf)) > 0);
+            else stream->poll(true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(asked.size() >= 2);   // the ranges before it start the count again
+        for (size_t i = 1; i < asked.size(); i++) CHECK(asked[i] - asked[i - 1] >= 500);
+    }
+
+    // A skip ends the pause.
+    MercuryManager::clockSpeed = 1;
+    ap = refusing(2 * kChunk);
+    stream = openStream(ap);
+    CHECK(stream->waitReady());
+    std::thread cancel([&stream] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        stream->abort();
+    });
+    const auto before = Clock::now();
+    readAll(stream.get());
+    CHECK(elapsedMs(before) < 450);
+    cancel.join();
+}
+
 void aSilentWifiIsNotALostAnswer() {
     auto plain = song(2 * kChunk);
     auto ap = std::make_shared<MercuryManager>(plain);
@@ -617,5 +684,6 @@ int main() {
     aSilentWifiIsNotALostAnswer();
     MercuryManager::clockSpeed = 10;
     abortEndsEveryWait();
-    return check_report("chunk stream", 20);
+    refusedRangesWaitBetweenAttempts();
+    return check_report("chunk stream", 21);
 }

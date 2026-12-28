@@ -34,10 +34,15 @@ private:
     struct Attempts {
         int failed = 0;
         int cut = 0;
-        // False when it is time to give up on it.
+        uint64_t retryAtMs = 0;
+        // False when it is time to give up on it, else asked again at
+        // retryAtMs: a server that refuses it gets some time.
         bool again(const AudioChunk &chunk);
+        bool mustWait() const { return MercuryManager::monotonicMs() < retryAtMs; }
     };
     Attempts headerAttempts;
+    bool headerLost = false;   // counted, and asked again after its pause
+    Attempts aheadAttempts;    // of the ranges the reader has not reached
 
     // Current position of the read pointer
     size_t pos = 0;
