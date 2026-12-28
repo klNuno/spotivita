@@ -69,125 +69,141 @@ set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--defsym=__sce_headroo
 # in-place at configure time so the checkout itself stays otherwise clean.
 
 # Full-file Vita replacements copied over the submodule. The copies happen at
-# configure time, so an edit under patch/ must re-run configure.
+# configure time, so an edit under patch/ must re-run configure. Not file(COPY):
+# it skips a file whose date is within a second of the one it replaces, and the
+# build then goes on with the old one.
 file(GLOB_RECURSE _patch_files ${CMAKE_CURRENT_SOURCE_DIR}/patch/*)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_patch_files})
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/Queue.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ZeroconfAuthenticator.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ZeroconfAuthenticator.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/MdnsPacket.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ApResolve.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+function(replace_in destination)
+    set(patch ${CMAKE_CURRENT_SOURCE_DIR}/patch)
+    foreach(item IN LISTS ARGN)
+        get_filename_component(parent ${patch}/${item} DIRECTORY)
+        if(IS_DIRECTORY ${patch}/${item})
+            file(GLOB_RECURSE files RELATIVE ${parent} ${patch}/${item}/*)
+        else()
+            get_filename_component(files ${item} NAME)
+        endif()
+        foreach(file IN LISTS files)
+            configure_file(${parent}/${file} ${destination}/${file} COPYONLY)
+        endforeach()
+    endforeach()
+endfunction()
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
+           Queue.h)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           ZeroconfAuthenticator.cpp)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           ZeroconfAuthenticator.h
+           MdnsPacket.h)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           ApResolve.cpp)
 # TCPSocket.h includes <sys/ioctl.h> (absent on Vita); guarded copy.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/TCPSocket.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
+           TCPSocket.h)
 # NanoPBHelper with the HTTPClient/TLS helpers stripped (unused, OpenSSL-only).
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/NanoPBHelper.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/NanoPBHelper.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
+           NanoPBHelper.h)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src
+           NanoPBHelper.cpp)
 # Forked bell CMakeLists: selects the mbedtls crypto backend and drops the HTTP
 # client stack on Vita (vitasdk OpenSSL is 1.0.2, too old for CryptoOpenSSL.cpp).
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/CMakeLists.txt
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell
+           bell/CMakeLists.txt)
 # bell's HTTPServer::listen() is select-based; vitasdk's select() never reports
 # the sceNet listen socket readable, so it never accept()ed and every Zeroconf
 # request hung with 0 bytes. This replacement uses a blocking accept() loop.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/HTTPServer.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src
+           bell/HTTPServer.cpp)
 # Shannon MAC mismatch = desynced stream cipher. Upstream logged and kept
 # reading garbage in a tight loop (starved the GUI mid-GPU-frame and wedged the
 # whole console). The patch throws so MercuryManager's existing reconnection
 # path rebuilds the session cleanly. A failed write left writeMutex locked, so
 # the next ping reply hung the recv thread (Spotify gone until a restart); it
 # now shuts the socket down instead of throwing, and the recv thread reconnects.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ShannonConnection.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           ShannonConnection.cpp)
 # connect() with a limit, for ApResolve and PlainConnection.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/NetConnect.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           NetConnect.h)
 # Network loss: upstream read an uninitialised addrinfo list after a failed DNS
 # lookup (crash on every reconnect without Wi-Fi), spun on a closed socket and
 # added a -1 read count to its index. The patch throws on each failure instead.
 # A write that the Wi-Fi does not take waits in the header's buffer instead of
 # holding the thread of the buttons, and packets are read out of another.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/PlainConnection.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/PlainConnection.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           PlainConnection.cpp)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           PlainConnection.h)
 # The link's cipher shifted fifteen words at each step: an index turns instead.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/Shannon.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/Shannon.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           Shannon.cpp)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           Shannon.h)
 # Reconnect path is exception-unsafe: recvPacket/reconnectedCallback (spirc
 # subscribe) throw std::runtime_error on a blipped AP link, and the throw
 # unwinds out of the recv thread -> std::terminate -> abort (coredump-confirmed
 # _kill_r/__verbose_terminate_handler crash). The patch broadens the catch and
 # guards reconnectedCallback so a reconnect never crashes the process.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManager.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           MercuryManager.cpp)
 # Mercury callbacks run on the cspot thread while the player thread deletes a
 # finished track, which unregisters them: the header adds the mutex both take,
 # and an owner so a track only clears its own audio key callback. Skipping fast
 # crashed in the audio key callback of a deleted track.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManager.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManagerSupport.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/PlayerSupport.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/SongFiles.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/Player.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedAudioStream.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           MercuryManager.h
+           MercuryManagerSupport.h
+           PlayerSupport.h
+           SongFiles.h
+           Player.h
+           ChunkedAudioStream.h)
 # Local playback (playTracks, seek, shuffle, repeat): the Web API player
 # endpoints answer 429 to tokens minted for this client, so the Vita builds its
 # own queue instead of asking Spotify's servers to start playback.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/SpircController.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/SpircController.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           SpircController.h)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           SpircController.cpp)
 # Audio file choice: the configured bitrate, then any other Vorbis file, instead
 # of stalling silently when a track lacks the configured one.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/SpotifyTrack.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           SpotifyTrack.cpp)
 # TrackInfo carries the track gid, so the app can open its album and artists.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/SpotifyTrack.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           SpotifyTrack.h)
 # Which accounts a country restriction is about.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/metadata.proto
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/metadata.options
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/protobuf)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/protobuf
+           metadata.proto
+           metadata.options)
 # A reconnect fails every pending audio chunk. Upstream kept reading the failed
 # chunk in a busy loop (silence, controls starved); these re-request it, end an
 # unreadable stream like a finished track, and lock currentTrack, which the
 # player task deletes while the spirc thread pauses or cancels it.
 # A chunk that never came left the player and the controls waiting for good:
 # every wait is bounded and ends when the track is cancelled.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedByteStream.cpp
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedAudioStream.cpp
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/Player.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedByteStream.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           ChunkedByteStream.cpp
+           ChunkedAudioStream.cpp
+           Player.cpp)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           ChunkedByteStream.h)
 # Audio chunks: decrypting the end of a file wrote up to 15 bytes past its
 # buffer, both threads shared plain flags, and each packet was copied 3 times.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunk.cpp
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunkManager.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunk.h
-          ${CMAKE_CURRENT_SOURCE_DIR}/patch/AudioChunkManager.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           AudioChunk.cpp
+           AudioChunkManager.cpp)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           AudioChunk.h
+           AudioChunkManager.h)
 # Timed semaphore waits that end on time, and task threads that free their stack.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/WrappedSemaphore.cpp
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src/platform/linux)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src/platform/linux
+           bell/WrappedSemaphore.cpp)
 # ov_open_known(): a song opens without the end of its file, which was one more
 # answer to wait for. Damaged headers no longer write outside the tables.
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/tremor
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell)
-file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/bell/Task.h
-     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell
+           bell/tremor)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
+           bell/Task.h)
 
 # Surgical edit to the pinned cspot CMakeLists (bell is replaced wholesale above).
 #  1) CMake >= 3.27 hard-errors on cmake_minimum_required < 3.5.

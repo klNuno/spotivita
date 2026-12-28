@@ -133,8 +133,8 @@ square and SELECT together to turn the display off.
   Slow downloads and transitions between queue windows can still leave a gap.
 - Lyrics highlights each line when Spotify supplies timing. Some tracks have
   plain text or no lyrics.
-- When Spotify refuses an audio key, the player retries a limited number of
-  times, then pauses and shows the reason. Press play to retry.
+- A song that Spotify refuses to this account is skipped. After three in a
+  row the player stops and says why. Press play to try again.
 - Play, pause, next, previous, seek, shuffle and repeat, handled on the Vita.
   Previous restarts the song after its first 3 seconds, like Spotify.
 - The console's volume buttons set the level. The app plays at full until the
