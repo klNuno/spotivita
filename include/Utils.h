@@ -17,6 +17,7 @@ struct SceAppMgrEvent {
 };
 #define SCE_APP_EVENT_ON_ACTIVATE 0x10000001
 #define SCE_APP_EVENT_ON_DEACTIVATE 0x10000002
+#define SCE_APP_EVENT_ON_RESUME 0x10000003
 #define SCE_APP_EVENT_REQUEST_QUIT 0x20000001
 #endif
 static_assert(sizeof(SceAppMgrEvent) == 64);
