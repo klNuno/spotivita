@@ -1,4 +1,5 @@
 #include "Player.h"
+#include <algorithm>
 #include "Logger.h"
 
 // #include <valgrind/memcheck.h>
@@ -16,12 +17,6 @@ bool loadReady(SpotifyTrack &track)
 bool broken(SpotifyTrack &track)
 {
     return track.failed || (track.audioStream != nullptr && track.audioStream->byteStream->failed());
-}
-
-// Cspot thread.
-bool denied(SpotifyTrack &track)
-{
-    return track.failed && track.lastFailure.kind == spotivita::TrackFailureKind::KeyDenied;
 }
 
 // A preload plays at the end of the current track only with its key and
@@ -340,7 +335,10 @@ void Player::preload(std::shared_ptr<TrackReference> trackReference)
 
     CSPOT_LOG(info, "Preloading the next track");
     SpotifyTrack *track = new SpotifyTrack(this->manager, trackReference, 0, false);
-    // Silent until handleLoad adopts it: no track info, no failure report.
+    // Silent until handleLoad adopts it: no track info, no failure on screen.
+    track->failureCallback = [this, track](const spotivita::TrackFailure &failure) {
+        this->onPreloadFailed(track, failure);
+    };
     track->loadedTrackCallback = [this, track]() {
         this->slots.withPreload(track, [this, track]() {
             this->wire(track);
@@ -350,6 +348,36 @@ void Player::preload(std::shared_ptr<TrackReference> trackReference)
     delete this->slots.swapPreload(track);
 }
 
+// Cspot thread, inside a callback of `track`. A failure that may pass leaves the
+// song in its place in the queue.
+void Player::onPreloadFailed(SpotifyTrack *track, const spotivita::TrackFailure &failure)
+{
+    const bool refused = failure.kind == spotivita::TrackFailureKind::KeyDenied;
+    if (!refused && failure.kind != spotivita::TrackFailureKind::Unavailable) return;
+    if (refused) this->denied.push_back({track->gid, track->info, failure});
+    this->manager->runLater(0, [this, gid = track->gid]() {
+        // Still the song that follows?
+        if (!this->slots.preloadMatches([&gid](SpotifyTrack &t) { return t.gid == gid && t.failed; })) return;
+        if (this->preloadFailed != nullptr) this->preloadFailed(gid);
+    }, this);
+}
+
+// The load of a song whose key was denied a moment ago. Asked for once more, it
+// is tried again.
+bool Player::loadDenied(const std::vector<uint8_t> &gid)
+{
+    auto known = std::find_if(this->denied.begin(), this->denied.end(), [&gid](const Denied &d) { return d.gid == gid; });
+    if (known == this->denied.end()) return false;
+    Denied refusal = std::move(*known);
+    this->denied.erase(known);
+    delete this->slots.cancelLoad();
+    if (this->trackChanged != nullptr) this->trackChanged(refusal.info);
+    post(this->slots.latestId(), [this, failure = refusal.failure]() {
+        if (this->trackFailed != nullptr) this->trackFailed(failure);
+    });
+    return true;
+}
+
 void Player::dropLoad()
 {
     delete this->slots.cancelLoad();
@@ -357,6 +385,7 @@ void Player::dropLoad()
 
 void Player::dropPreload()
 {
+    this->denied.clear();
     delete this->slots.takePreload();
     currentTrackMutex.lock();
     if (currentTrack != nullptr)
@@ -371,14 +400,15 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
 {
     std::lock_guard<std::mutex> guard(loadTrackMutex);
 
-    // A preload of this very track, asked from its start, has a head start.
-    // Any other preload belongs to a queue position spirc just left. One whose
-    // key was denied only says so: the same answer would cost two more requests.
     const std::vector<uint8_t> &gid = trackReference->gid;
+    if (loadDenied(gid)) return;
+
+    // A preload of this very track, asked from its start, has a head start.
+    // Any other preload belongs to a queue position spirc just left.
     SpotifyTrack *adopted = nullptr;
     if (position_ms == 0 && !gid.empty())
     {
-        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid && (!broken(t) || denied(t)); });
+        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid && !broken(t); });
     }
     delete this->slots.takePreload();
 
@@ -428,11 +458,7 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
         {
             track->trackInfoReceived = this->trackChanged;
         }
-        if (track->failed)
-        {
-            reportFailure(track, track->lastFailure);
-        }
-        else if (track->keyReady)
+        if (track->keyReady)
         {
             track->loadedTrackCallback();
         }

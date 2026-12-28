@@ -190,6 +190,43 @@ void anAccountWithoutKeysIsTold() {
     CHECK_EQ(message, "Spotify refused the key of this song.");
 }
 
+void theSongAfterAnUnplayableOneIsPrepared() {
+    Vita vita(6);
+    auto preparedIs = [&](int index) { return !vita.player->prepared.empty() && vita.player->prepared.back() == index; };
+    vita.player->preloadCallback();
+    CHECK(preparedIs(1));
+    if (vita.player->preloadFailed) vita.player->preloadFailed(vita.player->prepared);
+    CHECK(preparedIs(2));
+    // It follows without a break, or on a skip.
+    vita.player->trackAdvanced(vita.player->prepared, TrackInfo(), true);
+    CHECK(vita.player->loads == 1);
+    vita.link->pass();
+    CHECK_EQ(Wire::sent.state.playing_track_index, 2u);
+    vita.player->preloadCallback();
+    if (vita.player->preloadFailed) vita.player->preloadFailed(vita.player->prepared);
+    vita.spirc.nextSong();
+    vita.player->finishLoad();
+    CHECK(vita.plays(4));
+
+    // Three in a row is no accident: the usual way stops and says so.
+    vita.choose(6, 0);
+    vita.player->finishLoad();
+    vita.player->preloadCallback();
+    for (int i = 0; i < 5 && vita.player->preloadFailed; i++) vita.player->preloadFailed(vita.player->prepared);
+    CHECK(preparedIs(3));
+    vita.player->finishTrack();
+    CHECK_EQ(vita.song(), 1);
+
+    // The last song of a list that starts again.
+    Vita round(4, 2);
+    round.spirc.setRepeat(1);
+    round.player->preloadCallback();
+    if (round.player->preloadFailed) round.player->preloadFailed(round.player->prepared);
+    round.player->finishTrack();
+    round.player->finishLoad();
+    CHECK(round.plays(0));
+}
+
 // The player's word that a song ended comes after what was pressed meanwhile.
 void aSongThatEndsAsAButtonIsPressed() {
     Vita vita(3);
@@ -345,7 +382,7 @@ int main() {
                                nextOnTheLastSongStops, nextTwiceBeforeTheLastSongStopsToo,
                                theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver,
                                aSongThatFailsDuringAPauseStaysQuiet, aSongWhoseKeyIsRefusedIsSkipped,
-                               anAccountWithoutKeysIsTold, aSongThatEndsAsAButtonIsPressed,
+                               anAccountWithoutKeysIsTold, theSongAfterAnUnplayableOneIsPrepared, aSongThatEndsAsAButtonIsPressed,
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
                                theAccountHearsTheLastWordOnly};

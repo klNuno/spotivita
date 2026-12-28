@@ -99,7 +99,13 @@ private:
     bool isPaused() const;
     bool advanceQueue(bool paused = false);
     void endQueue();
+    // Songs of this queue, by gid, that turned out unplayable while the one
+    // before them played: the queue passes over them.
+    std::vector<std::vector<uint8_t>> unplayable;
+    int upcoming() const;
+    void passUnplayable();
     void preloadUpcoming();
+    void dropPrepared();
     void onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo);
     void onTrackFailed(const spotivita::TrackFailure &failure);
     void stopOnFailure(const spotivita::PlaybackIssue &issue);
@@ -107,7 +113,7 @@ private:
     void clearIssue();
 public:
     // The next song was prepared with settings that just changed: again.
-    void prepareNextAgain() { player->dropPreload(); }
+    void prepareNextAgain() { dropPrepared(); }
 
     /**
      * @brief Drops the PCM already queued in the sink

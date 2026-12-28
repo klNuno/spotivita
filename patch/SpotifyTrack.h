@@ -85,8 +85,6 @@ public:
     std::atomic<uint64_t> preloadSince{0};   // pcmBytes when the queue changed
     // Key retries and failures, on the cspot thread. Must not delete the track.
     std::function<void(const spotivita::TrackFailure &)> failureCallback;
-    // The failure that made `failed` true (cspot thread).
-    spotivita::TrackFailure lastFailure;
 };
 
 

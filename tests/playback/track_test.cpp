@@ -39,7 +39,7 @@ struct Vita {
     Song song;
     std::shared_ptr<MercuryManager> link = std::make_shared<MercuryManager>();
     Player player{link, std::make_shared<Silence>()};
-    int started = 0, ended = 0, advanced = 0;
+    int started = 0, ended = 0, advanced = 0, unplayable = 0;
     std::vector<spotivita::TrackFailure> failures;
 
     Vita() {
@@ -50,6 +50,7 @@ struct Vita {
         player.endOfFileCallback = [this]() { ended++; };
         player.trackAdvanced = [this](const std::vector<uint8_t> &, const TrackInfo &, bool) { advanced++; };
         player.trackFailed = [this](const spotivita::TrackFailure &failure) { failures.push_back(failure); };
+        player.preloadFailed = [this](const std::vector<uint8_t> &gid) { unplayable = gid.back(); };
         CHECK(until([this]() { return player.isRunning.load(); }));
     }
     ~Vita() { player.stop(); }
@@ -210,16 +211,20 @@ void aKeyRefusedAheadIsNotAskedAgain() {
     vita.link->answerMetadata();
     vita.refuseEveryKey(1);
     CHECK_EQ(vita.link->keysAsked, 3);
+    CHECK_EQ(vita.unplayable, 2);
+    vita.player.preload(Vita::songNumber(3));   // the one after it, meanwhile
+    vita.link->answerMetadata();
+    const int asked = vita.link->keysAsked;
 
     vita.load(2);
     vita.link->answerMetadata();
     vita.link->pass();
-    CHECK_EQ(vita.link->keysAsked, 3);
+    CHECK_EQ(vita.link->keysAsked, asked);
     CHECK_EQ(vita.failures.size(), 1u);
 
     vita.load(2);   // play, pressed on it
     vita.link->answerMetadata();
-    CHECK_EQ(vita.link->keysAsked, 4);
+    CHECK_EQ(vita.link->keysAsked, asked + 1);
 }
 
 }  // namespace

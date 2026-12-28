@@ -123,11 +123,7 @@ static bool allowedIn(const char *country, const Track &song)
 
 void SpotifyTrack::fail(const spotivita::TrackFailure &failure)
 {
-    if (failure.kind != spotivita::TrackFailureKind::KeyRetrying)
-    {
-        this->lastFailure = failure;
-        this->failed = true;
-    }
+    if (failure.kind != spotivita::TrackFailureKind::KeyRetrying) this->failed = true;
     if (this->failureCallback != nullptr)
     {
         this->failureCallback(failure);
