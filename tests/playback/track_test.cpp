@@ -329,7 +329,7 @@ void aSlowLinkIsNotALostAnswer() {
     Vita vita;
     auto wait = [&](int seconds, bool audio) {
         for (int i = 0; i < seconds * 10; i++) {
-            vita.link->packets += audio;
+            if (audio) vita.link->hearAudio();
             vita.link->pass(100);
         }
     };
@@ -347,6 +347,15 @@ void aSlowLinkIsNotALostAnswer() {
     vita.load(2);
     wait(45, true);
     CHECK_EQ(vita.link->metadataAsked, 3);
+
+    // The end of the last song comes, then nothing at all.
+    vita.load(3);
+    vita.link->talks = false;
+    wait(1, true);
+    wait(7, false);
+    CHECK_EQ(vita.link->metadataAsked, 4);
+    wait(3, false);
+    CHECK_EQ(vita.link->metadataAsked, 5);
 }
 
 void theStatusOfTheAnswerCounts() {

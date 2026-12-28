@@ -28,9 +28,17 @@ class MercuryManager {
     static uint64_t monotonicMs() { return clockMs; }
     bool isConnected() const { return true; }
     bool silent = false;   // the whole link, not one answer
-    uint64_t unansweredMs(uint64_t askedMs) const { return silent ? 0 : clockMs - askedMs; }
+    bool talks = true;     // other answers come all the time, not only the audio
+    uint64_t unansweredMs(uint64_t askedMs) const {
+        return silent || (talks ? clockMs.load() : heardMs) <= askedMs ? 0 : clockMs - askedMs;
+    }
 
     uint32_t packets = 0;  // of audio, for any song
+    uint64_t heardMs = 0;
+    void hearAudio() {
+        packets++;
+        heardMs = clockMs;
+    }
     uint32_t audioPackets() const { return packets; }
 
     int metadataAsked = 0;

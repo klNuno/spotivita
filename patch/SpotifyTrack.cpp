@@ -1,5 +1,6 @@
 #include "SpotifyTrack.h"
 #include "unistd.h"
+#include <algorithm>
 #include "MercuryManager.h"
 #include <cassert>
 #include "CspotAssert.h"
@@ -116,7 +117,9 @@ void SpotifyTrack::watchMetadata()
             this->metadataPackets = packets;
             this->metadataQuietMs = now;
         }
-        if (this->manager->unansweredMs(this->metadataQuietMs) < METADATA_TIMEOUT_MS)
+        // Counted from the question: from the look above, a link that says nothing
+        // more would never be late.
+        if (std::min<uint64_t>(this->manager->unansweredMs(this->metadataAskedMs), now - this->metadataQuietMs) < METADATA_TIMEOUT_MS)
         {
             watchMetadata();
             return;

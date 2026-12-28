@@ -335,8 +335,10 @@ void MercuryManager::reconnect()
         {
             // Upstream asked for ever, and the screen said nothing.
             CSPOT_LOG(error, "Spotify refuses this login, giving up");
-            this->refused = true;
+            // Told first: a wait that ends on `refused` is a failed song, and the
+            // queue would move on before it stops.
             if (this->loginRefused != nullptr) this->loginRefused();
+            this->refused = true;
             while (isRunning) usleep(NETWORK_POLL_MS * 1000);
             return;
         }
