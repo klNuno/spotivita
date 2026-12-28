@@ -56,6 +56,12 @@ inline bool continueInApp(QueueWindow window, bool repeatQueue) {
     return window == QueueWindow::More || (window == QueueWindow::Last && repeatQueue);
 }
 
+// Status of an answer that a server gives while it is overloaded or broken: the
+// same question may bring the song a moment later.
+constexpr bool statusMayPass(int status) {
+    return status == 429 || (status >= 500 && status < 600);
+}
+
 constexpr uint32_t kPcmBytesPerSecond = 44100 * 2 * 2;   // s16 stereo at 44.1 kHz
 
 // The next song starts loading once this one has played for a while: it is then

@@ -41,6 +41,10 @@ private:
     void trackInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
     void episodeInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
     void askMetadata();
+    void watchMetadata();
+    void failWithoutMetadata();
+    uint64_t metadataAskedMs = 0;   // 0: nothing is awaited
+    int metadataFailures = 0;       // requests lost or refused for now
     void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused);
     void takeKey(const std::vector<uint8_t> &key);
     void sendKeyRequest();

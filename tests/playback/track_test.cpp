@@ -280,6 +280,66 @@ void theNextSongIsPreparedEarlyWithoutItsKey() {
     CHECK_EQ(vita.started, 3);
 }
 
+void aLostAnswerAboutASongIsAskedForAgain() {
+    Vita vita;
+    auto wait = [&](int seconds) {
+        for (int i = 0; i < seconds * 10; i++) vita.link->pass(100);
+    };
+    vita.load(1);
+    vita.link->silent = true;   // the Wi-Fi, for everything
+    wait(12);
+    CHECK_EQ(vita.link->metadataAsked, 1);
+    vita.link->silent = false;
+    vita.load(1);
+    wait(7);
+    CHECK_EQ(vita.link->metadataAsked, 2);
+    wait(2);
+    CHECK_EQ(vita.link->metadataAsked, 3);
+    vita.link->answerMetadata();
+    vita.link->giveKeys();
+    CHECK_EQ(vita.started, 1);
+    wait(20);
+    CHECK_EQ(vita.link->metadataAsked, 3);
+    CHECK(vita.failures.empty());
+
+    vita.load(2);
+    wait(18);
+    CHECK_EQ(vita.link->metadataAsked, 5);
+    CHECK_EQ(vita.failures.size(), 1u);
+    CHECK(vita.failures.back().kind == spotivita::TrackFailureKind::StreamFailed);
+}
+
+void theStatusOfTheAnswerCounts() {
+    Vita vita;
+    vita.load(1);
+    vita.link->answerMetadata(429);
+    CHECK(vita.failures.empty());
+    CHECK_EQ(vita.link->metadataAsked, 1);   // not at once
+    vita.link->pass(1000);
+    CHECK_EQ(vita.link->metadataAsked, 2);
+    vita.link->answerMetadata(503);
+    vita.link->pass(1000);
+    CHECK_EQ(vita.link->metadataAsked, 2);
+    vita.link->pass(2000);
+    vita.link->answerMetadata();
+    CHECK(vita.link->keyWanted());
+    CHECK(vita.failures.empty());
+
+    vita.load(2);
+    for (int i = 0; i < 5; i++) {
+        vita.link->answerMetadata(500);
+        vita.link->pass(3000);
+    }
+    CHECK_EQ(vita.link->metadataAsked, 3 + 3);
+    CHECK(vita.failures.size() == 1 && vita.failures.back().kind == spotivita::TrackFailureKind::StreamFailed);
+
+    vita.load(3);
+    vita.link->answerMetadata(404);
+    vita.link->pass(9000);
+    CHECK_EQ(vita.link->metadataAsked, 6 + 1);
+    CHECK(vita.failures.size() == 2 && vita.failures.back().kind == spotivita::TrackFailureKind::Unavailable);
+}
+
 spotivita::SongFiles listed() {
     spotivita::SongFiles song;
     song.name = "From a list";
@@ -395,6 +455,8 @@ int main() {
         aRefusedKeyIsAskedTwiceAndNoMore,
         aKeyRefusedAheadIsNotAskedAgain,
         theNextSongIsPreparedEarlyWithoutItsKey,
+        aLostAnswerAboutASongIsAskedForAgain,
+        theStatusOfTheAnswerCounts,
         aSongOfAListStartsWithoutAQuestion,
         aSongPlayedAgainAsksNothing,
         oldFileIdsAreAskedForAgain,

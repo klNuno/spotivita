@@ -159,6 +159,9 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/SpotifyTrack.h
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/metadata.proto
           ${CMAKE_CURRENT_SOURCE_DIR}/patch/metadata.options
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/protobuf)
+# Why an answer is empty: no such song, or a server to ask again.
+file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/mercury.proto
+     DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/protobuf)
 # A reconnect fails every pending audio chunk. Upstream kept reading the failed
 # chunk in a busy loop (silence, controls starved); these re-request it, end an
 # unreadable stream like a finished track, and lock currentTrack, which the

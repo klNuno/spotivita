@@ -27,6 +27,8 @@ class MercuryManager {
     static inline std::atomic<uint64_t> clockMs{1000};
     static uint64_t monotonicMs() { return clockMs; }
     bool isConnected() const { return true; }
+    bool silent = false;   // the whole link, not one answer
+    uint64_t unansweredMs(uint64_t askedMs) const { return silent ? 0 : clockMs - askedMs; }
 
     int metadataAsked = 0;
     int keysAsked = 0;
@@ -42,12 +44,13 @@ class MercuryManager {
         std::lock_guard<std::recursive_mutex> guard(callbacks_);
         metadata_.erase(id);
     }
-    // Answers every metadata request with Wire::track, or with nothing.
-    void answerMetadata(bool found = true) {
+    // Answers every metadata request with Wire::track, or with a refusal.
+    void answerMetadata(int status = 200) {
         std::lock_guard<std::recursive_mutex> guard(callbacks_);
         for (auto &request : std::exchange(metadata_, {})) {
             auto answer = std::make_unique<MercuryResponse>();
-            if (found) answer->parts.push_back({1});
+            if (status == 200) answer->parts.push_back({1});
+            answer->mercuryHeader.status_code = status;
             request.second(std::move(answer));
         }
     }
