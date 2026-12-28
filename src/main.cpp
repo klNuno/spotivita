@@ -111,10 +111,9 @@ constexpr SceUInt APP_EVENT_POLL_US = 200 * 1000;
 // Auto suspend starts at one minute at the shortest.
 constexpr uint64_t POWER_TICK_US = 10 * 1000 * 1000;
 constexpr uint64_t LOG_FLUSH_US = 2 * 1000 * 1000;
-// What the power callback says of a console that wakes: the system, then the
-// app. The SDK has no names for them.
-constexpr int POWER_RESUMED = 0x00040000 | 0x00200000 | 0x00000080;
-constexpr int POWER_BUTTON = static_cast<int>(0x80000000);
+// What the power callback says of a console that wakes. The power button's own
+// flag never comes to an ordinary app (SCE_POWER_CB_VALID_MASK_NON_SYSTEM).
+constexpr int POWER_RESUMED = SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_AFTER_SYSTEM_RESUME;
 
 bool network_up();
 
@@ -129,8 +128,6 @@ int power_changed(int, int, int flags, void *arg) {
     if (flags & POWER_RESUMED) {
         power->resumed = true;
         power->gui->screenOff.set(false);
-    } else if (flags & POWER_BUTTON) {
-        power->gui->screenOff.toggle();   // it also turns it on again
     }
     return 0;
 }

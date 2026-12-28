@@ -644,17 +644,20 @@ void PlaybackScreen::tick() {
         coverUrl = imageUrl;
         coverRetryAtUs = 0;
         coverFailures = 0;
-        // In a run of skips, only the picture of the song it stops on.
-        const bool skipping = now < coverChangedAtUs + 1000000;
-        coverChangedAtUs = now;
-        if (!imageUrl.empty() && skipping) {
-            coverRetryAtUs = now + 400000;
-            Frames::within(400);
-        } else if (!imageUrl.empty()) {
-            fetchCover(imageUrl);
+        if (!imageUrl.empty()) {
+            // In a run of skips, only the picture of the song it stops on.
+            const bool skipping = now < coverChangedAtUs + 1000000;
+            coverChangedAtUs = now;
+            if (skipping) {
+                coverRetryAtUs = now + 400000;
+                Frames::within(400);
+            } else {
+                fetchCover(imageUrl);
+            }
         }
     } else if (coverRetryAtUs != 0 && now >= coverRetryAtUs) {
         coverRetryAtUs = 0;
+        if (oldCover.large != nullptr) coverAskedAtUs = now;   // it stays while this one loads
         fetchCover(coverUrl);
     } else if (!remoteNow) {
         prepareNextCover();

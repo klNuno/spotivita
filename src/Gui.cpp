@@ -171,19 +171,21 @@ void GUI::wearFonts() {
 }
 
 void GUI::toast(const std::string &msg) {
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    // One that replaces another does not fade in again.
+    const uint64_t shown = now < toastUntilUs ? std::min(TOAST_US - (toastUntilUs - now), TOAST_FADE_US) : 0;
     toastText = msg;
-    toastUntilUs = sceKernelGetProcessTimeWide() + TOAST_US;
+    toastUntilUs = now + TOAST_US - shown;
     Frames::within(0);
 }
 
 void GUI::drawToast() {
     const uint64_t now = sceKernelGetProcessTimeWide();
     if (toastText.empty() || now >= toastUntilUs) return;
-    // Fades in and out over an eighth of a second.
     const uint64_t left = toastUntilUs - now;
-    const float shade = std::min(1.0f, static_cast<float>(std::min(left, TOAST_US - left)) / 125000.0f);
+    const float shade = std::min(1.0f, static_cast<float>(std::min(left, TOAST_US - left)) / TOAST_FADE_US);
     if (shade < 1.0f) Frames::within(0);
-    else Frames::within(static_cast<int64_t>(left / 1000) - 125);
+    else Frames::within(static_cast<int64_t>((left - TOAST_FADE_US) / 1000));
     const float wrap = 760.0f;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImVec2 ts = font->CalcTextSizeA(font->FontSize, FLT_MAX, wrap, toastText.c_str());
