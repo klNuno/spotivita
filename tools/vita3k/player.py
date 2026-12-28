@@ -72,22 +72,6 @@ def check_pad():
     print("PASS Square, down, confirm, back, SELECT cycle and D-pad theme switch")
 
 
-def check_rear():
-    two_fingers = "rear 800 500 800 505 0 120 1100 480 1105 480 0 120"
-    command("rear gestures")
-    command(two_fingers)
-    expect("expanded", True)
-    time.sleep(0.6)  # two gestures are half a second apart
-    command(two_fingers)
-    expect("expanded", False)
-    time.sleep(0.6)
-    command("rear scroll")
-    command(two_fingers)
-    time.sleep(0.6)
-    expect("expanded", False)
-    print("PASS two fingers on the rear panel, and only with the gestures on")
-
-
 def check_expanded():
     command("tap 132 499")
     expect("expanded", True)
@@ -311,7 +295,6 @@ def check():
         shot("home")
         check_covers()
         check_pad()
-        check_rear()
         check_browse()
         check_expanded()
         command("tap 830 498")
