@@ -23,6 +23,7 @@ constexpr size_t kBlockBytes = kFramesPerBlock * 2 * sizeof(int16_t);
 // or CPU hiccup (audible stutter); this one also lets Wi-Fi idle between
 // bursts.
 constexpr size_t kRingBytes = kBlockBytes * 64;
+constexpr int kFadeBlocks = 3;   // 70 ms
 constexpr uint32_t kBytesPerSecond = kSampleRate * 2 * sizeof(int16_t);
 constexpr SceUInt kBlockMicros = kFramesPerBlock * 1000000ULL / kSampleRate;
 constexpr size_t kOutputStack = 0x4000;
@@ -31,7 +32,7 @@ uint64_t nowMs() { return sceKernelGetProcessTimeWide() / 1000; }
 
 }  // namespace
 
-VitaAudioSink::VitaAudioSink() : queue_(kRingBytes, kBlockBytes), level_(SCE_AUDIO_VOLUME_0DB) {
+VitaAudioSink::VitaAudioSink() : queue_(kRingBytes, kBlockBytes, kFadeBlocks), level_(SCE_AUDIO_VOLUME_0DB) {
     softwareVolumeControl = false;
 
     openPort();

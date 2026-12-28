@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>  // NOLINT
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <thread>  // NOLINT
 #include <vector>
@@ -291,6 +292,112 @@ void queueStreamsInOrder() {
     q.close();
 }
 
+// Blocks of 4 stereo frames, faded over 4 of them: 16 frames.
+constexpr int LOUD = 16000, STEP = LOUD / 16;
+struct Faded {
+    AudioOutputQueue q{16 * 32, 16, 4};
+    int last = 0;     // the sample before
+    int jump = 0;     // the largest from one to the next
+
+    void push(int blocks, int16_t value) {
+        const std::vector<int16_t> song(blocks * 8, value);
+        q.push(reinterpret_cast<const uint8_t *>(song.data()), song.size() * 2);
+    }
+    // Plays blocks that are ready. The last sample.
+    int play(int blocks) {
+        for (int b = 0; b < blocks; b++) {
+            alignas(4) uint8_t block[16];
+            CHECK(q.popBlock(block));
+            int16_t out[8];
+            memcpy(out, block, sizeof(out));
+            for (int i = 0; i < 8; i += 2) {
+                CHECK_EQ(out[i], out[i + 1]);
+                jump = std::max(jump, std::abs(out[i] - last));
+                last = out[i];
+            }
+        }
+        return last;
+    }
+    // Whether another block comes without anything new.
+    bool more() {
+        std::atomic<bool> got{false};
+        std::thread consumer([&] {
+            alignas(4) uint8_t block[16];
+            got = q.popBlock(block);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        const bool was = got;
+        q.close();
+        consumer.join();
+        return was;
+    }
+};
+
+void pauseFallsAndResumeRises() {
+    Faded f;
+    f.push(20, LOUD);
+    CHECK_EQ(f.play(5), LOUD);
+    f.q.setPaused(true);
+    CHECK(f.play(1) < LOUD);          // at once
+    CHECK(f.play(3) <= STEP);
+    CHECK_EQ(f.q.queuedBytes(), 11 * 16u);
+    f.q.setPaused(false);
+    f.play(2);
+    f.q.setPaused(true);              // a second thought, half way up
+    f.play(2);
+    f.q.setPaused(false);
+    CHECK_EQ(f.play(5), LOUD);
+    CHECK(f.jump <= STEP);
+    CHECK_EQ(f.q.cuts(), 0u);
+    f.q.setPaused(true);
+    CHECK(f.play(2) <= LOUD / 8);     // all that is left: it still reaches silence
+    CHECK_EQ(f.q.queuedBytes(), 0u);
+    CHECK(!f.more());
+}
+
+void aFlushFallsUnderWhatComesNext() {
+    Faded f;
+    f.push(12, LOUD);
+    f.play(5);
+    f.q.flush();
+    CHECK_EQ(f.q.queuedBytes(), 0u);
+    f.push(12, LOUD);
+    // The next song is in the first block that leaves: one falls as the other rises.
+    CHECK_EQ(f.play(1), LOUD);
+    CHECK_EQ(f.q.queuedBytes(), 11 * 16u);
+    CHECK_EQ(f.play(5), LOUD);
+    // Nothing comes: silence, without a cut.
+    f.q.flush();
+    CHECK(f.play(4) <= STEP);
+    CHECK(f.jump <= STEP);
+    CHECK_EQ(f.q.cuts(), 0u);
+    f.push(12, -LOUD);
+    CHECK_EQ(f.play(4), -LOUD + STEP);
+    // Two skips in a row, and a pause on the way.
+    f.q.flush();
+    f.play(1);
+    f.push(12, LOUD);
+    f.play(1);
+    f.q.flush();
+    f.q.setPaused(true);
+    f.play(2);                        // what is left of the first
+    CHECK(f.jump <= 2 * STEP);
+    CHECK(std::abs(f.last) <= STEP);
+    f.push(4, LOUD);
+    CHECK(!f.more());                 // paused is silent
+}
+
+void songsThatFollowDoNotFade() {
+    Faded f;
+    f.push(6, LOUD);
+    f.play(4);
+    f.push(6, LOUD);                  // the next song
+    for (int i = 0; i < 8; i++) CHECK_EQ(f.play(1), LOUD);
+    CHECK_EQ(f.q.cuts(), 0u);
+    CHECK(!f.more());
+    CHECK_EQ(f.q.cuts(), 1u);
+}
+
 }  // namespace
 
 int main() {
@@ -304,5 +411,8 @@ int main() {
     queueFlushFreesPush();
     queueCloseEndsBoth();
     queueStreamsInOrder();
-    return check_report("audio_queue", 10);
+    pauseFallsAndResumeRises();
+    aFlushFallsUnderWhatComesNext();
+    songsThatFollowDoNotFade();
+    return check_report("audio_queue", 13);
 }

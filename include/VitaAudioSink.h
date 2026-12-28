@@ -23,7 +23,7 @@ class VitaAudioSink : public AudioSink {
     // ring is flushed meanwhile.
     void feedPCMFrames(const uint8_t *buffer, size_t bytes) override;
     void volumeChanged(uint16_t volume) override;
-    // Stops or resumes output at once; the queued audio waits.
+    // Stops or resumes output, with a short fade; the queued audio waits.
     void setPaused(bool paused);
     // Drops the queued PCM (skip, seek, another device taking over).
     void flush();
