@@ -68,6 +68,14 @@ private:
     void handleFrame(std::vector<uint8_t> &data);
     // `again`: the same song, for the screen that already shows it loading.
     void loadTrack(uint32_t position_ms = 0, bool isPaused = 0, bool again = false);
+    // Next and previous. Of several in a row the first one loads at once and
+    // the last one once they stop: the songs between cost no request.
+    void loadSkipped(bool paused);
+    void releaseSkip();
+    uint64_t skippedAtMs = 0;
+    bool skipping = false;   // next or previous was pressed again right away
+    bool skipWaits = false;  // the current song is not asked for yet
+    void showLoading(uint32_t positionMs, bool isPaused, bool again);
     void skipTo();
     // The song of this gid loads, from its start.
     bool aboutToPlay(const pb_bytes_array_t *gid) const;

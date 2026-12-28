@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "../check.h"
+#include "SongFiles.h"
 #include "SpircController.h"
 
 std::shared_ptr<ConfigJSON> configMan = std::make_shared<ConfigJSON>();
@@ -20,12 +21,14 @@ struct Vita {
     Player *player = Player::last;
     bool screenPaused = false;
     bool screenLoads = false;
+    std::string title;
 
     explicit Vita(int songs = 0, int index = 0) {
         Wire::sent = {};
         spirc.setEventHandler([this](CSpotEvent &event) {
             if (event.eventType == CSpotEventType::PLAY_PAUSE) screenPaused = std::get<bool>(event.data);
             if (event.eventType == CSpotEventType::LOAD) screenLoads = true;
+            if (event.eventType == CSpotEventType::TRACK_INFO) title = std::get<TrackInfo>(event.data).name;
             if (event.eventType == CSpotEventType::PLAYBACK_START) screenLoads = false;
         });
         if (songs == 0) return;
@@ -238,6 +241,88 @@ void aSongWithOldFileIdsIsLoadedAgain() {
     CHECK(vita.plays(1));
 }
 
+void onlyTheLastOfManySkipsLoads() {
+    Vita vita(9);
+    std::vector<uint8_t> third(16);
+    third.back() = 3;
+    spotivita::SongFiles known;
+    known.name = "Third";
+    spotivita::songFiles().remember(third, known);
+    vita.spirc.nextSong();
+    CHECK_EQ(vita.song(), 1);   // the first one at once
+    for (int i = 0; i < 3; i++) {
+        vita.link->pass(200);
+        vita.spirc.nextSong();
+        if (i == 1) CHECK_EQ(vita.title, "Third");
+    }
+    vita.link->pass(200);
+    vita.spirc.prevSong();
+    CHECK_EQ(vita.player->loads, 2);
+    CHECK(vita.screenLoads && !vita.player->loaded);
+    vita.link->pass(299);
+    CHECK_EQ(vita.player->loads, 2);
+    vita.link->pass(1);
+    CHECK_EQ(vita.player->loads, 3);
+    vita.player->finishLoad();
+    CHECK(vita.plays(3));
+    vita.spirc.nextSong();
+    CHECK_EQ(vita.player->loads, 4);
+}
+
+void whatIsPressedWhileASkipWaitsHolds() {
+    auto skipTwice = [](Vita *vita) {
+        vita->link->pass();
+        vita->spirc.nextSong();
+        vita->spirc.nextSong();
+        CHECK(!vita->player->loaded);
+    };
+    {
+        Vita vita(9);
+        skipTwice(&vita);
+        vita.spirc.playToggle();
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 3);
+        vita.player->finishLoad();
+        CHECK_EQ(vita.song(), 2);
+        CHECK(vita.player->paused && vita.screenPaused);
+    }
+    {
+        Vita vita(9);
+        skipTwice(&vita);
+        vita.spirc.seek(40000);
+        CHECK_EQ(vita.player->loads, 3);
+        CHECK_EQ(vita.player->positionMs, 40000u);
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 3);
+        vita.player->finishLoad();
+        CHECK(vita.plays(2));
+    }
+    {
+        Vita vita(9);
+        skipTwice(&vita);
+        vita.choose(9, 7);
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 3);
+        vita.player->finishLoad();
+        CHECK(vita.plays(7));
+    }
+    {
+        Vita vita(9);
+        skipTwice(&vita);
+        Vita::oneSongFromThePhone();
+        vita.phone(MessageType_kMessageTypeLoad);
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 3);
+    }
+    {
+        Vita vita(9, 7);
+        skipTwice(&vita);   // past the last one
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 2);
+        CHECK(vita.player->idle && vita.screenPaused && !vita.screenLoads);
+    }
+}
+
 // The player's word that a song ended comes after what was pressed meanwhile.
 void aSongThatEndsAsAButtonIsPressed() {
     Vita vita(3);
@@ -394,7 +479,8 @@ int main() {
                                theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver,
                                aSongThatFailsDuringAPauseStaysQuiet, aSongWhoseKeyIsRefusedIsSkipped,
                                anAccountWithoutKeysIsTold, theSongAfterAnUnplayableOneIsPrepared,
-                               aSongWithOldFileIdsIsLoadedAgain, aSongThatEndsAsAButtonIsPressed,
+                               aSongWithOldFileIdsIsLoadedAgain, onlyTheLastOfManySkipsLoads,
+                               whatIsPressedWhileASkipWaitsHolds, aSongThatEndsAsAButtonIsPressed,
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
                                theAccountHearsTheLastWordOnly};

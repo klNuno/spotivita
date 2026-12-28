@@ -30,8 +30,10 @@ struct Player {
     bool paused = false;
     std::function<void()> loaded;
 
-    void handleLoad(std::shared_ptr<TrackReference> track, std::function<void()> &done, uint32_t, bool) {
+    uint32_t positionMs = 0;
+    void handleLoad(std::shared_ptr<TrackReference> track, std::function<void()> &done, uint32_t position, bool) {
         loads++;
+        positionMs = position;
         gid = track->gid;
         loaded = done;
     }
