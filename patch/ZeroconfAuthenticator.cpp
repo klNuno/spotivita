@@ -2,8 +2,8 @@
 // (GPL-3.0-or-later, feelfreelinux, alufers and contributors) at the pinned
 // submodule commit. Spotivita adds, under VITA: the mDNS responder below (no
 // dns_sd on the Vita), the per-install deviceId from src/DeviceId.cpp and
-// checks on the addUser request. The /spotify_info and addUser replies are
-// cspot's, so phones see the same device as before.
+// checks on the addUser request, whose reply says when it is not taken. The
+// /spotify_info reply is cspot's, so phones see the same device as before.
 
 #include "ZeroconfAuthenticator.h"
 #include "JSONObject.h"
@@ -257,10 +257,14 @@ void ZeroconfAuthenticator::registerHandlers() {
 
     auto addUserHandler = [this](bell::HTTPRequest& request) {
         BELL_LOG(info, "http", "Got request for adding user");
+        // Spotivita: upstream answered OK before it looked at the request. It also
+        // parsed request.body here into an unused variable; on a short body that
+        // substr throws on the HTTP thread.
+        const bool taken = this->handleAddUser(request.queryParams);
         bell::JSONObject obj;
-        obj["status"] = 101;
+        obj["status"] = taken ? 101 : 202;
         obj["spotifyError"] = 0;
-        obj["statusString"] = "ERROR-OK";
+        obj["statusString"] = taken ? "ERROR-OK" : "ERROR-LOGIN-FAILED";
 
         bell::HTTPResponse response = {
             .connectionFd = request.connection,
@@ -269,10 +273,6 @@ void ZeroconfAuthenticator::registerHandlers() {
             .contentType = "application/json",
         };
         server->respond(response);
-
-        // Spotivita: upstream also parsed request.body here into an unused
-        // variable; on a short body that substr throws on the HTTP thread.
-        this->handleAddUser(request.queryParams);
     };
 
     BELL_LOG(info, "cspot", "Zeroconf registering handlers");
@@ -316,7 +316,7 @@ std::string ZeroconfAuthenticator::getParameterFromUrlEncoded(std::string data, 
     return urlDecode(startStr.substr(0, startStr.find("&")));
 }
 
-void ZeroconfAuthenticator::handleAddUser(std::map<std::string, std::string>& queryData)
+bool ZeroconfAuthenticator::handleAddUser(std::map<std::string, std::string>& queryData)
 {
     // Get all urlencoded params
     auto username = queryData["userName"];
@@ -328,13 +328,11 @@ void ZeroconfAuthenticator::handleAddUser(std::map<std::string, std::string>& qu
     auto clientKeyBytes = crypto->base64Decode(clientKeyString);
     auto blobBytes = crypto->base64Decode(blobString);
 
-    // Spotivita: LoginBlob slices these without bounds checks. A DH public key
-    // takes at most 96 bytes (fewer with leading zeros dropped); a blob holds
-    // a 16-byte IV, data and a 20-byte MAC.
-    if (username.empty() || clientKeyBytes.empty() || clientKeyBytes.size() > 96 ||
-        blobBytes.size() <= 36) {
+    // Spotivita: a DH public key takes at most 96 bytes (fewer with leading
+    // zeros dropped). LoginBlob checks the rest.
+    if (clientKeyBytes.empty() || clientKeyBytes.size() > 96) {
         CSPOT_LOG(error, "Zeroconf: malformed addUser request ignored");
-        return;
+        return false;
     }
 
     // Generated secret based on earlier generated DH
@@ -344,9 +342,7 @@ void ZeroconfAuthenticator::handleAddUser(std::map<std::string, std::string>& qu
 
     std::string deviceIdStr = deviceId;
 
-    loginBlob->loadZeroconf(blobBytes, secretKey, deviceIdStr, username);
-
-    gotBlobCallback(loginBlob);
+    return loginBlob->loadZeroconf(blobBytes, secretKey, deviceIdStr, username) && gotBlobCallback(loginBlob);
 }
 
 std::string ZeroconfAuthenticator::buildJsonInfo()

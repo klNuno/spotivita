@@ -10,6 +10,8 @@
 
 // Pauses between two attempts, in RECONNECTION_RETRY_MS: 1, 2, 3, 4, then 5.
 #define RECONNECTION_PAUSES 5
+// Logins refused, by as many access points, before the credentials are to blame.
+#define LOGIN_REFUSALS 5
 // How often the console is asked whether it has a network again.
 #define NETWORK_POLL_MS 200
 // How soon what the network did not take is tried again.
@@ -303,6 +305,7 @@ void MercuryManager::reconnect()
     lost.reset();   // closes the socket
 
     int failures = 0;
+    int refusals = 0;
     while (waitForNetwork())
     {
         CSPOT_LOG(debug, "Trying to reconnect...");
@@ -327,6 +330,14 @@ void MercuryManager::reconnect()
         }
         catch (...)
         {
+        }
+        if (refused && ++refusals == LOGIN_REFUSALS)
+        {
+            // Upstream asked for ever, and the screen said nothing.
+            CSPOT_LOG(error, "Spotify refuses this login, giving up");
+            if (this->loginRefused != nullptr) this->loginRefused();
+            while (isRunning) usleep(NETWORK_POLL_MS * 1000);
+            return;
         }
         // A refusal does not change in a second: always the longest pause.
         failures = refused ? RECONNECTION_PAUSES : std::min(failures + 1, RECONNECTION_PAUSES);

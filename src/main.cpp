@@ -236,7 +236,7 @@ void *zeroconf_main(void *arg) {
     GUI *gui = static_cast<GUI *>(arg);
     httpServer = std::make_shared<bell::HTTPServer>(2137);
     zeroconfAuth = std::make_shared<ZeroconfAuthenticator>(
-        [gui](std::shared_ptr<LoginBlob> b) { begin_login(gui, std::move(b), false); }, httpServer);
+        [gui](std::shared_ptr<LoginBlob> b) { return begin_login(gui, std::move(b), false); }, httpServer);
     zeroconfAuth->registerHandlers();
     httpServer->listen();  // blocks, serving HTTP until the process exits
     return nullptr;
@@ -468,6 +468,9 @@ void wire_gui_controls(GUI *gui) {
             spircController->reloadAfterReconnect();
         }, spircController.get());
     };
+    mercuryManager->loginRefused = []() {
+        mercuryManager->runLater(0, [] { spircController->signOut(); }, spircController.get());
+    };
 }
 
 // Spotify retired the keymaster Mercury token endpoint (it now answers
@@ -636,9 +639,6 @@ void load_config(GUI *gui) {
             apply();
         }
     };
-}
-
-// The credentials an earlier login saved, or nullptr.
     gui->level_loudness = configMan->levelLoudness.load();
     gui->loudnessCallback = [gui](bool on) {
         gui->level_loudness = on;
@@ -650,6 +650,9 @@ void load_config(GUI *gui) {
             configMan->save();
         }
     };
+}
+
+// The credentials an earlier login saved, or nullptr.
 std::shared_ptr<LoginBlob> load_saved_login() {
     std::string json;
     file->readFile(CREDENTIALS_FILE_NAME, json);

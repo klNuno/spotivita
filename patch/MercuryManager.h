@@ -116,6 +116,9 @@ public:
   ~MercuryManager();
   std::atomic<bool> isRunning = false;
   voidCallback reconnectedCallback;
+  // Receive thread: Spotify refused the login several times in a row, and no
+  // new link is tried any more.
+  voidCallback loginRefused;
   // Whether the console has a network at all. Without one a new link is not
   // tried, and it is as soon as the network is back.
   std::function<bool()> networkUp;

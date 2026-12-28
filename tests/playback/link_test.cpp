@@ -225,6 +225,19 @@ int main() {
     sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
     CHECK_EQ(reconnected.load(), 9);
 
+    // Refused by one access point after the other: it says so once, and stops.
+    static std::atomic<int> told{0};
+    manager->loginRefused = [] { told++; };
+    const int tries = Server::tries;
+    Server::refuses = true;
+    Server::cut = true;
+    CHECK(within(5000, [] { return told == 1; }));
+    CHECK_EQ(Server::tries.load(), tries + 5);
+    sleepMs(7 * RECONNECTION_RETRY_MS);
+    CHECK_EQ(Server::tries.load(), tries + 5);
+    CHECK_EQ(told.load(), 1);
+    CHECK(!manager->isConnected());
+
     manager->stop();
-    return check_report("link", 5);
+    return check_report("link", 6);
 }

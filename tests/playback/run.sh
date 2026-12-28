@@ -81,6 +81,16 @@ cp -r cspot/cspot/bell/include/platform "$track/"
 cp -r tests/playback/track/* "$track/"
 build_and_run track_test -I"$track" -include cstdint -include cstring tests/playback/track_test.cpp "$track"/*.cpp
 
+# What a phone posts to sign the console in, without its cryptography.
+pairing="$out/pairing"
+mkdir -p "$pairing"
+cp patch/{LoginBlob,ZeroconfAuthenticator}.* patch/bell/Task.h tests/playback/stubs/{Logger,BellLogger}.h \
+   cspot/cspot/{include,src}/Utils.* cspot/cspot/include/ConstantParameters.h cspot/cspot/bell/include/{BaseHTTPServer,JSONObject}.h \
+   cspot/cspot/bell/src/JSONObject.cpp cspot/cspot/bell/cJSON/cJSON.* "$pairing/"
+cp -r tests/playback/pairing/* "$pairing/"
+build_and_run phone_login_test -I"$pairing" -include BellLogger.h -include cstdint -include cstring tests/playback/phone_login_test.cpp \
+    "$pairing"/*.cpp "$pairing/cJSON.c"
+
 # The connection itself, over a pair of sockets.
 wire="$out/wire"
 mkdir -p "$wire"

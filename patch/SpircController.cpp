@@ -194,7 +194,7 @@ void SpircController::showIssue(const spotivita::PlaybackIssue &issue) {
 }
 
 void SpircController::clearIssue() {
-    if (!issueShown) return;
+    if (!issueShown || signedOut) return;
     showIssue(spotivita::PlaybackIssue());
 }
 
@@ -733,7 +733,18 @@ void SpircController::showLoading(uint32_t position_ms, bool isPaused, bool agai
     loadedAtMs = MercuryManager::monotonicMs();
 }
 
+// The song that plays is often whole in memory: it goes on.
+void SpircController::signOut() {
+    signedOut = true;
+    if (loading) loadTrack(loadPositionMs, pausedWhileLoading, true);
+    else showIssue(spotivita::makeIssue(spotivita::PlaybackIssue::Kind::SignedOut, {}));
+}
+
 void SpircController::loadTrack(uint32_t position_ms, bool isPaused, bool again) {
+    if (signedOut) {
+        stopOnFailure(spotivita::stoppedIssue(spotivita::makeIssue(spotivita::PlaybackIssue::Kind::SignedOut, {})));
+        return;
+    }
     showLoading(position_ms, isPaused, again);
     std::function<void()> loadedLambda = [this, position_ms]() {
         // Loading finished, notify that playback started. The last pause or

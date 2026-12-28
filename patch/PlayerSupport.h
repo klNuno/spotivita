@@ -164,6 +164,7 @@ struct PlaybackIssue {
         Unavailable,      // this track has no playable file: skipped
         StreamFailed,     // this track could not be decoded: skipped
         TooManyFailures,  // several tracks in a row failed: stopped
+        SignedOut,        // the login is refused: nothing more can load
     };
     Kind kind = Kind::None;
     uint16_t code = 0;        // key error code, kKeyTimeoutCode for a timeout
@@ -198,6 +199,8 @@ inline std::string issueMessage(const PlaybackIssue &issue) {
                               : "This song could not be played.";
     case PlaybackIssue::Kind::TooManyFailures:
         return "Several songs in a row could not be played. Playback stopped.";
+    case PlaybackIssue::Kind::SignedOut:
+        return "Spotify refused to sign in again. Close Spotivita, then open it to sign in.";
     }
     return "";
 }

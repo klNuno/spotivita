@@ -97,6 +97,11 @@ replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
            MdnsPacket.h)
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
            ApResolve.cpp)
+# A forged or damaged login from the network was sliced with sizes read out of it.
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           LoginBlob.cpp)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           LoginBlob.h)
 # TCPSocket.h includes <sys/ioctl.h> (absent on Vita); guarded copy.
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
            TCPSocket.h)
@@ -168,16 +173,16 @@ replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
 # of stalling silently when a track lacks the configured one.
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
            SpotifyTrack.cpp)
-# TrackInfo carries the track gid, so the app can open its album and artists.
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
-           SpotifyTrack.h)
-# Which accounts a country restriction is about.
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/protobuf
 # The setting of the same loudness for every song.
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
            ConfigJSON.cpp)
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
            ConfigJSON.h)
+# TrackInfo carries the track gid, so the app can open its album and artists.
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           SpotifyTrack.h)
+# Which accounts a country restriction is about.
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/protobuf
            metadata.proto
            metadata.options)
 # Why an answer is empty: no such song, or a server to ask again.
