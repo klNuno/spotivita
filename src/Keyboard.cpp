@@ -1,7 +1,10 @@
 #include "Keyboard.h"
 
+#include <psp2/apputil.h>
+#include <psp2/common_dialog.h>
 #include <psp2/kernel/clib.h>
 #include <psp2/ime_dialog.h>
+#include <psp2/system_param.h>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -14,6 +17,21 @@ static bool running = false;
 static uint16_t buffer[SCE_IME_DIALOG_MAX_TEXT_LENGTH + 1];
 static std::u16string title_u16;
 static std::function<void(const std::string &)> callback;
+
+// System dialogs speak English and confirm with cross unless told what the
+// console is set to. Input::init has opened AppUtil by then.
+static void wearSystemSettings() {
+    static bool worn = false;
+    if (worn) return;
+    int language = SCE_SYSTEM_PARAM_LANG_ENGLISH_US, enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+    sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &language);
+    sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &enter);
+    SceCommonDialogConfigParam config;
+    sceCommonDialogConfigParamInit(&config);
+    config.language = static_cast<SceSystemParamLang>(language);
+    config.enterButtonAssign = static_cast<SceSystemParamEnterButtonAssign>(enter);
+    worn = sceCommonDialogSetConfigParam(&config) >= 0;
+}
 
 bool Open(const std::string &title, const std::string &initial,
           std::function<void(const std::string &)> onDone) {
@@ -29,6 +47,7 @@ bool Open(const std::string &title, const std::string &initial,
                                                               : SCE_IME_DIALOG_MAX_TEXT_LENGTH;
     memcpy(buffer, init16.data(), n * sizeof(char16_t));
 
+    wearSystemSettings();
     SceImeDialogParam param;
     sceImeDialogParamInit(&param);
     param.supportedLanguages = 0;   // every language the system offers

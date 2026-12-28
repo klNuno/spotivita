@@ -7,6 +7,9 @@ ux0:data/cspot/loopback present). One command per call, or several with ';':
   vitactl.py [--host H] state
   vitactl.py tap 700 200
   vitactl.py swipe 700 450 700 150 [frames]
+  vitactl.py rear off|scroll|gestures      (what the panel under the console does)
+  vitactl.py rear 1000 300 1000 700 0 300  (a finger under it: from, to, when it lands and how long
+                                   it stays in ms, on a 1920x1088 panel; six more numbers a finger)
   vitactl.py press start          (cross circle square triangle up down left right l r start select, '+' joins)
   vitactl.py ui search daft punk  (tab NAME, search Q, open N, folder N, back, play N, quality 96|160|320, refresh, toast TEXT, screen login|playback)
   vitactl.py shot out.png         (BMP from the device, converted to PNG when Pillow is present;

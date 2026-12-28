@@ -5,6 +5,7 @@
 
 #include "AudioOutputQueue.h"
 #include "AudioSink.h"
+#include "PortRecovery.h"
 
 // Plays 44.1 kHz stereo s16 PCM on the Vita's BGM audio port.
 //
@@ -22,7 +23,7 @@ class VitaAudioSink : public AudioSink {
     // ring is flushed meanwhile.
     void feedPCMFrames(const uint8_t *buffer, size_t bytes) override;
     void volumeChanged(uint16_t volume) override;
-    // Stops or resumes output at once; the queued audio waits.
+    // Stops or resumes output, with a short fade; the queued audio waits.
     void setPaused(bool paused);
     // Drops the queued PCM (skip, seek, another device taking over).
     void flush();
@@ -33,9 +34,16 @@ class VitaAudioSink : public AudioSink {
  private:
     static void *outputThread(void *self);
     void runOutput();
+    void play(const uint8_t *block);
+    void openPort();
+    void acquireBackground();
+    void applyVolume();
 
     AudioOutputQueue queue_;
-    int port_ = -1;
+    // The output thread opens the port again when it fails; the others read it.
+    std::atomic<int> port_{-1};
+    std::atomic<int> level_;
+    PortRecovery recovery_, background_;
     bool muted_ = false;
     std::atomic<bool> threadRunning_{false};
 };

@@ -1,6 +1,11 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
+
+#include "RearTouch.h"
+
+struct ImVec2;
 
 // Input layer between the Vita hardware and ImGui, replacing the imgui-vita
 // touch emulation. That emulation only turned a touch into a click when the
@@ -42,6 +47,18 @@ uint32_t pressed();
 bool displayShortcut();
 bool playerShortcut();
 
+// -1 when a finger that went down between the corners a and b was swiped to the
+// left this frame, 1 to the right, else 0. That finger then taps nothing. Call
+// it on each frame the rectangle is drawn: it also says who wants swipes.
+int swiped(const ImVec2 &a, const ImVec2 &b);
+
+// The panel under the console: what it does, kept from one start to the next.
+// Scroll moves the page shown, Gestures also tells the gestures. GUI thread.
+RearMode rearTouch();
+void setRearTouch(RearMode mode);
+// The one that ended this frame.
+RearGesture rearGesture();
+
 // The system's cancel button (circle, or cross on Japanese consoles) went
 // down this frame.
 bool back_pressed();
@@ -50,5 +67,15 @@ bool back_pressed();
 void inject_tap(int x, int y);
 void inject_swipe(int x1, int y1, int x2, int y2, int frames);
 void inject_buttons(uint32_t buttons);
+
+// A finger under the console, from one point of its 1920x1088 panel to
+// another: when it lands and how long it stays, in ms.
+struct RearStroke {
+    float x1, y1, x2, y2;
+    uint32_t from, ms;
+};
+// Debug server, on the GUI thread. Plays them in place of the panel, which has
+// to be on. False when it is off.
+bool inject_rear(std::vector<RearStroke> strokes);
 
 }  // namespace Input
