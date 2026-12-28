@@ -13,6 +13,7 @@
 #include "PlayerModel.h"
 #include "PlayerSupport.h"
 #include "Screen.h"
+#include "ScreenOff.h"
 #include "Utils.h"
 
 class GUI {
@@ -27,6 +28,7 @@ class GUI {
     // whole system (other apps crash, shutdown hangs). The watchdog flips this on
     // real background/foreground transitions afterwards.
     std::atomic<bool> paused{false};
+    ScreenOff screenOff;
     ImFont *font = nullptr;
     ImFont *font_bold = nullptr;
     ImFont *small_icon_font = nullptr;   // 24 px: row art, device icons
