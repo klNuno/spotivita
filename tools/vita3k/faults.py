@@ -58,9 +58,10 @@ if __name__ == "__main__":
         markers, live = probe(case)
         if case == "network" and (not live or "network status 0" not in markers):
             raise SystemExit("Local connection failure did not recover")
-        expected = {"null": "Invalid write at 0x0 ", "memory": "0x80024302", "gxm": "0x805B0007"}
+        # Outside a scene: 6 in the SDK and Vita3K 4805, 7 in Vita3K 4555.
+        expected = {"null": "Invalid write at 0x0 ", "memory": "0x80024302", "gxm": "0x805B000[67]"}
         log = (OUT / ("fault-" + case + ".log")).read_text(errors="replace")
-        if case in expected and expected[case] not in log:
+        if case in expected and not re.search(expected[case], log):
             raise SystemExit(f"Missing guest fault: {expected[case]}")
     decode()
     print("PASS a song decoded with stack to spare")
