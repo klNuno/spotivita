@@ -37,7 +37,12 @@ Press square to expand the player using the buttons. The focus starts on
 Play. Down and confirm opens Queue. The display shortcut, square + SELECT,
 must leave the player layout unchanged.
 
-![Switching from the OLED queue to Aero and lyrics in Vita3K](../../docs/theme.gif)
+`showcase.py stills` and `showcase.py film` make the pictures and the clip of
+the project page, with a made-up library and sleeves drawn by `sleeves.py`.
+They land in `build/captures` as `page-*.png` and `demo.webp`: look at them,
+then copy them to `docs/`. The clip needs ffmpeg.
+
+![A tour of the player filmed in Vita3K](../../docs/demo.webp)
 
 PNG captures and logs go in `build/captures`. The harness fails ordinary
 runs on invalid guest accesses or GXM errors even if the UI still works.

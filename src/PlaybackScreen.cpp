@@ -2585,10 +2585,117 @@ void PlaybackScreen::seedCatalog() {
     searchLists[SEARCH_TRACKS] = {{track}, 1};
     searchStates[SEARCH_TRACKS] = LoadState::LOADED;
 }
+
+// The library of the project page: tools/vita3k/showcase.py writes the file
+// and leaves its made-up covers in both disk caches.
+bool PlaybackScreen::seedShowcase(size_t now) {
+    std::string text;
+    if (!read_file("ux0:data/cspot/showcase.json", &text)) return false;
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_Parse(text.c_str()), cJSON_Delete);
+    if (!root) return false;
+    auto field = [](const cJSON *o, const char *key) -> std::string {
+        const cJSON *v = cJSON_GetObjectItem(o, key);
+        return cJSON_IsString(v) && v->valuestring ? v->valuestring : "";
+    };
+    auto number = [](const cJSON *o, const char *key) {
+        const cJSON *v = cJSON_GetObjectItem(o, key);
+        return cJSON_IsNumber(v) ? v->valueint : 0;
+    };
+    auto items = [&](const cJSON *o, const char *key) {
+        ItemList out;
+        const cJSON *it = nullptr;
+        cJSON_ArrayForEach(it, cJSON_GetObjectItem(o, key)) {
+            CatalogItem item;
+            item.kind = static_cast<CatalogItem::Kind>(number(it, "kind"));
+            item.uri = field(it, "uri");
+            item.name = field(it, "name");
+            item.subtitle = field(it, "sub");
+            item.imageUrl = field(it, "image");
+            item.durationMs = number(it, "ms");
+            item.album = {field(it, "album_uri"), field(it, "album")};
+            item.artists = {{field(it, "artist_uri"), field(it, "artist")}};
+            out.items.push_back(std::move(item));
+        }
+        out.total = static_cast<int>(out.items.size());
+        return out;
+    };
+    auto rows = [&](const ItemList &songs) {
+        std::vector<TrackRow> out;
+        for (const auto &s : songs.items) {
+            out.push_back({s.name, s.subtitle, s.album.name, s.uri, static_cast<uint32_t>(out.size()), s.durationMs});
+        }
+        return out;
+    };
+    const ItemList songs = items(root.get(), "songs");
+    if (now >= songs.items.size()) return false;
+    queueUris.clear();
+    queueNames.clear();
+    for (const auto &s : songs.items) {
+        queueUris.push_back(s.uri);
+        queueNames[s.uri] = {s.name, s.subtitle, s.durationMs, s.imageUrl};
+        songCovers.learn(s.uri, s.imageUrl);
+    }
+    if (playlists.size() == 1) {
+        std::vector<Playlist> lists;
+        std::vector<LibraryEntry> order;
+        const cJSON *it = nullptr;
+        cJSON_ArrayForEach(it, cJSON_GetObjectItem(root.get(), "lists")) {
+            Playlist list;
+            list.name = field(it, "name");
+            list.uri = field(it, "uri");
+            list.imageUrl = field(it, "image");
+            list.subtitle = field(it, "sub");
+            list.external = !list.subtitle.empty();
+            if (list.external) list.artists = {{field(it, "artist_uri"), field(it, "artist")}};
+            list.tracks = rows(items(it, "songs"));
+            list.tracksState = LoadState::LOADED;
+            list.picture.known = true;
+            if (!list.external) order.push_back({false, static_cast<int>(lists.size())});
+            lists.push_back(std::move(list));
+        }
+        setLibrary({}, std::move(lists), std::move(order));
+        playlists[0].tracks = rows(songs);
+        playlists[0].tracksState = LoadState::LOADED;
+        libraryState = LoadState::LOADED;
+        const cJSON *who = cJSON_GetObjectItem(root.get(), "artist");
+        ArtistView &page = artists[field(who, "uri")];
+        page.state = LoadState::LOADED;
+        page.info.uri = field(who, "uri");
+        page.info.name = field(who, "name");
+        page.info.imageUrl = field(who, "image");
+        page.info.monthlyListeners = number(who, "listeners");
+        page.info.sections[AS_POPULAR] = items(who, "popular");
+        page.info.sections[AS_ALBUMS] = items(who, "albums");
+        page.info.sections[AS_RELATED] = items(who, "related");
+        const cJSON *found = cJSON_GetObjectItem(root.get(), "search");
+        searchQuery = field(found, "query");
+        const char *kinds[SEARCH_KINDS] = {"songs", "artists", "albums", "playlists"};
+        for (int k = 0; k < SEARCH_KINDS; k++) {
+            searchLists[k] = items(found, kinds[k]);
+            searchStates[k] = LoadState::LOADED;
+        }
+    }
+    const CatalogItem &song = songs.items[now];
+    const cJSON *play = cJSON_GetArrayItem(cJSON_GetObjectItem(root.get(), "songs"), static_cast<int>(now));
+    gui->player.setTrack(song.name, song.album.name, song.subtitle, field(play, "cover"), song.durationMs, song.uri);
+    gui->player.setIssue("", false);
+    gui->player.setLoading(false);
+    gui->player.setPosition(number(play, "at"));
+    gui->player.setPaused(false);
+    queueNext = queueUris.size();
+    nowLinks = {song.uri, song.name, song.subtitle, song.album, song.artists, LoadState::LOADED};
+    lyricsUri = song.uri;
+    lyrics = Lyrics::parse(field(play, "lyrics"));
+    lyricsState = LoadState::LOADED;
+    return true;
+}
 #endif
 
 bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg) {
 #ifdef SPOTIVITA_DEVKIT
+    if (cmd == "showcase" && loopback_mode() && !gui->api.has_token()) {
+        return seedShowcase(static_cast<size_t>(atoi(arg.c_str())));
+    }
     if (cmd == "fixture" && loopback_mode() && !gui->api.has_token()) {
         const std::string uri = "spotify:track:0000000000000000000001";
         gui->player.setTrack("Clear Water", "Tidal Pool", "夜空 • 蓝海 • 서울", "", 185000, uri);
