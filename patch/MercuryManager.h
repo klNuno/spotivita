@@ -164,6 +164,9 @@ public:
   // a silence of the whole link counts for nothing, timeoutHandler has it.
   uint64_t unansweredMs(uint64_t askedMs) const;
   void reconnect();
+  // Spotivita: asks for something small, so that a link that died in silence
+  // while the console slept owes an answer. timeoutHandler() has it from there.
+  void checkLink();
   // Spotivita devkit: shuts the AP socket down, as a Wi-Fi loss would, or with
   // writeOnly makes the next send fail. False while a reconnect runs.
   bool dropLink(bool writeOnly = false);

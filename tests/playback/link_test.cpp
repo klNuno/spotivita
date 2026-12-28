@@ -208,6 +208,22 @@ int main() {
     CHECK_EQ(refused.load(), 2);
     CHECK_EQ(reconnected.load(), 8);
 
+    // Nothing is owed: a link that died while the console slept looks fine
+    // until something is asked.
+    networkAnswers = true;
+    manager->updateQueue(1);
+    sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
+    CHECK_EQ(reconnected.load(), 8);
+    manager->checkLink();
+    CHECK(within(AUDIOCHUNK_TIMEOUT_MS + 1000, [] { return reconnected == 9; }));
+    // One that answers stays, and the song that plays with it.
+    manager->checkLink();
+    Server::answers = true;
+    CHECK(within(1000, [] { return !Server::answers; }));
+    manager->updateQueue(100);
+    sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
+    CHECK_EQ(reconnected.load(), 9);
+
     manager->stop();
-    return check_report("link", 4);
+    return check_report("link", 5);
 }

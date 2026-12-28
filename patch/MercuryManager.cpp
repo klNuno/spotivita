@@ -341,6 +341,13 @@ void MercuryManager::reconnect()
     }
 }
 
+void MercuryManager::checkLink()
+{
+    mercuryCallback unused = [](std::unique_ptr<MercuryResponse>) {};
+    // No such song. "Not found" is an answer like another.
+    this->execute(MercuryType::GET, "hm://metadata/3/track/00000000000000000000000000000000", unused);
+}
+
 bool MercuryManager::dropLink(bool writeOnly)
 {
     std::unique_lock<std::mutex> guard(this->sessionMutex, std::try_to_lock);
