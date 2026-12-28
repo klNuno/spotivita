@@ -217,7 +217,8 @@ void rememberFiles(const std::string &uri, const std::string &msg, const TrackMe
     for (auto &f : pbLenFields(all, 12)) {
         auto id = pbLenFields(f, 1);
         const uint64_t format = pbVarintField(f, 2);
-        if (!id.empty() && format < song.files.size()) song.files[format].assign(id[0].first, id[0].first + id[0].second);
+        if (id.empty() || format >= song.files.size()) continue;
+        song.files[format].assign(id[0].first, id[0].first + id[0].second);
     }
     if (song.file(2).empty()) return;
     song.name = meta.name;
