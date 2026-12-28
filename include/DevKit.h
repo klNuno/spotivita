@@ -22,7 +22,12 @@ class GUI;
 //                                              ux0:data/cspot/ap_override, read on each
 //                                              connection, can keep the AP unreachable)
 //   relaunch                  -> OK, then the app restarts from app0:eboot.bin
+//                                              (Vita3K only: a console says C1-2697-4)
 //   quit                      -> OK, then the app exits
+//
+// Without a network: the same commands in ux0:data/cspot/script.txt, taken once at
+// launch, with "wait MS" between them. "> COMMAND" and its answer go to script.out.
+// After "quit" the next launch takes the rest.
 namespace DevKit {
 
 void start(GUI *gui);
