@@ -1,0 +1,131 @@
+// The real Player and SpotifyTrack, between a link and a decoder held by the
+// test: which song loads, which one is prepared, and what a refusal does.
+#include <chrono>  // NOLINT
+#include <functional>
+#include <memory>
+#include <thread>  // NOLINT
+#include <vector>
+
+#include "../check.h"
+#include "ConfigJSON.h"
+#include "Player.h"
+
+std::shared_ptr<ConfigJSON> configMan = std::make_shared<ConfigJSON>();
+
+namespace {
+
+struct Silence : AudioSink {
+    Silence() { softwareVolumeControl = false; }
+    void feedPCMFrames(const uint8_t *, size_t) override {}
+};
+
+// A song in the catalogue.
+struct Song {
+    pb_bytes_array_t gid = {1, {9}};
+    pb_bytes_array_t fileId = {1, {32}};
+    AudioFile file = {&fileId, AudioFormat_OGG_VORBIS_320};
+    Track track = {};
+
+    Song() {
+        track.gid = &gid;
+        track.duration = 200000;
+        track.file_count = 1;
+        track.file = &file;
+        Wire::track = track;
+    }
+};
+
+struct Vita {
+    Song song;
+    std::shared_ptr<MercuryManager> link = std::make_shared<MercuryManager>();
+    Player player{link, std::make_shared<Silence>()};
+    int started = 0, ended = 0, advanced = 0;
+    std::vector<spotivita::TrackFailure> failures;
+
+    Vita() {
+        ChunkedAudioStream::opened = 0;
+        ChunkedAudioStream::last = nullptr;
+        ChunkedAudioStream::decodeMs = 0;
+        ChunkedAudioStream::ends = StreamEnd::None;
+        player.endOfFileCallback = [this]() { ended++; };
+        player.trackAdvanced = [this](const std::vector<uint8_t> &, const TrackInfo &, bool) { advanced++; };
+        player.trackFailed = [this](const spotivita::TrackFailure &failure) { failures.push_back(failure); };
+    }
+    ~Vita() { player.stop(); }
+
+    static std::shared_ptr<TrackReference> songNumber(uint8_t number) {
+        auto reference = std::make_shared<TrackReference>();
+        reference->gid = {number};
+        return reference;
+    }
+    void load(uint8_t number, uint32_t positionMs = 0) {
+        std::function<void()> loaded = [this]() { started++; };
+        player.handleLoad(songNumber(number), loaded, positionMs, false);
+    }
+    // Song `number` loads and decodes.
+    void play(uint8_t number) {
+        load(number);
+        link->answerMetadata();
+        link->giveKeys();
+        CHECK(until([this]() { return !player.isIdle(); }));
+    }
+    // The player thread works meanwhile.
+    bool until(const std::function<bool()> &done) {
+        for (int i = 0; i < 5000; i++) {
+            link->pass();
+            if (done()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+    void refuseEveryKey(uint16_t code) {
+        for (int i = 0; i < 20 && link->keyWanted(); i++) {
+            link->refuseKeys(code);
+            link->pass(15000);
+        }
+        CHECK(!link->keyWanted());
+    }
+};
+
+void aPreparationThatFailedIsForgotten() {
+    Vita vita;
+    vita.play(1);
+    vita.player.preload(Vita::songNumber(2));
+    vita.link->answerMetadata();
+    vita.refuseEveryKey(2);
+
+    // Keys come again by the time the song is due.
+    vita.load(2);
+    vita.link->answerMetadata();
+    vita.link->giveKeys();
+    vita.link->pass();
+    CHECK(vita.failures.empty());
+    CHECK_EQ(vita.started, 2);
+}
+
+void aPreparationWhoseFileDoesNotOpenIsNotPlayed() {
+    Vita vita;
+    vita.play(1);
+    vita.player.preload(Vita::songNumber(2));
+    vita.link->answerMetadata();
+    vita.link->giveKeys();
+    ChunkedAudioStream::last->byteStream->broken = true;
+
+    ChunkedAudioStream::ends = StreamEnd::Finished;
+    CHECK(vita.until([&]() { return vita.ended + vita.advanced > 0; }));
+    CHECK_EQ(vita.ended, 1);
+    vita.play(2);
+    CHECK_EQ(ChunkedAudioStream::opened.load(), 3);
+    CHECK(vita.failures.empty());
+}
+
+}  // namespace
+
+int main() {
+    void (*const tests[])() = {
+        aPreparationThatFailedIsForgotten,
+        aPreparationWhoseFileDoesNotOpenIsNotPlayed,
+    };
+    for (auto test : tests) test();
+    return check_report("track_test", sizeof(tests) / sizeof(tests[0]));
+}

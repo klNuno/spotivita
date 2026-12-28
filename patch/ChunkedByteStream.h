@@ -106,6 +106,8 @@ public:
     void abort();
     // A range kept failing: the bytes read so far are not the whole file.
     bool lost() const { return lostChunk; }
+    // The opening gave up: there is nothing to read.
+    bool failed() const { return state == State::Failed; }
 
     void setEnableLoadAhead(bool loadAhead);
 

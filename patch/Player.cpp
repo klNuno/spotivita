@@ -11,12 +11,19 @@ bool loadReady(SpotifyTrack &track)
     return track.loaded;
 }
 
+// A preload that gave up. The reason may be over by the time its song is due:
+// it is then loaded afresh.
+bool broken(SpotifyTrack &track)
+{
+    return track.failed || (track.audioStream != nullptr && track.audioStream->byteStream->failed());
+}
+
 // A preload plays at the end of the current track only with its key and
 // stream ready; otherwise the end of file loads the next track the usual way,
 // and handleLoad still adopts this preload.
 bool preloadReady(SpotifyTrack &track)
 {
-    return track.loaded && track.keyReady && !track.failed;
+    return track.loaded && track.keyReady && !broken(track);
 }
 
 }  // namespace
@@ -364,7 +371,7 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
     SpotifyTrack *adopted = nullptr;
     if (position_ms == 0 && !gid.empty())
     {
-        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid; });
+        adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid && !broken(t); });
     }
     delete this->slots.takePreload();
 
@@ -414,11 +421,7 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
         {
             track->trackInfoReceived = this->trackChanged;
         }
-        if (track->failed)
-        {
-            reportFailure(track, track->lastFailure);
-        }
-        else if (track->keyReady)
+        if (track->keyReady)
         {
             track->loadedTrackCallback();
         }

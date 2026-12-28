@@ -68,6 +68,16 @@ cp patch/SpircController.* patch/PlayerSupport.h cspot/cspot/{include,src}/{Play
 cp -r tests/playback/spirc/* "$spirc/"
 build_and_run spirc_test -I"$spirc" -include cstdint -include cstring tests/playback/spirc_test.cpp "$spirc"/*.cpp
 
+# The real Player and SpotifyTrack, between that link and a decoder.
+track="$out/track"
+mkdir -p "$track/platform"
+cp patch/Player.* patch/SpotifyTrack.* patch/PlayerSupport.h patch/bell/{Task.h,WrappedSemaphore.cpp} \
+   tests/playback/stubs/{Logger,Crypto}.h cspot/cspot/{include,src}/Utils.* cspot/cspot/include/ConstantParameters.h \
+   cspot/cspot/bell/include/AudioSink.h "$track/"
+cp -r cspot/cspot/bell/include/platform "$track/"
+cp -r tests/playback/track/* "$track/"
+build_and_run track_test -I"$track" -include cstdint -include cstring tests/playback/track_test.cpp "$track"/*.cpp
+
 # The connection itself, over a pair of sockets.
 wire="$out/wire"
 mkdir -p "$wire"
