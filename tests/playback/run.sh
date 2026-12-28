@@ -11,6 +11,7 @@ trap 'rm -rf "$out"' EXIT
 cxx="${CXX:-g++} -std=c++17"
 only=${1:-}
 jobs=()
+objects=()
 
 # A test that hangs is a failure, not a stuck build.
 one() {
@@ -116,6 +117,17 @@ cp patch/bell/tremor/* "$tremor/"
 rm "$tremor/ivorbisfile_example.c"
 cxx="${CC:-gcc} -x c -std=gnu11" \
     build_and_run vorbis_test -w -fno-sanitize=shift,signed-integer-overflow -I"$tremor" tests/playback/vorbis_test.c "$tremor"/*.c -x none -lm
+
+# The two together. The decoder is C: compiled apart.
+stream="$out/stream"
+mkdir -p "$stream"
+cp patch/ChunkedAudioStream.* "$src/"
+for file in "$tremor"/*.c; do
+    ${CC:-gcc} -std=gnu11 -w -g -O1 -fPIC -I"$tremor" -c "$file" -o "$stream/$(basename "$file" .c).o" & objects+=($!)
+done
+wait "${objects[@]}"
+build_and_run stream_test -I"$src" -I"$tremor" -include cstdint -include cstring tests/playback/stream_test.cpp \
+    "$src"/{ChunkedAudioStream,AudioChunk,AudioChunkManager,ChunkedByteStream,WrappedSemaphore,Utils}.cpp "$stream"/*.o
 
 failed=0
 for job in "${jobs[@]}"; do

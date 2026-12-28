@@ -1,6 +1,7 @@
 #include "ChunkedAudioStream.h"
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include "Logger.h"
 
 // Decode errors in a row before the stream counts as broken.
@@ -14,7 +15,8 @@ static size_t vorbisReadCb(void *ptr, size_t size, size_t nmemb, ChunkedAudioStr
     while (readSize < nmemb * size && self->byteStream->position() < self->byteStream->size()) {
         size_t n = self->byteStream->read((uint8_t *) ptr + readSize, (size * nmemb) - readSize);
         if (n == 0) {
-            break;  // chunk lost for good: a short read, not a busy loop
+            errno = EIO;   // lost for good or skipped: the decoder would take a short read for the end of the file
+            break;
         }
         readSize += n;
     }
