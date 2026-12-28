@@ -12,6 +12,7 @@
 #include "TrackReference.h"
 #include "NanoPBHelper.h"
 #include "PlayerSupport.h"
+#include "SongFiles.h"
 #include "protobuf/metadata.pb.h"
 #include <cassert>
 #include <atomic>
@@ -39,7 +40,9 @@ private:
     std::shared_ptr<MercuryManager> manager;
     void trackInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
     void episodeInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
+    void askMetadata();
     void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused);
+    void takeKey(const std::vector<uint8_t> &key);
     void sendKeyRequest();
     void openStream();
     void onAudioKey(bool success, const std::vector<uint8_t> &res);
@@ -51,6 +54,11 @@ private:
     std::vector<uint8_t> fileId;
     std::vector<uint8_t> currentChunkData;
     std::vector<uint8_t> currentChunkHeader;
+
+    // Arguments of the load, for the metadata when it is asked for later.
+    const bool isEpisode;
+    const uint32_t startPositionMs;
+    const bool startPaused;
 
     // Argument of the key request, kept for its retries.
     std::vector<uint8_t> keyTrackId;
@@ -77,6 +85,8 @@ public:
     // Kept for a preloaded track, which reports it only once it plays.
     TrackInfo info;
     std::atomic<bool> hasInfo{false};
+    // Started on file ids known from before (songFiles()).
+    std::atomic<bool> oldIds{false};
     // Decoder progress, for the gapless preload (player thread).
     std::atomic<uint32_t> durationMs{0};
     std::atomic<uint32_t> positionBaseMs{0};

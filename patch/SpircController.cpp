@@ -138,6 +138,7 @@ void SpircController::onGaplessAdvance(const std::vector<uint8_t> &gid, const Tr
     }
     state->setPlaybackState(wasPaused ? PlaybackState::Paused : PlaybackState::Playing);
     state->updatePositionMs(0);
+    loadPositionMs = 0;
     clearIssue();
 
     cancelTransition();
@@ -218,7 +219,11 @@ void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
     case spotivita::TrackFailureKind::KeyDenied:
     case spotivita::TrackFailureKind::Unavailable:
     case spotivita::TrackFailureKind::StreamFailed:
-        break;
+        if (!failure.oldIds) break;
+        // Its file has another id by now: from the start of its load.
+        loadTrack(loadPositionMs, isPaused());
+        notify();
+        return;
     }
 
     const bool denied = failure.kind == spotivita::TrackFailureKind::KeyDenied;

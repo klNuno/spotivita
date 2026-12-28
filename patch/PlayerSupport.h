@@ -32,6 +32,7 @@ struct TrackFailure {
     uint16_t code = 0;        // access point key error code, kKeyTimeoutCode for a timeout
     int attempt = 0;          // key requests sent so far
     uint32_t retryInMs = 0;   // KeyRetrying: delay before the next request
+    bool oldIds = false;      // StreamFailed: of a file known from before, which is now forgotten
 };
 
 // Delay before the next audio key request after `failures` failed requests in

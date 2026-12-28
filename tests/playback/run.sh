@@ -71,7 +71,7 @@ build_and_run spirc_test -I"$spirc" -include cstdint -include cstring tests/play
 # The real Player and SpotifyTrack, between that link and a decoder.
 track="$out/track"
 mkdir -p "$track/platform"
-cp patch/Player.* patch/SpotifyTrack.* patch/PlayerSupport.h patch/bell/{Task.h,WrappedSemaphore.cpp} \
+cp patch/Player.* patch/SpotifyTrack.* patch/PlayerSupport.h patch/SongFiles.h patch/bell/{Task.h,WrappedSemaphore.cpp} \
    tests/playback/stubs/{Logger,Crypto}.h cspot/cspot/{include,src}/Utils.* cspot/cspot/include/ConstantParameters.h \
    cspot/cspot/bell/include/AudioSink.h "$track/"
 cp -r cspot/cspot/bell/include/platform "$track/"

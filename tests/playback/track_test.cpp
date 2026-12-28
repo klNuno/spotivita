@@ -9,6 +9,7 @@
 #include "../check.h"
 #include "ConfigJSON.h"
 #include "Player.h"
+#include "SongFiles.h"
 
 std::shared_ptr<ConfigJSON> configMan = std::make_shared<ConfigJSON>();
 
@@ -43,6 +44,7 @@ struct Vita {
     std::vector<spotivita::TrackFailure> failures;
 
     Vita() {
+        for (uint8_t i = 1; i < 10; i++) spotivita::songFiles().forget({i});   // of the test before
         ChunkedAudioStream::opened = 0;
         ChunkedAudioStream::last = nullptr;
         ChunkedAudioStream::decodeMs = 0;
@@ -227,6 +229,109 @@ void aKeyRefusedAheadIsNotAskedAgain() {
     CHECK_EQ(vita.link->keysAsked, asked + 1);
 }
 
+spotivita::SongFiles listed() {
+    spotivita::SongFiles song;
+    song.name = "From a list";
+    song.durationMs = 180000;
+    song.files = {{{96}, {160}, {}}};
+    return song;
+}
+
+void aSongOfAListStartsWithoutAQuestion() {
+    Vita vita;
+    std::string title;
+    vita.player.trackChanged = [&](TrackInfo &info) { title = info.name; };
+    spotivita::songFiles().remember({2}, listed());
+    vita.load(2);
+    CHECK_EQ(vita.link->metadataAsked, 0);
+    CHECK_EQ(vita.link->keysAsked, 1);
+    CHECK(vita.link->keyTrack == std::vector<uint8_t>{2});
+    CHECK(vita.link->keyFile == std::vector<uint8_t>{160});   // it has no 320
+    CHECK_EQ(title, "From a list");
+    vita.link->giveKeys();
+    CHECK_EQ(vita.started, 1);
+
+    // The same, prepared.
+    spotivita::songFiles().remember({3}, listed());
+    vita.player.preload(Vita::songNumber(3));
+    vita.link->giveKeys();
+    title.clear();
+    vita.load(3);
+    CHECK_EQ(title, "From a list");
+    CHECK_EQ(vita.started, 2);
+    CHECK_EQ(vita.link->metadataAsked, 0);
+    CHECK_EQ(vita.link->keysAsked, 2);
+}
+
+void aSongPlayedAgainAsksNothing() {
+    Vita vita;
+    vita.play(9);
+    CHECK_EQ(vita.link->metadataAsked + vita.link->keysAsked, 2);
+    vita.load(9);
+    CHECK_EQ(vita.started, 2);
+    vita.player.preload(Vita::songNumber(9));   // repeat one
+    ChunkedAudioStream::ends = StreamEnd::Finished;
+    CHECK(vita.until([&]() { return vita.advanced == 1; }));
+    CHECK_EQ(vita.link->metadataAsked + vita.link->keysAsked, 2);
+
+    // At another quality it is another file, with another key.
+    pb_bytes_array_t small = {1, {96}};
+    AudioFile files[2] = {vita.song.file, {&small, AudioFormat_OGG_VORBIS_96}};
+    Wire::track.file_count = 2;
+    Wire::track.file = files;
+    vita.play(8);
+    configMan->format = AudioFormat_OGG_VORBIS_96;
+    vita.load(8);
+    configMan->format = AudioFormat_OGG_VORBIS_320;
+    CHECK(vita.link->keyWanted() && vita.link->keyFile == std::vector<uint8_t>{96});
+
+    // The country is looked at each time.
+    Restriction here = {france, nullptr, 0, nullptr};
+    Wire::track = vita.song.track;
+    Wire::track.restriction_count = 1;
+    Wire::track.restriction = &here;
+    const int before = vita.link->metadataAsked;
+    vita.play(7);
+    vita.load(7);
+    CHECK_EQ(vita.link->metadataAsked, before + 2);
+}
+
+void oldFileIdsAreAskedForAgain() {
+    Vita vita;
+    // No key opens that file.
+    spotivita::songFiles().remember({2}, listed());
+    vita.load(2);
+    vita.link->refuseKeys(1);
+    CHECK_EQ(vita.link->metadataAsked, 1);
+    vita.link->answerMetadata();
+    CHECK(vita.link->keyFile == std::vector<uint8_t>{32});
+    vita.link->giveKeys();
+    CHECK_EQ(vita.started, 1);
+    CHECK(vita.failures.empty());
+
+    // The file is gone.
+    spotivita::songFiles().remember({3}, listed());
+    vita.load(3);
+    vita.link->giveKeys();
+    ChunkedAudioStream::ends = StreamEnd::OpenFailed;
+    CHECK(vita.until([&]() { return !vita.failures.empty(); }));
+    CHECK(vita.failures.back().oldIds);
+    vita.load(3);
+    CHECK_EQ(vita.link->metadataAsked, 2);
+    vita.link->answerMetadata();
+    vita.link->giveKeys();
+    ChunkedAudioStream::ends = StreamEnd::OpenFailed;
+    CHECK(vita.until([&]() { return vita.failures.size() == 2; }));
+    CHECK(!vita.failures.back().oldIds);   // it is no longer their fault
+
+    // Gone while it was prepared.
+    spotivita::songFiles().remember({4}, listed());
+    vita.player.preload(Vita::songNumber(4));
+    ChunkedAudioStream::last->byteStream->broken = true;
+    vita.load(4);
+    CHECK_EQ(vita.link->metadataAsked, 3);
+}
+
 }  // namespace
 
 int main() {
@@ -238,6 +343,9 @@ int main() {
         everyRestrictionOfTheAccountCounts,
         aRefusedKeyIsAskedTwiceAndNoMore,
         aKeyRefusedAheadIsNotAskedAgain,
+        aSongOfAListStartsWithoutAQuestion,
+        aSongPlayedAgainAsksNothing,
+        oldFileIdsAreAskedForAgain,
     };
     for (auto test : tests) test();
     return check_report("track_test", sizeof(tests) / sizeof(tests[0]));

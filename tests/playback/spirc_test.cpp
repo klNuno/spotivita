@@ -227,6 +227,17 @@ void theSongAfterAnUnplayableOneIsPrepared() {
     CHECK(round.plays(0));
 }
 
+void aSongWithOldFileIdsIsLoadedAgain() {
+    Vita vita(3, 1);
+    spotivita::TrackFailure failure;
+    failure.oldIds = true;
+    vita.player->idle = true;
+    vita.player->trackFailed(failure);
+    CHECK_EQ(vita.player->loads, 2);
+    vita.player->finishLoad();
+    CHECK(vita.plays(1));
+}
+
 // The player's word that a song ended comes after what was pressed meanwhile.
 void aSongThatEndsAsAButtonIsPressed() {
     Vita vita(3);
@@ -382,7 +393,8 @@ int main() {
                                nextOnTheLastSongStops, nextTwiceBeforeTheLastSongStopsToo,
                                theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver,
                                aSongThatFailsDuringAPauseStaysQuiet, aSongWhoseKeyIsRefusedIsSkipped,
-                               anAccountWithoutKeysIsTold, theSongAfterAnUnplayableOneIsPrepared, aSongThatEndsAsAButtonIsPressed,
+                               anAccountWithoutKeysIsTold, theSongAfterAnUnplayableOneIsPrepared,
+                               aSongWithOldFileIdsIsLoadedAgain, aSongThatEndsAsAButtonIsPressed,
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
                                theAccountHearsTheLastWordOnly};

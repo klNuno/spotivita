@@ -263,6 +263,8 @@ SpotifyTrack *Player::playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcm
     {
         spotivita::TrackFailure failure;
         failure.kind = spotivita::TrackFailureKind::StreamFailed;
+        failure.oldIds = track->oldIds && end == StreamEnd::OpenFailed;
+        if (failure.oldIds) spotivita::songFiles().forget(track->gid);
         post(id, [this, failure]() {
             if (this->trackFailed != nullptr) this->trackFailed(failure);
         });
@@ -346,6 +348,7 @@ void Player::preload(std::shared_ptr<TrackReference> trackReference)
         });
     };
     delete this->slots.swapPreload(track);
+    if (track->keyReady) track->loadedTrackCallback();
 }
 
 // Cspot thread, inside a callback of `track`. A failure that may pass leaves the
@@ -410,13 +413,16 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
     {
         adopted = this->slots.takePreloadIf([&gid](SpotifyTrack &t) { return t.gid == gid && !broken(t); });
     }
-    delete this->slots.takePreload();
+    if (SpotifyTrack *left = this->slots.takePreload())
+    {
+        if (left->oldIds && broken(*left)) spotivita::songFiles().forget(left->gid);
+        delete left;
+    }
 
     SpotifyTrack *track = adopted;
     if (track == nullptr)
     {
         track = new SpotifyTrack(this->manager, trackReference, position_ms, isPaused);
-        track->trackInfoReceived = this->trackChanged;
     }
     else
     {
@@ -447,20 +453,15 @@ void Player::handleLoad(std::shared_ptr<TrackReference> trackReference, std::fun
     // (use after free in the audio key callback).
     delete this->slots.swapLoad(track);
 
-    if (adopted != nullptr)
+    // Known already for a preload, or a song whose file was: see songFiles().
+    if (track->hasInfo)
     {
-        if (track->hasInfo)
-        {
-            TrackInfo info = track->info;
-            if (this->trackChanged != nullptr) this->trackChanged(info);
-        }
-        else
-        {
-            track->trackInfoReceived = this->trackChanged;
-        }
-        if (track->keyReady)
-        {
-            track->loadedTrackCallback();
-        }
+        TrackInfo info = track->info;
+        if (this->trackChanged != nullptr) this->trackChanged(info);
     }
+    else
+    {
+        track->trackInfoReceived = this->trackChanged;
+    }
+    if (track->keyReady) track->loadedTrackCallback();
 }

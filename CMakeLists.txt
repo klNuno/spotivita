@@ -137,6 +137,7 @@ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManager.cpp
 file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManager.h
           ${CMAKE_CURRENT_SOURCE_DIR}/patch/MercuryManagerSupport.h
           ${CMAKE_CURRENT_SOURCE_DIR}/patch/PlayerSupport.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/patch/SongFiles.h
           ${CMAKE_CURRENT_SOURCE_DIR}/patch/Player.h
           ${CMAKE_CURRENT_SOURCE_DIR}/patch/ChunkedAudioStream.h
      DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include)
