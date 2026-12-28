@@ -7,6 +7,7 @@
 const ImU32 COL_WHITE  = IM_COL32(255, 255, 255, 255);
 const ImU32 COL_CLEAR  = IM_COL32(0, 0, 0, 0);
 const ImU32 COL_DARK   = IM_COL32(18, 18, 18, 255);
+const ImU32 COL_LEAF   = IM_COL32(30, 215, 96, 255);    // Spotify's green
 const ImU32 COL_LIKED  = IM_COL32(80, 56, 200, 255);    // Liked Songs art
 
 // Each theme sets these (Theme.cpp).
@@ -15,6 +16,10 @@ inline ImU32 COL_GREENV, COL_ON;            // the accent, and text on it
 inline ImU32 COL_CARD, COL_ROW_HI;          // a button, the row under the finger
 inline ImU32 COL_TRACK;                     // of a scroll bar or a seek bar
 inline ImU32 COL_BLANK, COL_SIGN;           // no picture, and its note or disc
+inline ImU32 COL_PANEL, COL_GROUND;         // a page, and what is behind them
+inline ImU32 COL_TILE, COL_ROUND;           // a tile on a page, the disc behind the arrow back
+inline ImU32 COL_NOTE;                      // what went wrong with a song
+inline ImU32 COL_VEIL;                      // over the screen, behind a menu
 
 // Height of a list row with a subtitle or art.
 const float LIST_ROW_H = 60.0f;

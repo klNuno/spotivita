@@ -20,6 +20,8 @@ const int WATCH_STACK_SIZE = 0x80000;
 // Without a session for this long, what another device plays is anyone's guess:
 // a phone that stopped an hour ago held the player pane.
 const uint64_t STALE_US = 20ULL * 1000000ULL;
+// A session of this long was fine.
+const uint64_t HELD_US = 60ULL * 1000000ULL;
 // Longest sleep on a silent socket. Curl may hold bytes it does not show.
 const int LISTEN_MS = 1000;
 // A cluster with a long queue runs to a few hundred KB; anything past this is
@@ -122,8 +124,8 @@ void ConnectWatch::loop() {
         }
         uint64_t began = nowUs();
         bool ok = session();
-        // A session that held a while was fine; start the backoff over.
-        if (ok && nowUs() - began > 60ULL * 1000000ULL) failures = 0;
+        // Start the backoff over.
+        if (ok && nowUs() - began > HELD_US) failures = 0;
         failures = failures < 6 ? failures + 1 : 6;
         SceUInt pause = static_cast<SceUInt>(5 << (failures - 1)) * 1000 * 1000 / 2;
         if (sceKernelWaitSema(nap_, 1, &pause) >= 0) failures = 0;
@@ -133,9 +135,16 @@ void ConnectWatch::loop() {
 // One websocket connection, until it drops. False when it never connected.
 bool ConnectWatch::session() {
     setStatus("connecting");
+    if (hosts_.empty()) {
+        uint8_t *answer = nullptr;
+        const int size = download("https://apresolve.spotify.com/?type=dealer", &answer);
+        if (size > 0) hosts_.learn(std::string(reinterpret_cast<char *>(answer), size));
+        free(answer);
+    }
     CURL *c = curl_easy_init();
     if (c == NULL) return false;
-    std::string url = "wss://dealer.spotify.com/?access_token=" + api_->access_token();
+    const std::string host = hosts_.next();
+    std::string url = "wss://" + host + "/?access_token=" + api_->access_token();
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
     curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 2L);   // websocket, driven by curl_ws_*
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -144,13 +153,14 @@ bool ConnectWatch::session() {
     url.clear();
     if (rc != CURLE_OK) {
         // Never log the URL: it carries the token.
-        CSPOT_LOG(error, "connect watch: dealer connect failed: %s", curl_easy_strerror(rc));
+        CSPOT_LOG(error, "connect watch: %s connect failed: %s", host.c_str(), curl_easy_strerror(rc));
         setStatus(std::string("connect failed: ") + curl_easy_strerror(rc));
         curl_easy_cleanup(c);
         return false;
     }
     setStatus("connected");
-    CSPOT_LOG(info, "connect watch: dealer connected");
+    CSPOT_LOG(info, "connect watch: %s connected", host.c_str());
+    const uint64_t began = nowUs();
 
     std::string msg;
     DealerPulse pulse(nowUs());
@@ -191,6 +201,7 @@ bool ConnectWatch::session() {
     CSPOT_LOG(info, "connect watch: dealer closed (%s)", curl_easy_strerror(rc));
     setStatus(std::string("closed: ") + curl_easy_strerror(rc));
     curl_easy_cleanup(c);
+    if (nowUs() - began > HELD_US) hosts_.held(host);
     {
         std::lock_guard<std::mutex> g(mutex_);
         connectionId_.clear();

@@ -39,11 +39,15 @@ void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)
 
 // Keys refused, or given up for want of an answer.
 std::atomic<int> refused{0};
+std::atomic<int> keyAnswers{0};
 
 // What a button does: tells the other devices, asks for a key, runs a pass.
 void useButtons(MercuryManager *manager) {
     mercuryCallback answer = [](std::unique_ptr<MercuryResponse>) {};
-    audioKeyCallback key = [](bool ok, std::vector<uint8_t>) { refused += !ok; };
+    audioKeyCallback key = [](bool ok, std::vector<uint8_t>) {
+        refused += !ok;
+        keyAnswers++;
+    };
     mercuryParts parts({{1}});
     manager->execute(MercuryType::SEND, "hm://remote/user/someone/", answer, parts);
     manager->requestAudioKey({1}, {2}, key);
@@ -224,6 +228,27 @@ int main() {
     manager->updateQueue(100);
     sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
     CHECK_EQ(reconnected.load(), 9);
+
+    // Too many keys asked for: a rest for all of them, until one is given.
+    auto keyAnswer = [](int code) {
+        useButtons(manager);
+        const int before = refused, answers = keyAnswers;
+        Server::keyCode = code;
+        CHECK(within(1000, [&] {
+            manager->updateQueue(1);
+            return keyAnswers > answers;
+        }));
+        return refused - before;
+    };
+    CHECK_EQ(manager->keyRestMs(), 0u);
+    CHECK_EQ(keyAnswer(1), 1);
+    CHECK_EQ(manager->keyRestMs(), 0u);   // about that song alone
+    CHECK_EQ(keyAnswer(2), 1);
+    CHECK(manager->keyRestMs() > 500 && manager->keyRestMs() <= 1000);
+    CHECK_EQ(keyAnswer(2), 1);
+    CHECK(manager->keyRestMs() > 2000);
+    CHECK_EQ(keyAnswer(0), 0);
+    CHECK_EQ(manager->keyRestMs(), 0u);
 
     // Refused by one access point after the other: it says so once, and stops.
     static std::atomic<int> told{0};

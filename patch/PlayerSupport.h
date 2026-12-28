@@ -44,6 +44,7 @@ constexpr uint16_t kKeyTimeoutCode = 0xFFFF;
 // Refused for good, to this song or to the whole account: asked again, Spotify
 // says the same. Code 2 is about too many requests. Both from users' reports.
 constexpr uint16_t kKeyRefusedCode = 1;
+constexpr uint16_t kKeyThrottledCode = 2;
 
 enum class TrackFailureKind {
     KeyRetrying,   // a key request failed, another one is scheduled
@@ -71,6 +72,27 @@ inline uint32_t keyRetryDelayMs(int failures) {
     if (failures < 1 || failures > count) return 0;
     return delays[failures - 1];
 }
+
+// kKeyThrottledCode is about the account: the next song would be refused too.
+// None asks until the rest is over, longer after each refusal in a row,
+// whichever song it was for.
+class KeyRest {
+ public:
+    void refused(uint64_t nowMs) {
+        const uint32_t next = keyRetryDelayMs(inARow_ + 1);
+        if (next > 0) inARow_++;
+        untilMs_ = nowMs + (next > 0 ? next : keyRetryDelayMs(inARow_));
+    }
+    void given() {
+        inARow_ = 0;
+        untilMs_ = 0;
+    }
+    uint32_t leftMs(uint64_t nowMs) const { return untilMs_ > nowMs ? static_cast<uint32_t>(untilMs_ - nowMs) : 0; }
+
+ private:
+    int inARow_ = 0;
+    uint64_t untilMs_ = 0;
+};
 
 // ---- Gapless playback ------------------------------------------------------
 

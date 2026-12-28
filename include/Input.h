@@ -36,6 +36,10 @@ void new_frame(bool acceptInput);
 // inertia and right-stick scrolling to it.
 void scroll_area();
 
+// How far down that child was asked to go this frame, in pixels, even when it
+// has nowhere to scroll: its owner then moves by itself.
+float scrolled();
+
 // Stops the finger from scrolling the list it went down in, and any inertia
 // (a control that follows the finger itself, like a fast-scroll thumb).
 void cancel_scroll();

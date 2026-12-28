@@ -10,7 +10,9 @@
 #include "CliFile.h"
 #include "Catalog.h"
 #include "Mosaic.h"
+#include "PlayQueue.h"
 #include "Proto.h"
+#include "Release.h"
 #include "ScreenUtil.h"
 #include "Thumbs.h"
 #include "Widgets.h"
@@ -72,6 +74,9 @@ int findPlaylist(const std::vector<Playlist> &pls, const std::string &uri) {
     return -1;
 }
 
+// The console exports it, no header has it.
+extern "C" int sceAVConfigGetConnectedAudioDevice(int *flags);
+
 namespace {
 
 constexpr char SAVED_FILE[] = "ux0:data/cspot/saved.tsv";
@@ -97,6 +102,9 @@ const char *const kSortKeys[SORT_COUNT] = {
 const char *const kSortShort[SORT_COUNT] = {
     "Custom", "Title", "Artist", "Album", "Added", "Duration",
 };
+// How often the headphones are looked at, and their bits in the answer.
+const uint64_t HEADPHONES_US = 100000;
+const int AUDIO_JACK = 0x4, AUDIO_BLUETOOTH = 0x10;
 // Into a song, after its own requests: the next one's cover.
 const int NEXT_COVER_MS = 12000;
 // Files of 640 px covers, about 90 KB each.
@@ -715,6 +723,7 @@ void PlaybackScreen::tickPlayback() {
         queueNames.clear();
         originalOrder.clear();
         queueNext = 0;
+        queueSent++;
         shuffleOn = false;
         Frames::within(0);
     }
@@ -723,7 +732,15 @@ void PlaybackScreen::tickPlayback() {
     }
     gui->player.refresh(&local);
     const PlayerModel::Snapshot &snap = local;
+    if (snap.starts != queueHeard) {
+        queueHeard = snap.starts;
+        // The player knows, unless this list replaced its own meanwhile.
+        const size_t told = queueFrom + std::max(0, snap.queueIndex);
+        const size_t at = closest(queueUris, snap.uri, snap.queueIndex < 0 ? queueAt : told);
+        if (at < queueUris.size()) queueAt = at;
+    }
     tickConnect(snap);
+    lookAtHeadphones();
     // Only a phone moves this one: without a word, the Vita just seems quiet.
     if (snap.volume != volumeTold) {
         const int percent = (snap.volume * 100 + 32767) / 65535;
@@ -977,9 +994,8 @@ std::string coverFile(const std::string &url, bool *cached) {
 void PlaybackScreen::prepareNextCover() {
     if (local.uri.empty() || local.uri == nextCoverAfter || !coverLoaded) return;
     if (local.positionMs < NEXT_COVER_MS || gui->images.busy()) return;
-    auto next = std::find(queueUris.begin(), queueUris.end(), local.uri);
-    if (next == queueUris.end() || ++next == queueUris.end()) return;
-    const SongCovers::Answer cover = songCovers.of(*next);
+    if (!inQueue() || queueAt + 1 == queueUris.size()) return;
+    const SongCovers::Answer cover = songCovers.of(queueUris[queueAt + 1]);
     if (!cover.known) return;
     nextCoverAfter = local.uri;
     if (cover.url.empty()) return;
@@ -1462,6 +1478,9 @@ void PlaybackScreen::sendWindow(size_t start, bool reorder) {
     size_t to = std::min(queueUris.size(), from + QUEUE_MAX);
     std::vector<std::string> window(queueUris.begin() + from, queueUris.begin() + to);
     queueNext = to;
+    queueFrom = from;
+    queueAt = start;
+    queueSent++;
     auto part = to < queueUris.size() ? spotivita::QueueWindow::More :
                 from > 0 ? spotivita::QueueWindow::Last : spotivita::QueueWindow::Whole;
     gui->playTracksCallback(window, queueContext, static_cast<uint32_t>(start - from), part, shuffleOn, reorder);
@@ -1494,17 +1513,40 @@ void PlaybackScreen::sendSeek(int ms) {
     gui->seekCallback(ms);
 }
 
+void PlaybackScreen::playFrom(int ms, const PlayerModel::Snapshot &snap) {
+    if (remoteMode) {
+        remoteCommand("seek_to", ms);
+        if (snap.paused) remoteCommand("resume");
+    } else {
+        gui->player.setPosition(ms);
+        gui->playFromCallback(ms);
+    }
+}
+
+void PlaybackScreen::lookAtHeadphones() {
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (now - headphonesAtUs < HEADPHONES_US) return;
+    headphonesAtUs = now;
+    int devices = 0;
+    if (sceAVConfigGetConnectedAudioDevice(&devices) < 0) return;
+    if (devices != audioDevices) CSPOT_LOG(info, "Sound goes to 0x%x", static_cast<unsigned>(devices));
+    audioDevices = devices;
+    if (!headphones.left((devices & (AUDIO_JACK | AUDIO_BLUETOOTH)) != 0) || local.paused) return;
+    gui->pauseCallback();
+    gui->toast("Paused: the headphones came out.");
+}
+
 void PlaybackScreen::toggleShuffle(const std::string &uri) {
-    auto current = std::find(queueUris.begin(), queueUris.end(), uri);
+    const size_t current = closest(queueUris, uri, queueAt);
     if (queueUris.empty()) {
         shuffleOn = !shuffleOn;
         gui->shuffleCallback(shuffleOn);
         return;
     }
-    if (current == queueUris.end() || (shuffleOn && originalOrder.empty())) return;
+    if (current == queueUris.size() || (shuffleOn && originalOrder.empty())) return;
     if (!shuffleOn) {
         originalOrder = queueUris;
-        std::iter_swap(queueUris.begin(), current);
+        std::swap(queueUris[0], queueUris[current]);
         for (size_t last = queueUris.size() - 1; last > 1; --last) {
             size_t pick = 1 + static_cast<size_t>(rand_r(&shuffleSeed)) % last;
             std::swap(queueUris[last], queueUris[pick]);
@@ -1514,8 +1556,7 @@ void PlaybackScreen::toggleShuffle(const std::string &uri) {
     } else {
         queueUris = std::move(originalOrder);
         shuffleOn = false;
-        current = std::find(queueUris.begin(), queueUris.end(), uri);
-        sendWindow(current - queueUris.begin(), true);
+        sendWindow(closest(queueUris, uri, 0), true);
     }
 }
 
@@ -1766,7 +1807,7 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
             if (shown % 2) ImGui::SameLine();
             ImVec2 p = ImGui::GetCursorScreenPos();
             ImGui::GetWindowDrawList()->AddRectFilled(p, {p.x + width, p.y + LIST_ROW_H},
-                                                       IM_COL32(255, 255, 255, 23), 6);
+                                                       COL_TILE, 6);
         }
         // Only rows on screen fetch their picture.
         if (list != nullptr && ImGui::IsRectVisible({width, LIST_ROW_H})) art = listArt(list, 96);
@@ -2051,7 +2092,8 @@ void PlaybackScreen::drawPlaylist(const PlayerModel::Snapshot& snap, float avail
         bool more = moreButton(id);
         if (focused || more) {
             std::string uri = row.uri, name = row.name, artist = row.artist;
-            auto open = [this, uri, name, artist] { openTrackMenu(uri, name, artist, Link(), {}); };
+            const int ms = row.durationMs;
+            auto open = [this, uri, name, artist, ms] { openTrackMenu(uri, name, artist, ms, Link(), {}); };
             if (more) open();
             if (focused) focusedMenu = open;
         }
@@ -2086,6 +2128,16 @@ void PlaybackScreen::drawSettings(float avail) {
     ImGui::PushFont(gui->font_bold);
     ImGui::TextUnformatted("Settings");
     ImGui::PopFont();
+    if (ImGui::IsWindowAppearing()) findNewest();
+    const std::string mine = Release::named(SPOTIVITA_VERSION);
+    const bool newer = newestState == LoadState::LOADED && Release::newer(newest, mine);
+    ImGui::PushFont(gui->log_font);
+    ImGui::PushStyleColor(ImGuiCol_Text, newer ? COL_GREENV : COL_GREY);
+    ImGui::TextUnformatted((newer ? "Version " + newest + " is out, at " + Release::PAGE :
+                            "Spotivita " + mine + (newestState == LoadState::LOADED ? ", the latest version" :
+                            newestState == LoadState::FAILED ? ". Could not look for a newer one." : "")).c_str());
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
     // One button of a row of `count`, lit when it is the choice made. True when
@@ -2103,8 +2155,10 @@ void PlaybackScreen::drawSettings(float avail) {
         ImGui::Dummy(ImVec2(0.0f, 8.0f));
     };
     ImGui::TextUnformatted("Theme");
-    if (choice("OLED black", 0, 2, !Theme::aero())) Theme::select(false);
-    if (choice("Aero", 1, 2, Theme::aero())) Theme::select(true);
+    for (int i = 0; i < Theme::LOOKS; i++) {
+        const auto look = static_cast<Theme::Look>(i);
+        if (choice(Theme::name(look), i, Theme::LOOKS, Theme::look() == look)) Theme::select(look);
+    }
     // Audio quality, Spotify's names for the three Ogg Vorbis bitrates.
     ImGui::TextUnformatted("Audio quality");
     static const struct { const char *label; int kbps; } kQuality[] = {
@@ -2164,6 +2218,19 @@ void PlaybackScreen::drawSettings(float avail) {
     greyText("START play/pause, L previous, R next, SELECT next tab, circle back. "
              "Square expands the player. Square + SELECT turns off the display. The right stick scrolls.");
     ImGui::PopFont();
+}
+
+void PlaybackScreen::findNewest() {
+    if (loopback_mode() || newestState == LoadState::LOADING || newestState == LoadState::LOADED) return;
+    newestState = LoadState::LOADING;
+    // Not on the thread of the buttons: this address may take 20 s to fail.
+    gui->images.post([this] {
+        const std::string page = redirect_of(Release::LATEST);
+        gui->net.deliver([this, page] {
+            newest = Release::versionOf(page);
+            newestState = newest.empty() ? LoadState::FAILED : LoadState::LOADED;
+        });
+    });
 }
 
 // Pauses after a set time, or at the end of the song playing.
@@ -2312,7 +2379,7 @@ void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) 
             int ms = local ? saved[i].durationMs : song ? song->durationMs : 0;
             if (label.empty()) label = "Track " + std::to_string(i + 1);
             if (artist.empty()) artist = " ";
-            bool current = uri == snap.uri;
+            const bool current = uri == snap.uri && (local || !inQueue() || i == static_cast<int>(queueAt));
             const Art art = current && !remoteMode ? coverArt(snap, &Cover::mini)
                                                    : songArt(uri, song ? song->imageUrl : "");
             ImGui::PushID(i);
@@ -2509,7 +2576,9 @@ std::string PlaybackScreen::debugState() {
         ",\"lyrics_uri\":" + json_quote(lyricsUri) +
         ",\"lyric_line\":" + std::to_string(lyrics.active(remoteShown(snap) ?
             remoteSnapshot().positionMs : snap.positionMs)) +
-        ",\"theme\":" + json_quote(Theme::aero() ? "aero" : "oled") +
+        ",\"lyric_middle\":" + std::to_string(lyricMiddle) +
+        ",\"theme\":" + json_quote(Theme::key(Theme::look())) +
+        ",\"release\":" + json_quote(newest) +
         ",\"quality\":" + std::to_string(gui->quality_kbps.load()) +
         ",\"loading\":" + (snap.loading ? "true" : "false") +
         ",\"waitedMs\":" + std::to_string(snap.waitedMs) +
@@ -2571,7 +2640,7 @@ std::string PlaybackScreen::debugState() {
     }
     uint64_t now = sceKernelGetProcessTimeWide();
     out += ",\"queue\":{\"size\":" + std::to_string(queueUris.size()) +
-           ",\"next\":" + std::to_string(queueNext) + "}" +
+           ",\"at\":" + std::to_string(queueAt) + ",\"next\":" + std::to_string(queueNext) + "}" +
            ",\"sleep\":" + (sleepEndOfTrack ? json_quote("track")
                               : sleepAtUs == 0 ? json_quote("off")
                               : std::to_string(sleepAtUs > now ? (sleepAtUs - now) / 1000000ULL : 0));
@@ -2785,13 +2854,26 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         lyricsState = LoadState::LOADED;
         return true;
     }
+    // "added N": as if the player had put this song at N of the tracks it holds.
+    if (cmd == "added" && loopback_mode() && !gui->api.has_token()) {
+        queueTook("spotify:track:0000000000000000000004", {"Ferry", "Tidal Pool", 201000, ""}, atoi(arg.c_str()));
+        return true;
+    }
     if (cmd == "shuffle" && loopback_mode() && !gui->api.has_token()) {
         toggleShuffle(gui->player.snapshot().uri);
         return true;
     }
 #endif
-    if (cmd == "theme" && (arg == "aero" || arg == "oled")) {
-        Theme::select(arg == "aero");
+    if (cmd == "theme") {
+        for (int i = 0; i < Theme::LOOKS; i++) {
+            const auto look = static_cast<Theme::Look>(i);
+            if (arg == Theme::key(look)) Theme::select(look);
+        }
+        return true;
+    }
+    if (cmd == "release") {   // as if GitHub had answered
+        newest = arg;
+        newestState = arg.empty() ? LoadState::FAILED : LoadState::LOADED;
         return true;
     }
     if (cmd == "tab") {

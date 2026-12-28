@@ -17,6 +17,7 @@
 #include "ConnectWatch.h"
 #include "RemotePresses.h"
 #include "Catalog.h"
+#include "Headphones.h"
 #include "Thumbs.h"
 #include "SongCovers.h"
 #include "Widgets.h"
@@ -112,6 +113,7 @@ struct TrackLinks {
     Link album;
     std::vector<Link> artists;
     LoadState state = LoadState::NONE;
+    int durationMs = 0;
 };
 
 // Everything here runs on the GUI thread. Network work is posted to
@@ -177,7 +179,7 @@ class PlaybackScreen: public Screen {
     void swipeSong(ImVec2 a, ImVec2 b, const PlayerModel::Snapshot& snap);
     void focusPlay();
     std::string timerLeft() const;
-    void drawTimer(ImVec2 center, ImU32 icon = COL_GREENV, ImU32 text = COL_WHITE);
+    void drawTimer(ImVec2 center, ImU32 icon = COL_GREENV, ImU32 text = COL_TEXT);
     void navigate(Tab next);
     void drawTransport(const PlayerModel::Snapshot& snap);
     void drawBrowse(const PlayerModel::Snapshot& snap);
@@ -228,7 +230,11 @@ class PlaybackScreen: public Screen {
     void openSection(const std::string &artistUri, int section);
     void openItem(const CatalogItem &it);
     void openTrackMenu(const std::string &uri, const std::string &name, const std::string &artist,
-                       const Link &album, const std::vector<Link> &links);
+                       int durationMs, const Link &album, const std::vector<Link> &links);
+    void addToQueue(const TrackLinks &song);
+    void askQueue(const std::string &uri, const SongInfo &info);
+    // The player put it at `index` of the tracks last sent, see addToQueueCallback.
+    void queueTook(const std::string &uri, const SongInfo &info, int index);
     void goNowAlbum();
     void goNowArtist();
 
@@ -270,6 +276,8 @@ class PlaybackScreen: public Screen {
     // rest follows through continueQueue().
     void sendWindow(size_t start, bool reorder = false);
     void continueQueue();
+    // Whether queueUris[queueAt] is the song playing.
+    bool inQueue() const { return queueAt < queueUris.size() && queueUris[queueAt] == local.uri; }
     void locateCurrent(const PlayerModel::Snapshot& snap);
     // Spotify Connect. Only one device of the account plays: the one started
     // last wins and the other pauses. While another device is active and this
@@ -284,6 +292,9 @@ class PlaybackScreen: public Screen {
     void playHere();
     void drawRemoteBar(ImVec2 origin, float width);
     void sendSeek(int ms);
+    // Plays the song shown from there, on the device that has it.
+    void playFrom(int ms, const PlayerModel::Snapshot &snap);
+    void lookAtHeadphones();
     void toggleShuffle(const std::string &uri);
     void sendRepeat(int mode);
     void reportPlayerError(long status);
@@ -340,8 +351,14 @@ class PlaybackScreen: public Screen {
     Frames::Transition lyricMove{280};
     int lyricLine = -1;            // active line, and the one before it
     int lyricBefore = -1;
-    float lyricFrom = 0.0f;        // how far above or below it came from
+    float lyricFrom = 0.0f;        // how far below the middle its line came from
     std::vector<float> lyricY;     // top of each line in the last frame
+    // A finger or the pad moves them away from the line sung, for a while.
+    Frames::Transition lyricGlide{280};
+    int lyricMiddle = 0;           // the line in the middle
+    bool lyricHeld = false;        // lyricFrom away from it, and it stays there
+    int lyricFocus = -1;           // the one the pad is on
+    uint64_t lyricAwayUs = 0;      // until then
 
     // Library. playlists[0] is always Liked Songs; external lists follow the
     // library's.
@@ -390,6 +407,10 @@ class PlaybackScreen: public Screen {
     std::string queueContext;
     std::vector<std::string> queueUris, originalOrder;
     size_t queueNext = 0;          // first index not sent to cspot yet
+    size_t queueFrom = 0;          // the first one of the window it holds
+    unsigned queueSent = 0;        // windows sent so far
+    size_t queueAt = 0;            // where the song playing is, see inQueue()
+    unsigned queueHeard = 0;       // it was found for this start
     unsigned int shuffleSeed = 1;  // rand_r state: cspot's thread uses rand()
 
     // Last cluster from ConnectWatch (a tap on the remote transport edits it
@@ -411,6 +432,9 @@ class PlaybackScreen: public Screen {
     uint64_t handledLocalStart = 0;    // the other device was already paused
 
     int volumeTold = -1;
+    HeadphoneWatch headphones;
+    int audioDevices = 0;
+    uint64_t headphonesAtUs = 0;   // of the last look
     // Sleep timer: pause at sleepAtUs (process time), or when the track
     // named sleepTrack ends.
     uint64_t sleepAtUs = 0;
@@ -432,6 +456,11 @@ class PlaybackScreen: public Screen {
     int nowPending = 0;            // 1 open its album, 2 its artist, once the links arrive
     // Triangle opens the menu of the focused track row (set while drawing).
     std::function<void()> focusedMenu;
+
+    // The last release on GitHub, looked for when Settings opens.
+    LoadState newestState = LoadState::NONE;
+    std::string newest;
+    void findNewest();
 
     // Log view: copied from the logger only when it changed.
     std::string logCopy;

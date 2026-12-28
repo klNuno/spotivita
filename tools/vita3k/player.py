@@ -57,12 +57,10 @@ def check_pad():
     command("press select")
     expect("tab", "settings")
     # Focus must enter Settings. A stale focus would activate Home here.
-    command("press right")
-    command("press cross")
-    expect("theme", "aero")
-    command("press left")
-    command("press cross")
-    expect("theme", "oled")
+    for key, theme in [("right", "light"), ("right", "aero"), ("left", "light"), ("left", "oled")]:
+        command("press " + key)
+        command("press cross")
+        expect("theme", theme)
     command("press select")
     expect("tab", "queue")
     command("press select")
@@ -262,6 +260,45 @@ def check_covers():
     print(f"PASS cover and thumbnails from 640 and 300 px JPEG files, page colour {tint}")
 
 
+def check_added():
+    """The player puts a song next, one after it, and one in a queue played shuffled."""
+    command("ui added 1")
+    command("ui added 2")
+    expect("queue", {"size": 5, "at": 0, "next": 5})
+    command("ui shuffle")
+    command("ui added 3")
+    expect("queue", {"size": 6, "at": 0, "next": 6})
+    command("ui shuffle")
+    expect("queue", {"size": 6, "at": 0, "next": 6})
+    command("ui added 40")   # out of the list known here
+    expect("queue", {"size": 6, "at": 0, "next": 6})
+    print("PASS songs added to the queue, shuffled or not")
+
+
+def check_lyrics():
+    """A line plays from the finger or the pad; a drag only moves them."""
+    def at(ms):
+        wait_for(lambda: abs(state()["track"]["position_ms"] - ms) < 10, 4)
+
+    command("tap 400 202")
+    at(24000)
+    expect("lyric_line", 1)
+    time.sleep(0.4)
+    command("swipe 400 330 400 200 12")
+    expect("lyric_middle", 3)
+    at(24000)
+    wait_for(lambda: state()["view"]["lyric_middle"] == 1, 8)   # back by themselves
+    time.sleep(0.4)
+    command("press down")
+    command("press down")
+    expect("lyric_middle", 2)
+    shot("lyrics-pad")
+    command("press cross")
+    at(46000)
+    expect("lyric_line", 2)
+    print("PASS a line of the lyrics plays, and they scroll away and back")
+
+
 def check():
     with boot(VPK, "player"):
         wait_for(lambda: state()["screen"] == "login")
@@ -308,7 +345,8 @@ def check():
         expect("shuffle", True)
         command("ui shuffle")
         expect("shuffle", False)
-        assert state()["view"]["queue"] == {"size": 3, "next": 3}
+        assert state()["view"]["queue"] == {"size": 3, "at": 0, "next": 3}
+        check_added()
         command("ui fixture refused")
         expect("issue", "Spotify refused the audio key (code 2). Press play to try again.")
         expect("loading", False)
@@ -319,11 +357,12 @@ def check():
         command("tap 752 490")
         expect("tab", "lyrics")
         expect("lyric_line", 2)
+        check_lyrics()
         command("tap 282 499")
         expect("saved", 1)
         command("tap 907 490")
         expect("tab", "settings")
-        command("tap 560 130")
+        command("tap 601 157")
         expect("theme", "aero")
         shot("aero-settings")
         command("tap 90 27")
@@ -352,7 +391,7 @@ def check():
         expect("saved", 0)
         command("tap 661 27")
         expect("tab", "settings")
-        command("tap 519 194")
+        command("tap 473 226")
         expect("theme", "oled")
         assert not (DATA / "aero").exists()
         assert not (DATA / "authBlob.json").exists()

@@ -216,6 +216,62 @@ void aRefusedKeyIsAskedTwiceAndNoMore() {
     CHECK(throttled.failures.back().kind == spotivita::TrackFailureKind::KeyRefused);
 }
 
+// Too many requests, whichever song they were for: a skip does not start over.
+void theNextSongWaitsForTheSameRest() {
+    Vita vita;
+    vita.load(1);
+    vita.link->answerMetadata();
+    vita.link->refuseKeys(2);
+    vita.link->pass(1000);
+    vita.link->refuseKeys(2);   // 3 s this time
+    vita.link->pass();
+    CHECK_EQ(vita.link->keysAsked, 2);
+
+    vita.failures.clear();
+    vita.load(2);
+    vita.link->answerMetadata();
+    vita.link->pass();
+    vita.link->pass();   // told on the one after
+    CHECK_EQ(vita.link->keysAsked, 2);
+    CHECK_EQ(vita.failures.size(), 1u);
+    CHECK(vita.failures[0].kind == spotivita::TrackFailureKind::KeyRetrying);
+    CHECK_EQ(vita.failures[0].code, 2);
+    CHECK(vita.failures[0].retryInMs > 2900);
+    vita.link->pass(2999);
+    CHECK_EQ(vita.link->keysAsked, 2);
+    vita.link->pass(1);
+    CHECK_EQ(vita.link->keysAsked, 3);
+    vita.link->giveKeys();
+    CHECK_EQ(vita.started, 1);
+
+    // Given one, the next song asks at once.
+    vita.load(3);
+    vita.link->answerMetadata();
+    CHECK_EQ(vita.link->keysAsked, 4);
+}
+
+// A song whose key was kept needs none: it plays while the others wait.
+void aSongWithItsKeyPlaysDuringTheRest() {
+    Vita vita;
+    vita.play(1);
+    vita.load(2);
+    vita.link->answerMetadata();
+    vita.link->refuseKeys(2);
+    const int asked = vita.link->keysAsked, started = vita.started;
+    vita.load(1);
+    vita.link->pass();
+    CHECK_EQ(vita.started, started + 1);
+    CHECK_EQ(vita.link->keysAsked, asked);
+
+    // One whose file alone is known waits, and says so.
+    vita.failures.clear();
+    vita.load(2);
+    vita.link->pass();
+    vita.link->pass();
+    CHECK_EQ(vita.link->keysAsked, asked);
+    CHECK(!vita.failures.empty() && vita.failures.back().kind == spotivita::TrackFailureKind::KeyRetrying);
+}
+
 void aKeyRefusedAheadIsNotAskedAgain() {
     Vita vita;
     vita.play(1);
@@ -528,6 +584,8 @@ int main() {
         aSongWithoutAFileTriesItsAlternatives,
         everyRestrictionOfTheAccountCounts,
         aRefusedKeyIsAskedTwiceAndNoMore,
+        theNextSongWaitsForTheSameRest,
+        aSongWithItsKeyPlaysDuringTheRest,
         aKeyRefusedAheadIsNotAskedAgain,
         theNextSongIsPreparedEarlyWithoutItsKey,
         aLostAnswerAboutASongIsAskedForAgain,

@@ -70,6 +70,10 @@ before sharing the console. Each installation keeps its own device ID.
 | --- | --- |
 | ![A record in its jewel case beside the song, between two bars of black glass](docs/aero.png) | ![An artist page on a white sheet beside the record](docs/aero-library.png) |
 
+| Light theme | Lyrics in the light |
+| --- | --- |
+| ![An artist page on white panels with dark text](docs/light.png) | ![Lyrics on a page tinted by the cover, a line chosen with the D-pad](docs/light-lyrics.png) |
+
 They come from the app in the [Vita3K](https://vita3k.org) emulator, with a
 made-up library.
 
@@ -82,6 +86,7 @@ made-up library.
 | Previous or next | Tap either side of Play, or swipe the cover | L or R |
 | Move through a list | Swipe up or down, on the screen or on the rear touch pad | D-pad or left stick to select, right stick to scroll |
 | Open the song menu | Tap the three dots | Triangle on a song |
+| Play from a line of the lyrics | Tap the line | D-pad to choose it, then confirm |
 | Return | Tap Back or the down arrow | Cancel (usually circle) |
 | Switch views | Tap a shortcut | SELECT cycles through Library, Search, Settings, Queue and Lyrics |
 
@@ -121,18 +126,21 @@ square and SELECT together to turn the display off.
   page, and the artist plays in order or shuffled.
 - Albums and public playlists open like your own playlists, with their cover,
   sort and filter. Browsing never adds anything to your account.
-- Every song has a menu (the dots, or triangle on the row) that goes to its
-  album or one of its artists. On the player, the cover and the title open the
-  album and the artist line opens the artist. OLED also has Album and Artist
-  buttons below the cover.
+- Every song has a menu (the dots, or triangle on the row) that adds it to the
+  queue, saves it, or goes to its album or one of its artists. On the player,
+  the cover and the title open the album and the artist line opens the artist.
+  OLED also has Album and Artist buttons below the cover.
 
 ### Playback
 
 - Queue shows the list started on this Vita. Tap a row to jump to a song.
+  "Add to queue" in the menu of a song plays it after the current one, behind
+  those you added before.
   The player prepares the next track while the current one is playing.
   Slow downloads and transitions between queue windows can still leave a gap.
-- Lyrics highlights each line when Spotify supplies timing. Some tracks have
-  plain text or no lyrics.
+- Lyrics highlights each line when Spotify supplies timing. Scroll them and
+  tap a line to play from there. Some tracks have plain text or no lyrics.
+- Headphones that come out, wired or Bluetooth, pause the music.
 - A song that Spotify refuses to this account is skipped. After three in a
   row the player stops and says why. Press play to try again.
 - Play, pause, next, previous, seek, shuffle and repeat, handled on the Vita.
@@ -162,15 +170,21 @@ square and SELECT together to turn the display off.
 
 ### Display
 
-- OLED black is the default. The library sits on the left, the current song
-  on the right and the playback controls along the bottom.
+- Three themes in Settings: OLED black, Light and Aero. The choice survives a
+  restart.
+- OLED black is the default, and Light has the same layout. The library sits on
+  the left, the current song on the right and the playback controls along the
+  bottom.
 - Tap "Try Aero" before signing in or pick Aero in Settings. The tabs move to
   the top, the song sits in a jewel case whose disc turns while it plays, and
-  the controls line up on a bar of black glass. The choice survives a restart.
+  the controls line up on a bar of black glass.
 - The player uses built-in fonts for Latin, Greek and Cyrillic. Japanese,
   Chinese and Korean characters load on demand from the Vita's system fonts.
 - It draws with vita2d and precompiled shaders, so `libshacccg.suprx` is not
   needed.
+
+- Settings shows the version, and tells when a newer one is out here. The
+  question is asked when you open Settings, never at launch.
 
 ## Status
 
