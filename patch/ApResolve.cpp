@@ -25,15 +25,13 @@
 // An access point that served this long is asked again first.
 #define AP_REUSE_S 30
 
-// Connections that failed in a row (PlainConnection.cpp counts them): each one
-// moves on to the next access point of the list. The list repeats the hosts on
-// ports 4070, 443 and 80, so a network that blocks the first still connects.
-static std::atomic<unsigned> failedConnections{0};
-void spotivita_ap_result(bool connected)
-{
-    if (connected) failedConnections = 0;
-    else failedConnections++;
-}
+// Access points tried since the last login (PlainConnection.cpp and Session.cpp
+// count them): each one moves on to the next of the list, whether it was not
+// reached or did not take the login. The list repeats the hosts on ports 4070,
+// 443 and 80, so a network that blocks the first still connects.
+static std::atomic<unsigned> tried{0};
+void spotivita_ap_tried() { tried++; }
+void spotivita_ap_accepted() { tried = 0; }
 
 ApResolve::ApResolve() {}
 
@@ -123,7 +121,7 @@ std::string ApResolve::fetchFirstApAddress()
     static std::string last;
     static std::chrono::steady_clock::time_point lastAt;
     const auto now = std::chrono::steady_clock::now();
-    const bool reuse = !last.empty() && failedConnections == 0 && now - lastAt > std::chrono::seconds(AP_REUSE_S);
+    const bool reuse = !last.empty() && tried == 0 && now - lastAt > std::chrono::seconds(AP_REUSE_S);
     lastAt = now;
     if (reuse) return last;
 
@@ -151,7 +149,7 @@ std::string ApResolve::fetchFirstApAddress()
             throw std::runtime_error("no access point in response");
         }
 
-        auto firstAp = cJSON_GetArrayItem(apList, failedConnections % cJSON_GetArraySize(apList));
+        auto firstAp = cJSON_GetArrayItem(apList, tried % cJSON_GetArraySize(apList));
         if (!cJSON_IsString(firstAp) || firstAp->valuestring == NULL)
         {
             cJSON_Delete(root);

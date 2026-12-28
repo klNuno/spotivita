@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "../check.h"
+#include "SongFiles.h"
 #include "SpircController.h"
 
 std::shared_ptr<ConfigJSON> configMan = std::make_shared<ConfigJSON>();
@@ -20,12 +21,14 @@ struct Vita {
     Player *player = Player::last;
     bool screenPaused = false;
     bool screenLoads = false;
+    std::string title;
 
     explicit Vita(int songs = 0, int index = 0) {
         Wire::sent = {};
         spirc.setEventHandler([this](CSpotEvent &event) {
             if (event.eventType == CSpotEventType::PLAY_PAUSE) screenPaused = std::get<bool>(event.data);
             if (event.eventType == CSpotEventType::LOAD) screenLoads = true;
+            if (event.eventType == CSpotEventType::TRACK_INFO) title = std::get<TrackInfo>(event.data).name;
             if (event.eventType == CSpotEventType::PLAYBACK_START) screenLoads = false;
         });
         if (songs == 0) return;
@@ -157,6 +160,167 @@ void aSongThatFailsDuringAPauseStaysQuiet() {
     vita.spirc.playToggle();   // tries it again
     vita.player->finishLoad();
     CHECK(vita.plays(1));
+}
+
+void aSongWhoseKeyIsRefusedIsSkipped() {
+    Vita vita(3);
+    vita.spirc.nextSong();
+    vita.player->trackFailed({spotivita::TrackFailureKind::KeyDenied, spotivita::kKeyRefusedCode, 2, 0});
+    vita.player->finishLoad();
+    CHECK(vita.plays(2));
+}
+
+void anAccountWithoutKeysIsTold() {
+    using spotivita::TrackFailureKind;
+    const spotivita::TrackFailure denied{TrackFailureKind::KeyDenied, spotivita::kKeyRefusedCode, 2, 0};
+    Vita vita(5);
+    std::string message;
+    vita.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &now) { message = now.message; };
+    vita.spirc.nextSong();
+    for (int i = 0; i < 3; i++) vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Spotify refuses audio keys to this account. Playback stopped.");
+    CHECK(vita.player->paused && vita.screenPaused);
+
+    // One song out of three was missing: the account is not the reason.
+    vita.choose(5, 0);
+    vita.player->trackFailed({TrackFailureKind::Unavailable});
+    for (int i = 0; i < 2; i++) vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Several songs in a row could not be played. Playback stopped.");
+
+    // The only song of its queue.
+    vita.choose(1, 0);
+    vita.player->trackFailed(denied);
+    CHECK_EQ(message, "Spotify refused the key of this song.");
+}
+
+void theSongAfterAnUnplayableOneIsPrepared() {
+    Vita vita(6);
+    auto preparedIs = [&](int index) { return !vita.player->prepared.empty() && vita.player->prepared.back() == index; };
+    vita.player->preloadCallback();
+    CHECK(preparedIs(1));
+    if (vita.player->preloadFailed) vita.player->preloadFailed(vita.player->prepared);
+    CHECK(preparedIs(2));
+    // It follows without a break, or on a skip.
+    vita.player->trackAdvanced(vita.player->prepared, TrackInfo(), true);
+    CHECK(vita.player->loads == 1);
+    vita.link->pass();
+    CHECK_EQ(Wire::sent.state.playing_track_index, 2u);
+    vita.player->preloadCallback();
+    if (vita.player->preloadFailed) vita.player->preloadFailed(vita.player->prepared);
+    vita.spirc.nextSong();
+    vita.player->finishLoad();
+    CHECK(vita.plays(4));
+
+    // Three in a row is no accident: the usual way stops and says so.
+    vita.choose(6, 0);
+    vita.player->finishLoad();
+    vita.player->preloadCallback();
+    for (int i = 0; i < 5 && vita.player->preloadFailed; i++) vita.player->preloadFailed(vita.player->prepared);
+    CHECK(preparedIs(3));
+    vita.player->finishTrack();
+    CHECK_EQ(vita.song(), 1);
+
+    // The last song of a list that starts again.
+    Vita round(4, 2);
+    round.spirc.setRepeat(1);
+    round.player->preloadCallback();
+    if (round.player->preloadFailed) round.player->preloadFailed(round.player->prepared);
+    round.player->finishTrack();
+    round.player->finishLoad();
+    CHECK(round.plays(0));
+}
+
+void aSongWithOldFileIdsIsLoadedAgain() {
+    Vita vita(3, 1);
+    spotivita::TrackFailure failure;
+    failure.oldIds = true;
+    vita.player->idle = true;
+    vita.player->trackFailed(failure);
+    CHECK_EQ(vita.player->loads, 2);
+    vita.player->finishLoad();
+    CHECK(vita.plays(1));
+}
+
+void onlyTheLastOfManySkipsLoads() {
+    Vita vita(9);
+    std::vector<uint8_t> third(16);
+    third.back() = 3;
+    spotivita::SongFiles known;
+    known.name = "Third";
+    spotivita::songFiles().remember(third, known);
+    vita.spirc.nextSong();
+    CHECK_EQ(vita.song(), 1);   // the first one at once
+    for (int i = 0; i < 3; i++) {
+        vita.link->pass(200);
+        vita.spirc.nextSong();
+        if (i == 1) CHECK_EQ(vita.title, "Third");
+    }
+    vita.link->pass(200);
+    vita.spirc.prevSong();
+    CHECK_EQ(vita.player->loads, 2);
+    CHECK(vita.screenLoads && !vita.player->loaded);
+    vita.link->pass(299);
+    CHECK_EQ(vita.player->loads, 2);
+    vita.link->pass(1);
+    CHECK_EQ(vita.player->loads, 3);
+    vita.player->finishLoad();
+    CHECK(vita.plays(3));
+    vita.spirc.nextSong();
+    CHECK_EQ(vita.player->loads, 4);
+}
+
+void whatIsPressedWhileASkipWaitsHolds() {
+    auto skipTwice = [](Vita *vita) {
+        vita->link->pass();
+        vita->spirc.nextSong();
+        vita->spirc.nextSong();
+        CHECK(!vita->player->loaded);
+    };
+    {
+        Vita vita(9);
+        skipTwice(&vita);
+        vita.spirc.playToggle();
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 3);
+        vita.player->finishLoad();
+        CHECK_EQ(vita.song(), 2);
+        CHECK(vita.player->paused && vita.screenPaused);
+    }
+    {
+        Vita vita(9);
+        skipTwice(&vita);
+        vita.spirc.seek(40000);
+        CHECK_EQ(vita.player->loads, 3);
+        CHECK_EQ(vita.player->positionMs, 40000u);
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 3);
+        vita.player->finishLoad();
+        CHECK(vita.plays(2));
+    }
+    {
+        Vita vita(9);
+        skipTwice(&vita);
+        vita.choose(9, 7);
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 3);
+        vita.player->finishLoad();
+        CHECK(vita.plays(7));
+    }
+    {
+        Vita vita(9);
+        skipTwice(&vita);
+        Vita::oneSongFromThePhone();
+        vita.phone(MessageType_kMessageTypeLoad);
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 3);
+    }
+    {
+        Vita vita(9, 7);
+        skipTwice(&vita);   // past the last one
+        vita.link->pass();
+        CHECK_EQ(vita.player->loads, 2);
+        CHECK(vita.player->idle && vita.screenPaused && !vita.screenLoads);
+    }
 }
 
 // The player's word that a song ended comes after what was pressed meanwhile.
@@ -307,16 +471,71 @@ void theAccountHearsTheLastWordOnly() {
     CHECK(!Wire::sent.device_state.is_active);
 }
 
+void aRefusedLoginLetsTheSongEndAndIsTold() {
+    Vita vita(3);
+    vita.player->preloadCallback();
+    CHECK(!vita.player->prepared.empty());
+    spotivita::PlaybackIssue shown;
+    vita.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &issue) { shown = issue; };
+    vita.spirc.signOut();
+    CHECK(!shown.message.empty() && !shown.stopped);
+    const std::string reason = shown.message;
+    CHECK(vita.player->prepared.empty());   // it would wait for a link that never comes
+    vita.player->preloadCallback();
+    CHECK(vita.player->prepared.empty());
+    CHECK(vita.plays(0));
+    vita.spirc.playToggle();
+    vita.spirc.playToggle();
+    CHECK(vita.plays(0));
+    CHECK(!shown.message.empty());
+    vita.spirc.nextSong();
+    vita.link->pass();
+    CHECK(shown.stopped && vita.screenPaused);
+    CHECK_EQ(vita.player->loads, 1);
+    vita.spirc.playToggle();   // it does not wait for a song that cannot come
+    vita.link->pass();
+    CHECK(vita.screenPaused);
+    CHECK_EQ(vita.player->loads, 1);
+
+    Vita waits(3);
+    waits.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &issue) { shown = issue; };
+    waits.spirc.nextSong();
+    shown = {};
+    waits.spirc.signOut();
+    CHECK(shown.stopped && waits.screenPaused);
+
+    // The song that plays was not whole in memory.
+    Vita cut(3);
+    cut.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &issue) { shown = issue; };
+    cut.spirc.signOut();
+    cut.player->idle = true;
+    cut.player->trackFailed({spotivita::TrackFailureKind::StreamFailed});
+    CHECK(shown.stopped && cut.screenPaused);
+    CHECK(shown.message.find(reason) == 0);
+    CHECK_EQ(cut.player->loads, 1);
+}
+
+void anotherListForgetsOldRefusals() {
+    Vita vita(3);
+    const int before = vita.player->refusalsForgotten;
+    vita.choose(3, 1);
+    CHECK_EQ(vita.player->refusalsForgotten, before + 1);
+}
+
 }  // namespace
 
 int main() {
     void (*const tests[])() = {anotherDeviceTakesOverAndPlayGoesOn, theLastButtonPressedDuringALoadHolds,
                                nextOnTheLastSongStops, nextTwiceBeforeTheLastSongStopsToo,
                                theButtonsStartFromTheSongOnScreenOnceTheQueueIsOver,
-                               aSongThatFailsDuringAPauseStaysQuiet, aSongThatEndsAsAButtonIsPressed,
+                               aSongThatFailsDuringAPauseStaysQuiet, aSongWhoseKeyIsRefusedIsSkipped,
+                               anAccountWithoutKeysIsTold, theSongAfterAnUnplayableOneIsPrepared,
+                               aSongWithOldFileIdsIsLoadedAgain, onlyTheLastOfManySkipsLoads,
+                               whatIsPressedWhileASkipWaitsHolds, aSongThatEndsAsAButtonIsPressed,
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
-                               theAccountHearsTheLastWordOnly};
+                               theAccountHearsTheLastWordOnly, aRefusedLoginLetsTheSongEndAndIsTold,
+                               anotherListForgetsOldRefusals};
     for (auto test : tests) test();
-    return check_report("spirc", 12);
+    return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

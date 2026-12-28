@@ -19,6 +19,7 @@ struct Session {
         Server::cut = false;
     }
     std::vector<uint8_t> authenticate(std::shared_ptr<LoginBlob> blob) {
+        if (Server::refusesForNow) throw std::runtime_error("another access point");
         if (Server::refuses) return {};
         authBlob = blob;
         Server::logins++;

@@ -6,6 +6,7 @@
 #include "GuiUtils.h"
 #include "Keyboard.h"
 #include "ScreenUtil.h"
+#include "Theme.h"
 #include "Widgets.h"
 #include <imgui_vita2d/imgui_internal.h>
 #include <algorithm>
@@ -86,7 +87,7 @@ bool sectionHeader(ImFont *bold, ImFont *small, const std::string &title, const 
     const char *label = "See all";
     float w = ImGui::CalcTextSize(label).x + 28.0f;
     ImGui::SameLine(x0 + avail - w);
-    bool tap = pillButton((std::string(label) + id).c_str(), ImVec2(w, 34.0f), COL_CARD, COL_WHITE);
+    bool tap = pillButton((std::string(label) + id).c_str(), ImVec2(w, 34.0f), COL_CARD, COL_TEXT);
     ImGui::PopFont();
     return tap;
 }
@@ -346,7 +347,7 @@ void PlaybackScreen::drawSearch(const PlayerModel::Snapshot &snap, float avail) 
     std::string label = searchQuery.empty() ? std::string("Songs, artists, albums, playlists") : searchQuery;
     ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.05f, 0.5f));
     bool open = pillButton((fitText(ImGui::GetFont(), label, avail - 40.0f) + "##q").c_str(),
-                           ImVec2(avail, 46.0f), COL_CARD, searchQuery.empty() ? COL_GREY : COL_WHITE);
+                           ImVec2(avail, 46.0f), COL_CARD, searchQuery.empty() ? COL_GREY : COL_TEXT);
     ImGui::PopStyleVar();
     if (open) {
         Keyboard::Open("Search Spotify", searchQuery, [this](const std::string &q) {
@@ -430,7 +431,7 @@ void PlaybackScreen::drawSearchKind(int kind, const std::string &playing, float 
     if (l.items.empty()) {
         if (searchStates[kind] == LoadState::FAILED) {
             greyText("Search failed.");
-            if (pillButton("Try again##search", ImVec2(160.0f, 44.0f), COL_WHITE, COL_DARK)) {
+            if (retryButton("Try again##search")) {
                 startSearch(searchQuery);
                 searchChip = kind;
             }
@@ -449,7 +450,7 @@ void PlaybackScreen::drawSearchKind(int kind, const std::string &playing, float 
     if (searchMore[kind]) {
         Spinner("");
     } else if (static_cast<int>(l.items.size()) < l.total) {
-        if (pillButton("Load more##search", ImVec2(180.0f, 44.0f), COL_CARD, COL_WHITE)) {
+        if (pillButton("Load more##search", ImVec2(180.0f, 44.0f), COL_CARD, COL_TEXT)) {
             loadSearch(kind, static_cast<int>(l.items.size()));
         }
     }
@@ -469,7 +470,7 @@ bool PlaybackScreen::drawItem(const CatalogItem &it, const std::string &id, floa
         art = pictureArt(it.imageUrl, 96, it.kind == CatalogItem::ARTIST ? Blank::ARTIST
                                         : it.kind == CatalogItem::ALBUM ? Blank::ALBUM : Blank::SONG);
     }
-    ImU32 fg = isTrack && !it.playable ? COL_DIM : (current ? COL_GREENV : COL_WHITE);
+    ImU32 fg = isTrack && !it.playable ? COL_DIM : (current ? COL_GREENV : COL_TEXT);
     std::string right = isTrack && it.durationMs > 0 ? fmtTime(it.durationMs) : std::string();
     bool tapped = listRow(id.c_str(), it.name, it.subtitle, rowW, fg, gui->log_font, &art,
                           gui->small_icon_font, right);
@@ -515,7 +516,7 @@ void PlaybackScreen::drawListHeader(Playlist *list, const PlayerModel::Snapshot 
         if (a.uri.empty()) continue;
         ImGui::SetCursorPosX(tx);
         std::string label = fitText(gui->log_font, a.name, tw - 32.0f) + "##hdr" + std::to_string(k);
-        if (pillButton(label.c_str(), ImVec2(0.0f, 36.0f), COL_CARD, COL_WHITE)) {
+        if (pillButton(label.c_str(), ImVec2(0.0f, 36.0f), COL_CARD, COL_TEXT)) {
             std::string uri = a.uri;
             ImGui::PopFont();
             openArtist(uri);
@@ -620,7 +621,7 @@ void PlaybackScreen::drawArtist(const std::string &uri, const std::string &playi
     }
     if (v->state == LoadState::FAILED) {
         greyText("Could not load this artist.");
-        if (pillButton("Try again##artist", ImVec2(160.0f, 44.0f), COL_WHITE, COL_DARK)) {
+        if (retryButton("Try again##artist")) {
             v->state = LoadState::NONE;
             loadArtist(uri);
         }
@@ -647,11 +648,11 @@ void PlaybackScreen::drawArtist(const std::string &uri, const std::string &playi
     if (!popular.items.empty()) {
         const float h = 44.0f;
         ImGui::SetCursorPos(ImVec2(tx, c.y + 56.0f));
-        bool play = pillButton("Play##artistplay", ImVec2(96.0f, h), COL_GREENV, COL_DARK);
+        bool play = pillButton("Play##artistplay", ImVec2(96.0f, h), COL_GREENV, COL_ON);
         ImGui::SameLine();
         ImGui::PushFont(gui->small_icon_font);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, h * 0.5f);
-        bool shuffle = iconButton(ICON_FA_RANDOM "##artistshuffle", ImVec2(48.0f, h), COL_WHITE, COL_CARD);
+        bool shuffle = iconButton(ICON_FA_RANDOM "##artistshuffle", ImVec2(48.0f, h), COL_TEXT, COL_CARD);
         ImGui::PopStyleVar();
         ImGui::PopFont();
         if (play || shuffle) playItems(popular.items, SIZE_MAX, uri, shuffle);
@@ -728,7 +729,7 @@ void PlaybackScreen::drawSection(const std::string &uri, int section, const std:
     if (v->loadingMore[section]) {
         Spinner("");
     } else if (pageable && static_cast<int>(l.items.size()) < l.total) {
-        if (pillButton("Load more##section", ImVec2(180.0f, 44.0f), COL_CARD, COL_WHITE)) {
+        if (pillButton("Load more##section", ImVec2(180.0f, 44.0f), COL_CARD, COL_TEXT)) {
             loadReleases(uri, section);
         }
     }
@@ -845,8 +846,11 @@ void PlaybackScreen::drawTrackMenu() {
         ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
         dl->PushClipRectFullScreen();
-        dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImGui::GetIO().DisplaySize, IM_COL32(0, 0, 0, 170));
-        dl->AddRectFilled(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), COL_CARD, 12.0f);
+        const ImVec2 end(wp.x + ws.x, wp.y + ws.y);
+        dl->AddRectFilled(ImVec2(0.0f, 0.0f), ImGui::GetIO().DisplaySize,
+                          Theme::aero() ? IM_COL32(6, 28, 44, 130) : IM_COL32(0, 0, 0, 170));
+        if (Theme::aero()) Theme::sheet(wp, end);
+        else dl->AddRectFilled(wp, end, COL_CARD, 12.0f);
         dl->PopClipRect();
     }
     if (menu.uri.empty()) {   // closed by a debug command
@@ -876,7 +880,7 @@ void PlaybackScreen::drawTrackMenu() {
         dl->AddText(ic, ic->FontSize, ImVec2(p.x + 6.0f + (28.0f - isz.x) * 0.5f, p.y + (rowH - isz.y) * 0.5f),
                     COL_GREY, icon);
         ImFont *f = ImGui::GetFont();
-        dl->AddText(f, f->FontSize, ImVec2(p.x + 46.0f, p.y + (rowH - f->FontSize) * 0.5f), COL_WHITE,
+        dl->AddText(f, f->FontSize, ImVec2(p.x + 46.0f, p.y + (rowH - f->FontSize) * 0.5f), COL_TEXT,
                     fitText(f, text, inner - 52.0f).c_str());
         return pick;
     };

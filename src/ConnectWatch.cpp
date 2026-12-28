@@ -17,9 +17,6 @@ namespace {
 
 // curl + mbed TLS handshakes and cJSON on a whole cluster (see NetWorker.cpp).
 const int WATCH_STACK_SIZE = 0x80000;
-// The dealer drops a connection that stays silent; the web player pings
-// every 30 s.
-const uint64_t PING_US = 30ULL * 1000000ULL;
 // Without a session for this long, what another device plays is anyone's guess:
 // a phone that stopped an hour ago held the player pane.
 const uint64_t STALE_US = 20ULL * 1000000ULL;
@@ -88,6 +85,7 @@ void waitForData(CURL *c) {
 
 void ConnectWatch::start() {
     if (started_.exchange(true)) return;
+    nap_ = sceKernelCreateSema("connect", 0, 0, 1, NULL);
     char id[41];
     unsigned int seed = static_cast<unsigned int>(nowUs());
     for (int i = 0; i < 40; i++) id[i] = "0123456789abcdef"[rand_r(&seed) % 16];
@@ -96,6 +94,12 @@ void ConnectWatch::start() {
     if (!start_pthread(threadMain, this, WATCH_STACK_SIZE)) {
         CSPOT_LOG(error, "connect watch: thread creation failed");
     }
+}
+
+void ConnectWatch::kick() {
+    if (nap_ < 0) return;   // not started
+    kicked_ = true;
+    sceKernelSignalSema(nap_, 1);   // refused when one waits already
 }
 
 void *ConnectWatch::threadMain(void *arg) {
@@ -121,7 +125,8 @@ void ConnectWatch::loop() {
         // A session that held a while was fine; start the backoff over.
         if (ok && nowUs() - began > 60ULL * 1000000ULL) failures = 0;
         failures = failures < 6 ? failures + 1 : 6;
-        sceKernelDelayThread(static_cast<SceUInt>(5 << (failures - 1)) * 1000 * 1000 / 2);
+        SceUInt pause = static_cast<SceUInt>(5 << (failures - 1)) * 1000 * 1000 / 2;
+        if (sceKernelWaitSema(nap_, 1, &pause) >= 0) failures = 0;
     }
 }
 
@@ -148,24 +153,28 @@ bool ConnectWatch::session() {
     CSPOT_LOG(info, "connect watch: dealer connected");
 
     std::string msg;
-    uint64_t lastPing = nowUs();
+    DealerPulse pulse(nowUs());
     char buf[16384];
     while (true) {
         size_t n = 0;
         const struct curl_ws_frame *meta = NULL;
         rc = curl_ws_recv(c, buf, sizeof(buf), &n, &meta);
         if (rc == CURLE_AGAIN) {
-            if (nowUs() - lastPing > PING_US) {
+            if (pulse.dead(nowUs())) {
+                rc = CURLE_OPERATION_TIMEDOUT;
+                break;
+            }
+            if (pulse.asks(nowUs(), kicked_.exchange(false))) {
                 static const char ping[] = "{\"type\":\"ping\"}";
                 size_t sent = 0;
                 rc = curl_ws_send(c, ping, sizeof(ping) - 1, &sent, 0, CURLWS_TEXT);
                 if (rc != CURLE_OK && rc != CURLE_AGAIN) break;
-                lastPing = nowUs();
             }
             waitForData(c);
             continue;
         }
         if (rc != CURLE_OK || meta == NULL) break;
+        pulse.heard();
         if (meta->flags & CURLWS_CLOSE) break;
         if (meta->flags & (CURLWS_PING | CURLWS_PONG)) continue;   // curl answers pings
         msg.append(buf, n);

@@ -13,5 +13,6 @@ This software is based in part on the work of the Independent JPEG Group
 Mbed TLS is used under Apache-2.0. See https://github.com/Mbed-TLS/mbedtls.
 Font Awesome Free 5.15.4, Copyright (c) Font Awesome, SIL OFL 1.1.
 Plus Jakarta Sans, Copyright 2020 The Plus Jakarta Sans Project Authors, SIL OFL 1.1.
+Selawik, Copyright 2015 Microsoft Corporation, SIL OFL 1.1.
 The Mozilla root certificates are covered by MPL 2.0.
 Source: https://curl.se/docs/caextract.html

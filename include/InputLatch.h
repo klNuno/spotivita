@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "TouchMotion.h"
+
 // One look at the pad and the front panel.
 struct InputFrame {
     bool touch = false;
@@ -12,7 +14,8 @@ struct InputFrame {
 
 // The console samples the pad 60 times a second and keeps the last ones. A
 // button or a tap that came and went while a frame was slow to draw is in
-// there, and still counts for the next frame.
+// there, and still counts for the next frame. Fingers are told apart by their
+// id: the second one on the panel moved the page under the first.
 class InputLatch {
  public:
     // Before the samples of each look, given in any order.
@@ -31,16 +34,24 @@ class InputLatch {
         now_.ry = ry;
     }
 
-    void panel(uint64_t at, bool touch, float x, float y) {
-        if (touch && panel_.isNew(at)) {
-            touched_ = true;
-            tapX_ = x;
-            tapY_ = y;
-        }
+    // Oldest first: the finger that landed first is followed until it lifts,
+    // and the others count for nothing until none is left.
+    void panel(uint64_t at, const TouchPoint *points, int count) {
         if (!panel_.isLast(at)) return;
-        now_.touch = touch;
-        now_.x = x;
-        now_.y = y;
+        const TouchPoint *found = nullptr;
+        for (int i = 0; i < count; i++) {
+            if (now_.touch && points[i].id == finger_) found = &points[i];
+        }
+        if (found == nullptr && count > 0 && !others_) {
+            found = &points[0];
+            finger_ = found->id;
+            landed_++;
+        }
+        others_ = count > (found != nullptr ? 1 : 0);
+        now_.touch = found != nullptr;
+        if (found == nullptr) return;   // where it lifted stays
+        now_.x = found->x;
+        now_.y = found->y;
     }
 
     const InputFrame &now() const { return now_; }
@@ -50,21 +61,26 @@ class InputLatch {
     InputFrame take(const InputFrame &before) {
         InputFrame frame = now_;
         frame.buttons |= pressed_ & ~before.buttons;
-        if (touched_ && !frame.touch && !before.touch) {
-            frame.touch = true;
-            frame.x = tapX_;
-            frame.y = tapY_;
+        pressed_ = 0;
+        if (landed_ == shown_) return frame;
+        // A finger that lifts and lands again between two frames lifts first:
+        // else it is one finger that jumps.
+        frame.touch = !before.touch;
+        if (before.touch) {
+            frame.x = before.x;
+            frame.y = before.y;
+        } else {
+            shown_ = landed_;
         }
-        forget();
         return frame;
     }
 
     // Something came that no frame showed yet.
-    bool pending() const { return pressed_ != 0 || touched_; }
+    bool pending() const { return pressed_ != 0 || landed_ != shown_; }
 
     void forget() {
         pressed_ = 0;
-        touched_ = false;
+        shown_ = landed_;
     }
 
  private:
@@ -84,6 +100,8 @@ class InputLatch {
     Clock pad_, panel_;
     InputFrame now_;
     uint32_t pressed_ = 0;
-    bool touched_ = false;
-    float tapX_ = 0.0f, tapY_ = 0.0f;
+    int finger_ = 0;         // the id of the one followed
+    bool others_ = false;    // more fingers than that one
+    unsigned landed_ = 0;    // how many it followed, and up to which a frame showed
+    unsigned shown_ = 0;
 };

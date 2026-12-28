@@ -35,6 +35,7 @@ const int WAKE_FRAMES = 4;
 // show the answer.
 const uint64_t INPUT_POLL_US = 16000;
 const uint64_t TOAST_US = 3500000;
+const uint64_t TOAST_FADE_US = 125000;   // in, and out
 
 void applySpotifyTheme() {
     ImGui::StyleColorsDark();
@@ -90,21 +91,16 @@ void GUI::init() {
     io.LogFilename = NULL;
 
     const uint64_t before = sceKernelGetProcessTimeWide();
-    const std::vector<ImFont *> saved = FontCache::load();
-    if (saved.size() == 4) {
-        font = saved[0];
-        log_font = saved[1];
-        font_bold = saved[2];
-        small_icon_font = saved[3];
-        Render::upload_fonts();
-    } else {
-        buildFonts();
-    }
+    fonts = FontCache::load();
+    const bool saved = !fonts.empty();
+    if (!saved) buildFonts();
+    Render::upload_fonts();
     CSPOT_LOG(info, "Fonts ready in %u ms%s", static_cast<unsigned>((sceKernelGetProcessTimeWide() - before) / 1000),
-              saved.empty() ? "" : ", from the memory card");
+              saved ? ", from the memory card" : "");
 
     applySpotifyTheme();
     Theme::init();
+    wearFonts();
     Input::init();
 
     net.start("net");
@@ -117,10 +113,8 @@ void GUI::init() {
 void GUI::buildFonts() {
     ImGuiIO &io = ImGui::GetIO();
     io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
-    font = AddTextFont("app0:PlusJakartaSans-Medium.ttf", "app0:Roboto-Regular.ttf", 23.0f);
-    log_font = AddDefaultFont(17);
-
-    font_bold = AddTextFont("app0:PlusJakartaSans-Bold.ttf", "app0:Roboto-Bold.ttf", 30.0f);
+    fonts = {AddTextFont("app0:PlusJakartaSans-Medium.ttf", "app0:Roboto-Regular.ttf", 23.0f), AddDefaultFont(17),
+             AddTextFont("app0:PlusJakartaSans-Bold.ttf", "app0:Roboto-Bold.ttf", 30.0f)};
 
     static const ImWchar small_ranges[] = {
         0xf065, 0xf065,  // expand
@@ -156,40 +150,57 @@ void GUI::buildFonts() {
         0xf519, 0xf519,  // broadcast tower (other)
         0,
     };
-    small_icon_font = io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 24.0f, NULL, small_ranges);
+    fonts.push_back(io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 24.0f, NULL, small_ranges));
+    // Aero writes in Selawik, which has the measures of Segoe UI.
+    fonts.push_back(AddTextFont("app0:selawk.ttf", nullptr, 26.0f));
+    fonts.push_back(AddTextFont("app0:selawk.ttf", nullptr, 20.0f));
+    fonts.push_back(AddTextFont("app0:selawksb.ttf", nullptr, 34.0f));
     const int glyphs = SystemGlyphs::reserve();
     io.Fonts->Build();
+    // It has no Greek nor Cyrillic: the letters of the other theme serve twice.
+    for (int i = 0; i < 3; ++i) BorrowGlyphs(fonts[4 + i], *fonts[i]);
     net.post([file = FontCache::pack(glyphs)] { FontCache::save(file); });
-    Render::upload_fonts();
+}
+
+void GUI::wearFonts() {
+    const int first = Theme::aero() ? 4 : 0;
+    font = fonts[first];
+    log_font = fonts[first + 1];
+    font_bold = fonts[first + 2];
+    small_icon_font = fonts[3];
+    ImGui::GetIO().FontDefault = font;
 }
 
 void GUI::toast(const std::string &msg) {
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    // One that replaces another does not fade in again.
+    const uint64_t shown = now < toastUntilUs ? std::min(TOAST_US - (toastUntilUs - now), TOAST_FADE_US) : 0;
     toastText = msg;
-    toastUntilUs = sceKernelGetProcessTimeWide() + TOAST_US;
+    toastUntilUs = now + TOAST_US - shown;
     Frames::within(0);
 }
 
 void GUI::drawToast() {
     const uint64_t now = sceKernelGetProcessTimeWide();
     if (toastText.empty() || now >= toastUntilUs) return;
-    // Fades in and out over an eighth of a second.
     const uint64_t left = toastUntilUs - now;
-    const float shade = std::min(1.0f, static_cast<float>(std::min(left, TOAST_US - left)) / 125000.0f);
+    const float shade = std::min(1.0f, static_cast<float>(std::min(left, TOAST_US - left)) / TOAST_FADE_US);
     if (shade < 1.0f) Frames::within(0);
-    else Frames::within(static_cast<int64_t>(left / 1000) - 125);
+    else Frames::within(static_cast<int64_t>((left - TOAST_FADE_US) / 1000));
     const float wrap = 760.0f;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImVec2 ts = font->CalcTextSizeA(font->FontSize, FLT_MAX, wrap, toastText.c_str());
     ImVec2 pad(20.0f, 12.0f);
     ImVec2 size(ts.x + pad.x * 2.0f, ts.y + pad.y * 2.0f);
-    // Over the right pane, above the tab row, so the scrubber and its times
-    // stay visible. Wide toasts slide left as far as the screen edge.
-    float x = 692.0f - size.x * 0.5f;
+    // Over the right pane, above the bar below it, so the scrubber and its
+    // times stay visible. Wide toasts slide left as far as the screen edge.
+    const bool aero = Theme::aero();
+    float x = (aero ? 658.0f : 692.0f) - size.x * 0.5f;
     if (x + size.x > 944.0f) x = 944.0f - size.x;
     if (x < 16.0f) x = 16.0f;
-    ImVec2 p0(x, 544.0f - size.y - 96.0f);
-    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
-                      IM_COL32(48, 48, 48, static_cast<int>(245 * shade)), 10.0f);
+    const ImVec2 p0(x, (aero ? 418.0f : 448.0f) - size.y), p1(x + size.x, p0.y + size.y);
+    if (aero) Theme::balloon(dl, p0, p1, shade);
+    else dl->AddRectFilled(p0, p1, fade(IM_COL32(48, 48, 48, 245), shade), 10.0f);
     dl->AddText(font, font->FontSize, ImVec2(p0.x + pad.x, p0.y + pad.y),
                 IM_COL32(255, 255, 255, static_cast<int>(255 * shade)), toastText.c_str(), NULL, wrap);
 }
@@ -204,6 +215,7 @@ std::string GUI::debugState() {
     const Render::Stats &drawn = Render::stats();
     std::string out = "{\"screen\":" + json_quote(name) +
         ",\"app_paused\":" + (paused ? "true" : "false") +
+        ",\"screen_off\":" + (screenOff ? "true" : "false") +
         ",\"cspot\":" + (cspot_started ? "true" : "false") +
         ",\"token\":" + (api.has_token() ? "true" : "false") +
         ",\"net_busy\":" + (net.busy() ? "true" : "false") +
@@ -253,6 +265,7 @@ void GUI::start() {
     };
     auto shown = shared();
     bool drew = false;   // the last turn drew a frame
+    uint64_t drawnAt = 0;
 
     while (isRunning) {
         // Debug server requests are answered even while backgrounded.
@@ -279,18 +292,26 @@ void GUI::start() {
         changed |= devkit;
         static_cast<PlaybackScreen*>(playback_screen)->tick();
 
-        const bool input = Input::poll();
+        const bool input = Input::poll(!screenOff);
         bool dialog = Keyboard::Active();
         auto current_shared = shared();
         if (input || changed || dialog || current_shared != shown || Input::animating()) {
             wake = WAKE_FRAMES;
         }
+        // Nobody looks: one frame a second, so that what hangs on one goes on.
+        // A press or a release that waits needs one at once: frames consume them.
+        const bool moves = input || Input::animating();
+        const bool dark = screenOff.lasts(moves);
+        if (dark) wake = moves ? 1 : 0;
         shown = current_shared;
 
         const uint64_t now = sceKernelGetProcessTimeWide();
         clock.update(wake > 0 || net.busy() || images.busy(), now);
-        if (wake > 0 || now >= Frames::due()) {
+        const uint64_t due = dark ? drawnAt + Frames::IDLE_US : Frames::due();
+        if (wake > 0 || now >= due) {
+            drawnAt = now;
             Frames::begin();
+            if (Theme::settle()) wearFonts();
             // While the IME is up it owns the touch screen and the buttons.
             Input::new_frame(!dialog);
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
@@ -301,7 +322,7 @@ void GUI::start() {
             if (ImGui::Begin("Spotivita", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                                   ImGuiWindowFlags_NoScrollWithMouse |
                                                   ImGuiWindowFlags_NoBringToFrontOnFocus)) {
-                Theme::backdrop(player);
+                Theme::backdrop();
                 if (current) {
                     current->draw();
                 }
@@ -327,7 +348,7 @@ void GUI::start() {
             if (wake > 0) wake--;
         } else {
             drew = false;
-            sceKernelDelayThread(static_cast<SceUInt32>(std::min(INPUT_POLL_US, Frames::due() - now)));
+            sceKernelDelayThread(static_cast<SceUInt32>(std::min(INPUT_POLL_US, due - now)));
         }
     }
 

@@ -1,6 +1,7 @@
 """Log in to a local stand-in for Spotify's access point, inside Vita3K.
 
-The app starts with the credentials a phone handed over. It must log in, keep
+The app starts with the credentials a phone handed over. One access point sends
+it to another, which is no refusal of the credentials. It must log in, keep
 the reusable ones of the welcome packet instead, and log in with those after a
 lost link. Run after tools/linux-build.sh dev. Nothing leaves this machine.
 """
@@ -18,7 +19,8 @@ from linux import DATA, ROOT, boot, command, shot, state, wait_for
 from player import fresh_install
 
 M32 = 0xFFFFFFFF
-LOGIN, WELCOME = 0xAB, 0xAC
+LOGIN, WELCOME, DECLINED = 0xAB, 0xAC, 0xAD
+TRY_ANOTHER_AP = 2
 
 
 def rotl(x, n):
@@ -154,6 +156,7 @@ class AccessPoint(threading.Thread):
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
         self.logins, self.link, self.error = [], None, None
+        self.busy = 1   # logins sent to another access point
 
     def run(self):
         while True:
@@ -196,6 +199,11 @@ class AccessPoint(threading.Thread):
                 raise AssertionError("Wrong packet signature")
             if command_id != LOGIN:
                 continue
+            if self.busy:
+                self.busy -= 1
+                reason = field(10, TRY_ANOTHER_AP) + field(20, 5)
+                link.sendall(send.crypt(struct.pack(">BH", DECLINED, len(reason)) + reason, False) + send.finish())
+                raise ConnectionError
             asked = parse(parse(payload)[10])
             self.logins.append((asked[10].decode(), asked[20], asked[30]))
             # APWelcome: canonical username, reusable type and credentials.
@@ -217,6 +225,9 @@ def check():
             saved = json.loads((DATA / "authBlob.json").read_text())
             if ap.logins != [("phone-name", 1, b"phone-secret")]:
                 raise AssertionError(f"Unexpected first login: {ap.logins}")
+            if ap.busy:
+                raise AssertionError("The login was not sent to another access point")
+            print("PASS another access point is asked when one sends the login on", flush=True)
             if (saved["username"], base64.b64decode(saved["authData"])) != ("canonical-name", b"reusable-secret"):
                 raise AssertionError("The reusable credentials were not saved")
             print("PASS the reusable credentials replace the phone's", flush=True)

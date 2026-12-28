@@ -72,6 +72,7 @@ class MercuryManager {
         requests_.push_back(request);
         const uint16_t seq = sequence_++;
         auto chunk = chunkManager_.registerNewChunk(seq, key, start, end);
+        onTheirWay_.push_back(chunk);
         Answer how = answer ? answer(request) : Answer::Serve;
         if (how != Answer::Lose) {
             // Spotify encrypts with the song's key, whatever the reader knows.
@@ -82,6 +83,7 @@ class MercuryManager {
     }
 
     bool isConnected() const { return connected; }
+    bool gaveUp() const { return signedOut; }
     uint32_t audioPackets() const { return chunkManager_.packets; }
 
     std::vector<Request> requests() {
@@ -89,9 +91,21 @@ class MercuryManager {
         return requests_;
     }
 
+    // Nothing is on its way: a reader that waits for this is slower than the
+    // link, however busy the computer is.
+    bool settled() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        onTheirWay_.erase(std::remove_if(onTheirWay_.begin(), onTheirWay_.end(), [](const std::weak_ptr<AudioChunk> &one) {
+            auto chunk = one.lock();
+            return chunk == nullptr || chunk->isLoaded || chunk->isFailed;
+        }), onTheirWay_.end());
+        return onTheirWay_.empty();
+    }
+
     std::function<Answer(const Request &)> answer;
     std::vector<uint8_t> songKey;        // empty: the key passed with the request
     std::atomic<bool> connected{true};
+    std::atomic<bool> signedOut{false};  // with connected at false: no link comes back
     std::atomic<int> delayMs{0};         // before an answer starts
     std::atomic<int> packetMs{0};        // between two packets: a slow link
     std::atomic<bool> oneAtATime{false};   // each answer waits for the ones before, all served
@@ -145,6 +159,7 @@ class MercuryManager {
     std::condition_variable turn_;   // with link_
     size_t served_ = 0;
     std::vector<Request> requests_;
+    std::vector<std::weak_ptr<AudioChunk>> onTheirWay_;
     std::vector<std::thread> servers_;
     uint16_t sequence_ = 0;
 };

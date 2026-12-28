@@ -92,7 +92,7 @@ def check_expanded():
     command("tap 94 36")  # start each cover test at Home
     expect("tab", "library")
     expect("pages", [])
-    for theme, expand in [("oled", "tap 132 499"), ("aero", "tap 40 326")]:
+    for theme, expand in [("oled", "tap 132 499"), ("aero", "tap 90 27")]:
         command("ui theme " + theme)
         expect("theme", theme)
         command(expand)
@@ -155,11 +155,11 @@ def check_remote(theme):
     expect("expanded", True)
     command("press cross")
     expect("remote", "Smartphone: Clear Water (playing)")
-    command("tap 693 347")
+    command("tap 480 495" if theme == "aero" else "tap 693 347")
     expect("remote", "Smartphone: Clear Water (paused)")
     command("press circle")
     expect("expanded", False)
-    command("tap 40 326" if theme == "aero" else "tap 132 499")
+    command("tap 132 499")
     expect("expanded", True)
     command("press cross")
     expect("remote", "Smartphone: Clear Water (playing)")
@@ -169,11 +169,44 @@ def check_remote(theme):
     expect("remote", "Smartphone: Clear Water (paused)")
     command("press start")
     expect("remote", "Smartphone: Clear Water (playing)")
-    command("tap 210 461" if theme == "aero" else "tap 480 482")
+    command("tap 480 495" if theme == "aero" else "tap 480 482")
     expect("remote", "Smartphone: Clear Water (paused)")
     command("ui connect fake off")
     expect("remote", None)
     print(f"PASS {theme} play/pause via confirm, START and touch on a simulated phone")
+
+
+def check_gestures():
+    """The rear panel and the swipe over a cover."""
+    command("ui open 1")
+    pages = state()["view"]["pages"]
+    command("ui connect fake Smartphone paused")
+    paused, playing = ("Smartphone: Clear Water (paused)", "Smartphone: Clear Water (playing)")
+    expect("remote", paused)
+    double = "rear 960 500 962 500 0 90 960 500 960 502 200 90"
+    both = "rear 800 500 800 502 0 100 1100 500 1100 502 10 100"
+    for line in (double, both, "swipe 860 160 740 160 8"):
+        command(line)
+        time.sleep(0.8)
+    expect("remote", paused)   # scrolling is all it does at first
+    expect("expanded", False)
+    expect("pages", pages)     # a swiped cover does not open its album
+    command("rear gestures")
+    command(double)
+    expect("remote", playing)
+    command(both)
+    expect("expanded", True)
+    time.sleep(0.6)            # two gestures so close would be a hand that moves
+    command(both)
+    expect("expanded", False)
+    command("rear 960 500 962 505 0 1500")
+    time.sleep(1.6)
+    expect("remote", playing)
+    command("rear scroll")
+    command("ui connect fake off")
+    expect("remote", None)
+    command("ui fixture")
+    print("PASS rear panel double tap, two fingers, resting finger, and a swipe that does not tap")
 
 
 def paint(seed, side):
@@ -235,7 +268,8 @@ def check():
         shot("login")
         command("tap 870 48")
         wait_for(lambda: (DATA / "aero").exists())
-        command("tap 870 48")
+        shot("aero-login")
+        command("tap 870 26")
         wait_for(lambda: not (DATA / "aero").exists())
         command("press triangle")
         wait_for(lambda: state()["view"]["pairing"]["phase"] == "code")
@@ -252,6 +286,9 @@ def check():
         time.sleep(0.35)
         expect("tab", "library")
         expect("expanded", False)
+        assert state()["screen_off"]
+        command("press l")  # draws again at once; nothing plays to go back in
+        wait_for(lambda: not state()["screen_off"])
         command("ui fixture")
         expect("saved", 0)
         expect("artist_text", "夜空 • 蓝海 • 서울")
@@ -266,6 +303,7 @@ def check():
         expect("artist_text", "夜空 • 蓝海 • 서울")
         shot("oled")
         check_remote("oled")
+        check_gestures()
         command("ui shuffle")
         expect("shuffle", True)
         command("ui shuffle")
@@ -288,19 +326,21 @@ def check():
         command("tap 560 130")
         expect("theme", "aero")
         shot("aero-settings")
-        command("tap 40 326")
+        command("tap 90 27")
         expect("expanded", True)
-        command("tap 578 453")
+        time.sleep(0.4)
+        shot("aero-expanded")
+        command("tap 614 308")
         expect("expanded", False)
         expect("tab", "queue")
-        command("tap 786 47")
+        shot("aero-queue")
+        command("tap 548 27")
         expect("tab", "lyrics")
         wait_for(lambda: not state()["toast"])
         shot("aero-lyrics")
         check_remote("aero")
     with boot(VPK, "restart", expect_exit=True):
         wait_for(lambda: state()["screen"] == "login")
-        shot("aero-login")
         assert device == (DATA / "device_id").read_text().strip()
         enter()
         expect("theme", "aero")
@@ -308,11 +348,11 @@ def check():
         command("ui tab saved")
         shot("aero-saved")
         command("ui fixture")
-        command("tap 380 326")
+        command("tap 294 495")
         expect("saved", 0)
-        command("tap 888 47")
+        command("tap 661 27")
         expect("tab", "settings")
-        command("tap 557 245")
+        command("tap 519 194")
         expect("theme", "oled")
         assert not (DATA / "aero").exists()
         assert not (DATA / "authBlob.json").exists()

@@ -30,6 +30,9 @@ build_and_run() {
 
 strict=(-Wall -Wextra -Werror -Iinclude -Ipatch)
 build_and_run audio_queue_test "${strict[@]}" tests/playback/audio_queue_test.cpp src/CircularBuffer.cpp
+# Its own folder first: a console whose audio port fails.
+build_and_run audio_sink_test -Itests/playback/sink "${strict[@]}" -Itests/playback/stubs -isystem cspot/cspot/bell/include \
+    tests/playback/audio_sink_test.cpp src/VitaAudioSink.cpp src/CircularBuffer.cpp
 build_and_run playback_rules_test "${strict[@]}" tests/playback/playback_rules_test.cpp
 build_and_run connect_test "${strict[@]}" tests/playback/connect_test.cpp
 build_and_run player_model_test "${strict[@]}" -Itests/playback/stubs tests/playback/player_model_test.cpp
@@ -38,7 +41,7 @@ build_and_run player_model_test "${strict[@]}" -Itests/playback/stubs tests/play
 # the crypto and the Vita queue: a copy, since they include each other by name.
 src="$out/cspot"
 mkdir -p "$src/platform"
-cp patch/AudioChunk.* patch/AudioChunkManager.* patch/ChunkedByteStream.* patch/bell/Task.h \
+cp patch/AudioChunk.* patch/AudioChunkManager.* patch/ChunkedByteStream.* patch/PlayerSupport.h patch/bell/Task.h \
    patch/bell/WrappedSemaphore.cpp cspot/cspot/include/Utils.h cspot/cspot/src/Utils.cpp \
    cspot/cspot/bell/include/ByteStream.h tests/playback/stubs/*.h "$src/"
 cp cspot/cspot/bell/include/platform/WrappedSemaphore.h "$src/platform/"
@@ -63,10 +66,39 @@ build_and_run link_test "${timeouts[@]}" -I"$link" -include cstdint -include cst
 # And the real SpircController, between a player and a link that the test holds.
 spirc="$out/spirc"
 mkdir -p "$spirc"
-cp patch/SpircController.* patch/PlayerSupport.h cspot/cspot/{include,src}/{PlayerState,TrackReference,Utils}.* \
+cp patch/SpircController.* patch/PlayerSupport.h patch/SongFiles.h cspot/cspot/{include,src}/{PlayerState,TrackReference,Utils}.* \
    cspot/cspot/include/{ConstantParameters,CspotAssert}.h "$spirc/"
 cp -r tests/playback/spirc/* "$spirc/"
 build_and_run spirc_test -I"$spirc" -include cstdint -include cstring tests/playback/spirc_test.cpp "$spirc"/*.cpp
+
+# The real Player and SpotifyTrack, between that link and a decoder.
+track="$out/track"
+mkdir -p "$track/platform"
+cp patch/Player.* patch/SpotifyTrack.* patch/PlayerSupport.h patch/SongFiles.h patch/bell/{Task.h,WrappedSemaphore.cpp} \
+   tests/playback/stubs/{Logger,Crypto}.h cspot/cspot/{include,src}/Utils.* cspot/cspot/include/ConstantParameters.h \
+   cspot/cspot/bell/include/AudioSink.h "$track/"
+cp -r cspot/cspot/bell/include/platform "$track/"
+cp -r tests/playback/track/* "$track/"
+build_and_run track_test -I"$track" -include cstdint -include cstring tests/playback/track_test.cpp "$track"/*.cpp
+
+# What a phone posts to sign the console in, without its cryptography.
+pairing="$out/pairing"
+mkdir -p "$pairing"
+cp patch/{LoginBlob,ZeroconfAuthenticator}.* patch/bell/Task.h tests/playback/stubs/{Logger,BellLogger}.h \
+   cspot/cspot/{include,src}/Utils.* cspot/cspot/include/ConstantParameters.h cspot/cspot/bell/include/{BaseHTTPServer,JSONObject}.h \
+   cspot/cspot/bell/src/JSONObject.cpp cspot/cspot/bell/cJSON/cJSON.* "$pairing/"
+cp -r tests/playback/pairing/* "$pairing/"
+build_and_run phone_login_test -I"$pairing" -include BellLogger.h -include cstdint -include cstring tests/playback/phone_login_test.cpp \
+    "$pairing"/*.cpp "$pairing/cJSON.c"
+
+# Which access point is asked, and what its answers say.
+login="$out/login"
+mkdir -p "$login"
+cp patch/{ApResolve,MercuryResponse}.cpp patch/MercuryManagerSupport.h tests/playback/stubs/Logger.h cspot/cspot/{include,src}/Utils.* \
+   cspot/cspot/include/{ApResolve,MercuryResponse}.h cspot/cspot/bell/cJSON/cJSON.* "$login/"
+cp -r tests/playback/login/* "$login/"
+build_and_run login_test -I"$login" -include cstdint -include cstring -include stdexcept -include arpa/inet.h -Wl,--wrap=gethostbyname \
+    tests/playback/login_test.cpp "$login"/*.cpp "$login/cJSON.c"
 
 # The connection itself, over a pair of sockets.
 wire="$out/wire"

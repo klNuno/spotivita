@@ -9,6 +9,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/net/netctl.h>
+#include <psp2/power.h>
 
 #include <curl/curl.h>
 
@@ -32,6 +33,7 @@
 #include <HTTPServer.h>
 #include <JSONObject.h>
 #include <Logger.h>
+#include <MercuryManagerSupport.h>
 #include <Packet.h>
 #include <Session.h>
 #include <SpircController.h>
@@ -52,6 +54,7 @@
 #include "VitaAudioSink.h"
 
 int print_to_menu(const char *fmt, ...);  // GuiUtils.cpp
+void spotivita_ap_accepted();             // ApResolve.cpp
 
 // cspot and the patches read the settings through this (ConfigJSON.h).
 std::shared_ptr<ConfigJSON> configMan;
@@ -110,6 +113,26 @@ constexpr SceUInt APP_EVENT_POLL_US = 200 * 1000;
 // Auto suspend starts at one minute at the shortest.
 constexpr uint64_t POWER_TICK_US = 10 * 1000 * 1000;
 constexpr uint64_t LOG_FLUSH_US = 2 * 1000 * 1000;
+// What the power callback says of a console that wakes. The power button's own
+// flag never comes to an ordinary app (SCE_POWER_CB_VALID_MASK_NON_SYSTEM).
+constexpr int POWER_RESUMED = SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_AFTER_SYSTEM_RESUME;
+
+bool network_up();
+
+struct Power {
+    GUI *gui;
+    bool resumed;   // the links were not looked at since
+};
+// On the events thread, while it sleeps between two turns.
+int power_changed(int, int, int flags, void *arg) {
+    Power *power = static_cast<Power *>(arg);
+    CSPOT_LOG(info, "Power: 0x%08X", flags);
+    if (flags & POWER_RESUMED) {
+        power->resumed = true;
+        power->gui->screenOff.set(false);
+    }
+    return 0;
+}
 
 // Quit ends the GUI loop; leaving and coming back to the app pauses and
 // resumes drawing. The power tick keeps the console awake while it plays and
@@ -118,20 +141,35 @@ int app_events_main(SceSize, void *argp) {
     Threads::enter("events");
     GUI *gui = *static_cast<GUI **>(argp);
     uint64_t tickAt = 0, flushAt = 0;
+    Power power{gui, false};
+    const SceUID callback = sceKernelCreateCallback("power", 0, power_changed, &power);
+    if (callback < 0 || scePowerRegisterCallback(callback) < 0) CSPOT_LOG(error, "No power callback");
     while (gui->isRunning) {
         SceAppMgrEvent ev;
-        // No pending event leaves ev untouched: only act on a real one.
-        memset(&ev, 0, sizeof(ev));
-        if (sceAppMgrReceiveEvent(&ev) >= 0) {
+        // No pending event leaves ev untouched: only act on a real one. Several
+        // wait together after a sleep.
+        while (memset(&ev, 0, sizeof(ev)), sceAppMgrReceiveEvent(&ev) >= 0 && ev.event != 0) {
             if (ev.event == SCE_APP_EVENT_REQUEST_QUIT) {
                 gui->isRunning = false;
-                break;
-            }
-            if (ev.event == SCE_APP_EVENT_ON_DEACTIVATE) {
+            } else if (ev.event == SCE_APP_EVENT_ON_DEACTIVATE) {
                 gui->paused = true;
             } else if (ev.event == SCE_APP_EVENT_ON_ACTIVATE) {
                 gui->paused = false;
+                gui->screenOff.set(false);
+            } else if (ev.event == SCE_APP_EVENT_ON_RESUME) {
+                power.resumed = true;
+                gui->screenOff.set(false);
             }
+        }
+        if (!gui->isRunning) break;
+        // The access points hung up on a console that slept, and no packet will
+        // ever say so. A link that still answers stays, with its song.
+        const bool online = network_up();
+        if (!online) power.resumed = true;
+        if (power.resumed && online) {
+            power.resumed = false;
+            if (gui->cspot_started) queue_cspot([] { mercuryManager->checkLink(); });
+            gui->connect.kick();
         }
         uint64_t now = sceKernelGetProcessTimeWide();
 #ifdef SPOTIVITA_DEVKIT
@@ -147,7 +185,11 @@ int app_events_main(SceSize, void *argp) {
             flush_logger();   // writes nothing when nothing was logged
             flushAt = now + LOG_FLUSH_US;
         }
-        sceKernelDelayThread(APP_EVENT_POLL_US);
+        sceKernelDelayThreadCB(APP_EVENT_POLL_US);
+    }
+    if (callback >= 0) {
+        scePowerUnregisterCallback(callback);
+        sceKernelDeleteCallback(callback);
     }
     return 0;
 }
@@ -193,7 +235,7 @@ void *zeroconf_main(void *arg) {
     GUI *gui = static_cast<GUI *>(arg);
     httpServer = std::make_shared<bell::HTTPServer>(2137);
     zeroconfAuth = std::make_shared<ZeroconfAuthenticator>(
-        [gui](std::shared_ptr<LoginBlob> b) { begin_login(gui, std::move(b), false); }, httpServer);
+        [gui](std::shared_ptr<LoginBlob> b) { return begin_login(gui, std::move(b), false); }, httpServer);
     zeroconfAuth->registerHandlers();
     httpServer->listen();  // blocks, serving HTTP until the process exits
     return nullptr;
@@ -294,8 +336,10 @@ std::shared_ptr<LoginBlob> login_with_token(Session *session, const LoginBlob &t
     }
     if (reply->command != AUTH_SUCCESSFUL_COMMAND) {
         CSPOT_LOG(error, "Code login declined by the access point (0x%02x)", reply->command);
+        if (spotivita::refusalMayPass(reply->command, reply->data)) throw std::runtime_error("another access point");
         return nullptr;
     }
+    spotivita_ap_accepted();
     std::shared_ptr<LoginBlob> stored = keep_reusable(session, reply->data);
     if (stored == nullptr) CSPOT_LOG(error, "Code login: no reusable credentials in the welcome packet");
     return stored;
@@ -424,6 +468,9 @@ void wire_gui_controls(GUI *gui) {
             spircController->subscribe();
             spircController->reloadAfterReconnect();
         }, spircController.get());
+    };
+    mercuryManager->loginRefused = []() {
+        mercuryManager->runLater(0, [] { spircController->signOut(); }, spircController.get());
     };
 }
 
@@ -591,6 +638,17 @@ void load_config(GUI *gui) {
             });
         } else {
             apply();
+        }
+    };
+    gui->level_loudness = configMan->levelLoudness.load();
+    gui->loudnessCallback = [gui](bool on) {
+        gui->level_loudness = on;
+        // Heard at once; saved on the cspot thread, which saves the volume.
+        configMan->levelLoudness = on;
+        if (gui->cspot_started) {
+            queue_cspot([] { configMan->save(); });
+        } else {
+            configMan->save();
         }
     };
 }

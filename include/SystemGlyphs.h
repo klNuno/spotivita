@@ -6,7 +6,8 @@ namespace SystemGlyphs {
 // takes the one of an atlas read back from the memory card (FontCache.h).
 int reserve();
 void reserved(int rect);
-void request(unsigned int codepoint);
+// True while the character is on its way.
+bool request(unsigned int codepoint);
 // Between frames: sends what was asked to a worker, and takes what it drew.
 // True when a glyph came in.
 bool update();

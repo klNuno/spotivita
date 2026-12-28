@@ -1,8 +1,8 @@
 # Bundle notices with the binary, including those from pinned dependencies.
 set(notices "${CMAKE_CURRENT_BINARY_DIR}/licenses.txt")
 file(WRITE "${notices}" "")
-foreach(document notices/components.txt LICENSE notices/Pairing-MIT.txt
-                 notices/Jakarta-OFL.txt notices/FontAwesome.txt common_data/Roboto-LICENSE.txt
+foreach(document notices/components.txt LICENSE notices/Pairing-MIT.txt notices/QrCode-MIT.txt
+                 notices/Jakarta-OFL.txt notices/Selawik-OFL.txt notices/FontAwesome.txt common_data/Roboto-LICENSE.txt
                  notices/ImGui-MIT.txt notices/vita2d.txt notices/FreeType.txt
                  notices/Ogg.txt notices/Bzip2.txt notices/Zstd.txt
                  cspot/cspot/bell/cJSON/LICENSE cspot/cspot/bell/nanopb/LICENSE.txt
