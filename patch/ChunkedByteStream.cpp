@@ -195,6 +195,10 @@ bool ChunkedByteStream::waitReady() {
             if (state != State::Pending) return state == State::Ready;
             waiting = header;
         }
+        if (mercuryManager->gaveUp()) {
+            state = State::Failed;
+            return false;
+        }
         if (waiting == nullptr || waiting->isFailed) {
             usleep(CHUNK_WAIT_SLICE_MS * 1000);   // nothing asked yet: no link
         } else {
@@ -216,7 +220,10 @@ bool ChunkedByteStream::waitForChunk(const std::shared_ptr<AudioChunk> &chunk) {
 }
 
 bool ChunkedByteStream::waitForLink() {
-    while (!aborted && !mercuryManager->isConnected()) usleep(CHUNK_WAIT_SLICE_MS * 1000);
+    while (!aborted && !mercuryManager->isConnected()) {
+        if (mercuryManager->gaveUp()) return false;
+        usleep(CHUNK_WAIT_SLICE_MS * 1000);
+    }
     return !aborted;
 }
 
@@ -306,7 +313,7 @@ size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
     while (!aborted) {
         auto chunk = getChunkForPosition(pos);
         if (chunk == nullptr) {
-            if (!waitForLink()) return 0;
+            if (!waitForLink()) break;
             BELL_LOG(info, "cspot", "Chunk not found, requesting %d", static_cast<int>(pos / AUDIO_CHUNK_SIZE));
             chunk = this->requestChunk(pos / AUDIO_CHUNK_SIZE);
         }

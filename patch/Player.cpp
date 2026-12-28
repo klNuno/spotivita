@@ -411,7 +411,7 @@ void Player::dropLoad()
 
 void Player::dropPreload()
 {
-    this->denied.clear();
+    forgetRefusals();
     delete this->slots.takePreload();
     currentTrackMutex.lock();
     if (currentTrack != nullptr)

@@ -318,7 +318,7 @@ void loadsLongFilesInBursts() {
         CHECK(n > 0);
         if (n == 0) return;
         at += n;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        while (!ap->settled()) std::this_thread::sleep_for(std::chrono::microseconds(200));
         const size_t now = ap->requests().size();
         if (now != requests) {
             if (at - lastRequestAt > 8 * kChunk) bursts++;
@@ -533,6 +533,41 @@ void aLostLinkOnlyPausesTheStream() {
     CHECK(!stream->lost());
 }
 
+// Spotify refuses the login for good: what is in memory plays, then it ends.
+void aLinkGivenUpEndsEveryWait() {
+    auto plain = song(4 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->connected = false;
+    ap->signedOut = true;
+    auto opening = openStream(ap);
+    std::atomic<bool> over{false};
+    std::thread limit([&] {
+        for (int i = 0; i < 200 && !over; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!over) opening->abort();
+    });
+    CHECK(!opening->waitReady());
+    CHECK(!over.exchange(true));
+    limit.join();
+    CHECK(opening->failed());
+
+    ap = std::make_shared<MercuryManager>(plain);
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    over = false;
+    limit = std::thread([&] {
+        for (int i = 0; i < 200 && !over; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!over) stream->abort();
+    });
+    uint8_t first[1024];
+    CHECK_EQ(stream->read(first, sizeof(first)), sizeof(first));
+    ap->signedOut = true;
+    ap->cutLink();
+    CHECK(readAll(stream.get()).size() < plain.size() - 167 - sizeof(first));
+    over = true;
+    limit.join();
+    CHECK(stream->lost());   // cut, not finished
+}
+
 void failuresAreAskedAgainThenGiveUp() {
     auto plain = song(4 * kChunk);
     auto ap = std::make_shared<MercuryManager>(plain);
@@ -732,6 +767,7 @@ int main() {
     slowLinksKeepPlaying();
     rangesWithAHoleAreAskedAgain();
     aLostLinkOnlyPausesTheStream();
+    aLinkGivenUpEndsEveryWait();
     failuresAreAskedAgainThenGiveUp();
     aSilentWifiIsNotALostAnswer();
     MercuryManager::clockSpeed = 10;
@@ -740,5 +776,5 @@ int main() {
     MercuryManager::clockSpeed = 1;
     aStartInTheMiddleAsksForItsPlaceFirst();
     theLevelOfTheSongComesFromItsHeader();
-    return check_report("chunk stream", 23);
+    return check_report("chunk stream", 24);
 }

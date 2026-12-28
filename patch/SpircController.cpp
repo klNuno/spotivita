@@ -114,7 +114,7 @@ void SpircController::dropPrepared() {
 // without a break at the end. Nothing when the app sends the next part of its list (its
 // first track loads the usual way) or while a load or a failure stop is on.
 void SpircController::preloadUpcoming() {
-    if (loading || reloadOnPlay) return;
+    if (loading || reloadOnPlay || signedOut) return;
     const int next = upcoming();
     if (next < 0) return;
     player->preload(std::make_shared<TrackReference>(&state->innerFrame.state.track[next]));
@@ -230,6 +230,10 @@ void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
         return;
     }
 
+    if (signedOut) {
+        stopOnFailure(spotivita::stoppedIssue(spotivita::makeIssue(Kind::SignedOut, {})));
+        return;
+    }
     const bool denied = failure.kind == spotivita::TrackFailureKind::KeyDenied;
     Kind kind = denied ? Kind::KeyDenied
                 : failure.kind == spotivita::TrackFailureKind::Unavailable ? Kind::Unavailable
@@ -419,6 +423,7 @@ void SpircController::prevSong() {
 void SpircController::replaceQueue() {
     State &queue = state->innerFrame.state;
     unplayable.clear();
+    player->forgetRefusals();
     for (pb_size_t i = 0; i < queue.track_count; i++) {
         TrackRef &song = queue.track[i];
         free(song.gid);
@@ -736,6 +741,7 @@ void SpircController::showLoading(uint32_t position_ms, bool isPaused, bool agai
 // The song that plays is often whole in memory: it goes on.
 void SpircController::signOut() {
     signedOut = true;
+    dropPrepared();   // the rest of it cannot come
     if (loading) loadTrack(loadPositionMs, pausedWhileLoading, true);
     else showIssue(spotivita::makeIssue(spotivita::PlaybackIssue::Kind::SignedOut, {}));
 }

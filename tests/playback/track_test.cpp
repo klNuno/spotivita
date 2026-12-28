@@ -237,6 +237,19 @@ void aKeyRefusedAheadIsNotAskedAgain() {
     vita.load(2);   // play, pressed on it
     vita.link->answerMetadata();
     CHECK_EQ(vita.link->keysAsked, asked + 1);
+
+    // Another list, and later this song again: that refusal is an old story.
+    Vita later;
+    later.play(1);
+    later.prepare(2);
+    later.link->answerMetadata();
+    later.refuseEveryKey(1);
+    later.player.forgetRefusals();
+    const int before = later.link->keysAsked;
+    later.load(2);
+    later.link->answerMetadata();
+    CHECK_EQ(later.link->keysAsked, before + 1);
+    CHECK(later.failures.empty());
 }
 
 void theNextSongIsPreparedEarlyWithoutItsKey() {
@@ -309,6 +322,31 @@ void aLostAnswerAboutASongIsAskedForAgain() {
     CHECK_EQ(vita.link->metadataAsked, 5);
     CHECK_EQ(vita.failures.size(), 1u);
     CHECK(vita.failures.back().kind == spotivita::TrackFailureKind::StreamFailed);
+}
+
+// The ranges asked before it come first: at 100 kb/s they take 20 s.
+void aSlowLinkIsNotALostAnswer() {
+    Vita vita;
+    auto wait = [&](int seconds, bool audio) {
+        for (int i = 0; i < seconds * 10; i++) {
+            vita.link->packets += audio;
+            vita.link->pass(100);
+        }
+    };
+    vita.load(1);
+    wait(20, true);
+    CHECK_EQ(vita.link->metadataAsked, 1);
+    wait(6, false);
+    CHECK_EQ(vita.link->metadataAsked, 1);
+    vita.link->answerMetadata();
+    vita.link->giveKeys();
+    CHECK_EQ(vita.started, 1);
+    CHECK(vita.failures.empty());
+
+    // The song that plays loads for minutes: a lost answer shows all the same.
+    vita.load(2);
+    wait(45, true);
+    CHECK_EQ(vita.link->metadataAsked, 3);
 }
 
 void theStatusOfTheAnswerCounts() {
@@ -409,6 +447,17 @@ void aSongPlayedAgainAsksNothing() {
     CHECK_EQ(vita.link->metadataAsked, before + 2);
 }
 
+// Its key is known: only its sound is left to load.
+void aSongPreparedWithItsKeyIsFilled() {
+    Vita vita;
+    vita.play(9);
+    vita.player.preloadCallback = [&]() { vita.player.preload(Vita::songNumber(9)); };
+    ChunkedAudioStream::last = nullptr;
+    ChunkedAudioStream::decodeMs = 3000;
+    CHECK(vita.until([]() { return ChunkedAudioStream::last != nullptr; }));
+    CHECK(ChunkedAudioStream::last->byteStream->filled);
+}
+
 void oldFileIdsAreAskedForAgain() {
     Vita vita;
     // No key opens that file.
@@ -473,9 +522,11 @@ int main() {
         aKeyRefusedAheadIsNotAskedAgain,
         theNextSongIsPreparedEarlyWithoutItsKey,
         aLostAnswerAboutASongIsAskedForAgain,
+        aSlowLinkIsNotALostAnswer,
         theStatusOfTheAnswerCounts,
         aSongOfAListStartsWithoutAQuestion,
         aSongPlayedAgainAsksNothing,
+        aSongPreparedWithItsKeyIsFilled,
         oldFileIdsAreAskedForAgain,
         aLoudSongIsLoweredWhenAsked,
     };

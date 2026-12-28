@@ -50,7 +50,9 @@ struct Player {
     void setVolume(uint32_t) {}
     std::vector<uint8_t> prepared;   // gid
     void preload(std::shared_ptr<TrackReference> track) { prepared = track->gid; }
-    void dropPreload() {}
+    void dropPreload() { prepared.clear(); }
+    int refusalsForgotten = 0;
+    void forgetRefusals() { refusalsForgotten++; }
     void dropLoad() { loaded = nullptr; }
     bool isIdle() { return idle; }
     void pause() { paused = true; }

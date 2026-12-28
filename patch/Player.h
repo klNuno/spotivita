@@ -94,6 +94,8 @@ public:
     void dropLoad();
     // The queue changed: forget the preload and ask preloadCallback again later.
     void dropPreload();
+    // Another queue: a key denied in the last one is asked for again.
+    void forgetRefusals() { denied.clear(); }
     // No track decodes (between a natural end and the next load, or stopped).
     bool isIdle();
     void pause();

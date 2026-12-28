@@ -44,6 +44,8 @@ private:
     void watchMetadata();
     void failWithoutMetadata();
     uint64_t metadataAskedMs = 0;   // 0: nothing is awaited
+    uint64_t metadataQuietMs = 0;   // then, or when audio came since
+    uint32_t metadataPackets = 0;
     int metadataFailures = 0;       // requests lost or refused for now
     void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused);
     void takeKey(const std::vector<uint8_t> &key);

@@ -127,6 +127,13 @@ replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src
 # now shuts the socket down instead of throwing, and the recv thread reconnects.
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
            ShannonConnection.cpp)
+# Session::authenticate dropped the welcome packet (its own TODO), which holds
+# the reusable credentials, and took "try another access point" for a refusal.
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           Session.cpp)
+# The sizes in an answer were used without a look at how long it is.
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           MercuryResponse.cpp)
 # connect() with a limit, for ApResolve and PlainConnection.
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
            NetConnect.h)
@@ -249,16 +256,6 @@ foreach(_file include/ConfigJSON.h include/FileHelper.h include/LoginBlob.h incl
     file(WRITE "${_file}" "${_c}")
   endif()
 endforeach()
-
-# Session::authenticate drops the welcome packet (its own TODO). It holds the
-# reusable credentials, the only ones login5 takes for the library's token.
-set(_session "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src/Session.cpp")
-file(READ "${_session}" _c)
-string(REPLACE "return std::vector<uint8_t>({0x1});" "return packet->data;" _c "${_c}")
-if(NOT _c MATCHES "return packet->data;")
-  message(FATAL_ERROR "Session::authenticate changed: it no longer returns the welcome packet")
-endif()
-file(WRITE "${_session}" "${_c}")
 
 # add CSpot sources
 # cspot and libcurl share the SDK mbed TLS libraries.

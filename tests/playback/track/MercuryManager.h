@@ -30,6 +30,9 @@ class MercuryManager {
     bool silent = false;   // the whole link, not one answer
     uint64_t unansweredMs(uint64_t askedMs) const { return silent ? 0 : clockMs - askedMs; }
 
+    uint32_t packets = 0;  // of audio, for any song
+    uint32_t audioPackets() const { return packets; }
+
     int metadataAsked = 0;
     int keysAsked = 0;
     std::vector<uint8_t> keyFile;    // of the last key request

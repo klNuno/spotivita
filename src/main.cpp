@@ -33,6 +33,7 @@
 #include <HTTPServer.h>
 #include <JSONObject.h>
 #include <Logger.h>
+#include <MercuryManagerSupport.h>
 #include <Packet.h>
 #include <Session.h>
 #include <SpircController.h>
@@ -53,6 +54,7 @@
 #include "VitaAudioSink.h"
 
 int print_to_menu(const char *fmt, ...);  // GuiUtils.cpp
+void spotivita_ap_accepted();             // ApResolve.cpp
 
 // cspot and the patches read the settings through this (ConfigJSON.h).
 std::shared_ptr<ConfigJSON> configMan;
@@ -334,8 +336,10 @@ std::shared_ptr<LoginBlob> login_with_token(Session *session, const LoginBlob &t
     }
     if (reply->command != AUTH_SUCCESSFUL_COMMAND) {
         CSPOT_LOG(error, "Code login declined by the access point (0x%02x)", reply->command);
+        if (spotivita::refusalMayPass(reply->command, reply->data)) throw std::runtime_error("another access point");
         return nullptr;
     }
+    spotivita_ap_accepted();
     std::shared_ptr<LoginBlob> stored = keep_reusable(session, reply->data);
     if (stored == nullptr) CSPOT_LOG(error, "Code login: no reusable credentials in the welcome packet");
     return stored;

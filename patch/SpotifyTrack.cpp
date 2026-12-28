@@ -15,6 +15,9 @@
 // given up. A refused one waits longer each time.
 #define METADATA_POLL_MS 500
 #define METADATA_TIMEOUT_MS 8000
+// A slow link has the audio asked before it to send first, two ranges. That
+// audio may be of a song that goes on loading: no longer than this.
+#define METADATA_SLOW_MS 20000
 #define METADATA_LOSSES 2
 #define METADATA_PAUSE_MS 1000
 #define METADATA_REFUSALS 3
@@ -94,7 +97,8 @@ void SpotifyTrack::askMetadata()
         else this->trackInformationCallback(std::move(res), this->startPositionMs, this->startPaused);
     };
     this->manager->unregisterMercuryCallback(this->reqSeqNum);
-    this->metadataAskedMs = MercuryManager::monotonicMs();
+    this->metadataAskedMs = this->metadataQuietMs = MercuryManager::monotonicMs();
+    this->metadataPackets = this->manager->audioPackets();
     this->reqSeqNum = this->manager->execute(MercuryType::GET, std::string("hm://metadata/3/") + (this->isEpisode ? "episode/" : "track/") + bytesToHexString(this->gid), answer);
     watchMetadata();
 }
@@ -105,7 +109,14 @@ void SpotifyTrack::watchMetadata()
 {
     this->manager->runLater(METADATA_POLL_MS, [this]() {
         if (this->metadataAskedMs == 0) return;
-        if (this->manager->unansweredMs(this->metadataAskedMs) < METADATA_TIMEOUT_MS)
+        const uint64_t now = MercuryManager::monotonicMs();
+        const uint32_t packets = this->manager->audioPackets();
+        if (packets != this->metadataPackets && now - this->metadataAskedMs <= METADATA_SLOW_MS)
+        {
+            this->metadataPackets = packets;
+            this->metadataQuietMs = now;
+        }
+        if (this->manager->unansweredMs(this->metadataQuietMs) < METADATA_TIMEOUT_MS)
         {
             watchMetadata();
             return;
@@ -363,6 +374,7 @@ void SpotifyTrack::openStream()
 void SpotifyTrack::takeKey(const std::vector<uint8_t> &key)
 {
     this->audioStream->byteStream->setKey(key);
+    this->keyHeld = false;   // openStream() goes on to the sound
     this->keyReady = true;
     if (loadedTrackCallback != nullptr) loadedTrackCallback();
 }

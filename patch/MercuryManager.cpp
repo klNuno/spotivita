@@ -309,15 +309,15 @@ void MercuryManager::reconnect()
     while (waitForNetwork())
     {
         CSPOT_LOG(debug, "Trying to reconnect...");
-        bool refused = false;
+        bool declined = false;
         try
         {
             auto fresh = std::make_unique<Session>();
             fresh->connectWithRandomAp();
             // Upstream took a refusal for a login, lost the link at once and
             // came back without a pause.
-            refused = fresh->authenticate(this->lastAuthBlob).empty();
-            if (refused) throw std::runtime_error("Login refused");
+            declined = fresh->authenticate(this->lastAuthBlob).empty();
+            if (declined) throw std::runtime_error("Login refused");
             this->lastPingMs = this->lastHeardMs = monotonicMs();
             fresh->shanConn->conn->timeoutHandler = [this]() {
                 return this->timeoutHandler();
@@ -331,16 +331,17 @@ void MercuryManager::reconnect()
         catch (...)
         {
         }
-        if (refused && ++refusals == LOGIN_REFUSALS)
+        if (declined && ++refusals == LOGIN_REFUSALS)
         {
             // Upstream asked for ever, and the screen said nothing.
             CSPOT_LOG(error, "Spotify refuses this login, giving up");
+            this->refused = true;
             if (this->loginRefused != nullptr) this->loginRefused();
             while (isRunning) usleep(NETWORK_POLL_MS * 1000);
             return;
         }
         // A refusal does not change in a second: always the longest pause.
-        failures = refused ? RECONNECTION_PAUSES : std::min(failures + 1, RECONNECTION_PAUSES);
+        failures = declined ? RECONNECTION_PAUSES : std::min(failures + 1, RECONNECTION_PAUSES);
         const uint32_t pauseMs = failures * (RECONNECTION_RETRY_MS);
         CSPOT_LOG(debug, "Reconnection failed, will retry in %d ms", static_cast<int>(pauseMs));
         // Cut short by a network that goes: the next try is when it is back.

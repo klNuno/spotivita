@@ -228,7 +228,16 @@ int main() {
     // Refused by one access point after the other: it says so once, and stops.
     static std::atomic<int> told{0};
     manager->loginRefused = [] { told++; };
-    const int tries = Server::tries;
+    // A refusal that is not about the credentials never ends it.
+    int tries = Server::tries;
+    Server::refusesForNow = true;
+    Server::cut = true;
+    CHECK(within(5000, [&] { return Server::tries > tries + 6; }));
+    CHECK_EQ(told.load(), 0);
+    CHECK(!manager->gaveUp());
+    Server::refusesForNow = false;
+    CHECK(within(2000, [] { return reconnected == 10; }));
+    tries = Server::tries;
     Server::refuses = true;
     Server::cut = true;
     CHECK(within(5000, [] { return told == 1; }));
@@ -237,6 +246,7 @@ int main() {
     CHECK_EQ(Server::tries.load(), tries + 5);
     CHECK_EQ(told.load(), 1);
     CHECK(!manager->isConnected());
+    CHECK(manager->gaveUp());
 
     manager->stop();
     return check_report("link", 6);

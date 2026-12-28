@@ -473,10 +473,16 @@ void theAccountHearsTheLastWordOnly() {
 
 void aRefusedLoginLetsTheSongEndAndIsTold() {
     Vita vita(3);
+    vita.player->preloadCallback();
+    CHECK(!vita.player->prepared.empty());
     spotivita::PlaybackIssue shown;
     vita.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &issue) { shown = issue; };
     vita.spirc.signOut();
     CHECK(!shown.message.empty() && !shown.stopped);
+    const std::string reason = shown.message;
+    CHECK(vita.player->prepared.empty());   // it would wait for a link that never comes
+    vita.player->preloadCallback();
+    CHECK(vita.player->prepared.empty());
     CHECK(vita.plays(0));
     vita.spirc.playToggle();
     vita.spirc.playToggle();
@@ -497,6 +503,23 @@ void aRefusedLoginLetsTheSongEndAndIsTold() {
     shown = {};
     waits.spirc.signOut();
     CHECK(shown.stopped && waits.screenPaused);
+
+    // The song that plays was not whole in memory.
+    Vita cut(3);
+    cut.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &issue) { shown = issue; };
+    cut.spirc.signOut();
+    cut.player->idle = true;
+    cut.player->trackFailed({spotivita::TrackFailureKind::StreamFailed});
+    CHECK(shown.stopped && cut.screenPaused);
+    CHECK(shown.message.find(reason) == 0);
+    CHECK_EQ(cut.player->loads, 1);
+}
+
+void anotherListForgetsOldRefusals() {
+    Vita vita(3);
+    const int before = vita.player->refusalsForgotten;
+    vita.choose(3, 1);
+    CHECK_EQ(vita.player->refusalsForgotten, before + 1);
 }
 
 }  // namespace
@@ -511,7 +534,8 @@ int main() {
                                whatIsPressedWhileASkipWaitsHolds, aSongThatEndsAsAButtonIsPressed,
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
-                               theAccountHearsTheLastWordOnly, aRefusedLoginLetsTheSongEndAndIsTold};
+                               theAccountHearsTheLastWordOnly, aRefusedLoginLetsTheSongEndAndIsTold,
+                               anotherListForgetsOldRefusals};
     for (auto test : tests) test();
     return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

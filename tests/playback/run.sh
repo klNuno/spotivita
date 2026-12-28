@@ -91,6 +91,15 @@ cp -r tests/playback/pairing/* "$pairing/"
 build_and_run phone_login_test -I"$pairing" -include BellLogger.h -include cstdint -include cstring tests/playback/phone_login_test.cpp \
     "$pairing"/*.cpp "$pairing/cJSON.c"
 
+# Which access point is asked, and what its answers say.
+login="$out/login"
+mkdir -p "$login"
+cp patch/{ApResolve,MercuryResponse}.cpp patch/MercuryManagerSupport.h tests/playback/stubs/Logger.h cspot/cspot/{include,src}/Utils.* \
+   cspot/cspot/include/{ApResolve,MercuryResponse}.h cspot/cspot/bell/cJSON/cJSON.* "$login/"
+cp -r tests/playback/login/* "$login/"
+build_and_run login_test -I"$login" -include cstdint -include cstring -include stdexcept -include arpa/inet.h -Wl,--wrap=gethostbyname \
+    tests/playback/login_test.cpp "$login"/*.cpp "$login/cJSON.c"
+
 # The connection itself, over a pair of sockets.
 wire="$out/wire"
 mkdir -p "$wire"

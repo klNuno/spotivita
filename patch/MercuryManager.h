@@ -72,6 +72,7 @@ private:
   // did, and every command then waited for the Wi-Fi to come back.
   std::mutex sessionMutex;
   std::atomic<bool> connected{true};
+  std::atomic<bool> refused{false};
   std::mutex runningMutex;
   std::mutex stopMutex;
   std::map<std::string, mercuryCallback> subscriptions;
@@ -116,8 +117,8 @@ public:
   ~MercuryManager();
   std::atomic<bool> isRunning = false;
   voidCallback reconnectedCallback;
-  // Receive thread: Spotify refused the login several times in a row, and no
-  // new link is tried any more.
+  // Receive thread: Spotify refused the credentials several times in a row, and
+  // no new link is tried any more.
   voidCallback loginRefused;
   // Whether the console has a network at all. Without one a new link is not
   // tried, and it is as soon as the network is back.
@@ -131,6 +132,8 @@ public:
   // and requestAudioKey() send nothing, fetchAudioChunk() returns a failed
   // chunk, and reconnectedCallback has to ask again for what still matters.
   bool isConnected() const { return connected; }
+  // The login is refused for good: isConnected() stays false.
+  bool gaveUp() const { return refused; }
   // Tries again what the network has not taken. True when nothing is left.
   bool flush();
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryCallback &subscription, mercuryParts &payload);

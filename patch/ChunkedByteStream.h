@@ -80,7 +80,7 @@ private:
     void advanceOpen();
     // Waits until `chunk` loaded or failed. False on a timeout or an abort.
     bool waitForChunk(const std::shared_ptr<AudioChunk> &chunk);
-    // Waits for the link to be back. False on an abort.
+    // Waits for the link to be back. False on an abort, or when it never will.
     bool waitForLink();
     // The chunk that holds `position`, or nullptr. Failed chunks hold nothing.
     std::shared_ptr<AudioChunk> getChunkForPosition(size_t position);

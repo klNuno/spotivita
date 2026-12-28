@@ -17,9 +17,13 @@ enum class StreamEnd : uint8_t { None, Finished, OpenFailed, DecodeFailed };
 struct ChunkedByteStream {
     static inline std::atomic<bool> fed{true};   // the link is ahead of the decoder
     std::atomic<bool> broken{false};
+    std::atomic<bool> filled{false};   // what plays first was asked, not the opening only
     bool hasAhead(size_t) { return fed; }
     void setKey(const std::vector<uint8_t> &) {}
-    bool poll(bool) { return true; }
+    bool poll(bool prefetch) {
+        filled = filled || prefetch;
+        return true;
+    }
     bool failed() const { return broken; }
 };
 
