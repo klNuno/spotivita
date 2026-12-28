@@ -26,7 +26,8 @@ Your playlists, search, synced lyrics and Spotify Connect, streamed on the conso
 
 ## What you need
 
-- A PS Vita with [HENkaku or Enso](https://vita.hacks.guide) and VitaShell.
+- A PS Vita with [HENkaku or Enso](https://vita.hacks.guide) and VitaShell,
+  and "Enable Unsafe Homebrew" turned on in HENkaku Settings.
 - Spotify Premium.
 - Wi-Fi. Songs are streamed, nothing is kept for offline listening.
 
@@ -138,8 +139,8 @@ square and SELECT together to turn the display off.
   (320 kb/s, the default).
 - Press the PS button and the music keeps playing, screen off included. The
   interface stops drawing while it is in the background.
-- Wi-Fi off at launch or lost mid-song: the app keeps retrying every 5 seconds
-  and picks the song up again once it reconnects.
+- Wi-Fi off at launch or lost mid-song: the app keeps retrying, at most 5
+  seconds apart, and picks the song up again once it reconnects.
 
 ### Spotify Connect
 
@@ -201,7 +202,7 @@ tools/linux-build.sh release
 ```
 
 With your own [VitaSDK](https://vitasdk.org), install vita2d, imgui-vita2d,
-FreeType, bzip2, PNG, Ogg, mbed TLS, zlib, zstd and taiHEN. The host needs
+FreeType, bzip2, PNG, libjpeg-turbo, Ogg, mbed TLS, zlib, zstd and taiHEN. The host needs
 CMake, protoc and Python with protobuf and setuptools. Run
 `tools/submodules.sh`, then `cmake -S . -B build && cmake --build build`.
 CMake downloads the pinned curl source and links it with mbed TLS. The VPK
@@ -238,6 +239,8 @@ VITA_HOST=<vita-ip> python tools/vitactl.py "state; tap 660 492; shot s.png"
 
 ## Credits
 
+- [cspot_vita](https://github.com/michal4132/cspot_vita) by Michał Bogdziewicz,
+  the project Spotivita started from.
 - [VitaSpotify contributors](https://github.com/ohquebacan/vitaspotify) for
   the pairing reference (MIT).
 - Font Awesome Free 5.15.4 (SIL OFL 1.1) and FreeType.

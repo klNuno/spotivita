@@ -175,6 +175,9 @@ def mark(seconds, touches):
         sink.stdin.write(data)
     sink.communicate()
     source.kill()
+    source.wait()
+    if sink.returncode:
+        raise RuntimeError("ffmpeg could not write the clip")
 
 
 def film():
@@ -189,42 +192,48 @@ def film():
     windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
     window = re.search(r'(0x[0-9a-f]+) .*SPOTIVITA.*\s960x544', windows).group(1)
     take = OUT / "page-film.mkv"
+    take.unlink(missing_ok=True)
     recorder = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "x11grab", "-framerate", "30", "-draw_mouse", "0",
                                  "-window_id", window, "-i", os.environ["DISPLAY"],
                                  "-c:v", "libx264rgb", "-preset", "ultrafast", "-qp", "0", "-flush_packets", "1",
                                  "-cluster_time_limit", "50", take], stdin=subprocess.PIPE)
-    wait_for(lambda: take.exists() and take.stat().st_size > 0, 5)
-    start = time.monotonic()
-    touches = []
+    try:
+        wait_for(lambda: take.exists() and take.stat().st_size > 0, 5)
+        start = time.monotonic()
+        touches = []
 
-    def touch(px, py, then=None, to=None):
-        touches.append({"at": time.monotonic() - start, "from": [px, py], "to": to or [px, py]})
-        if to:
-            command(f"swipe {px} {py} {to[0]} {to[1]} 14")
-        else:
-            command(then or f"tap {px} {py}")
+        def touch(px, py, then=None, to=None):
+            touches.append({"at": time.monotonic() - start, "from": [px, py], "to": to or [px, py]})
+            if to:
+                command(f"swipe {px} {py} {to[0]} {to[1]} 14")
+            else:
+                command(then or f"tap {px} {py}")
 
-    time.sleep(1.2)
-    touch(566, 104)
-    time.sleep(1.3)
-    touch(420, 430, to=[420, 210])
-    time.sleep(1.5)
-    touch(132, 499)
-    time.sleep(1.7)
-    touch(786, 347, "ui showcase 4")
-    time.sleep(1.5)
-    touch(786, 347, "ui showcase 0")
-    time.sleep(1.7)
-    touch(805, 451)
-    time.sleep(3.0)
-    touch(907, 490)
-    time.sleep(1.0)
-    touch(560, 130)
-    time.sleep(1.2)
-    touch(786, 47)
-    time.sleep(3.6)
-    seconds = time.monotonic() - start
-    recorder.communicate(b"q", timeout=15)
+        time.sleep(1.2)
+        touch(566, 104)
+        time.sleep(1.3)
+        touch(420, 430, to=[420, 210])
+        time.sleep(1.5)
+        touch(132, 499)
+        time.sleep(1.7)
+        touch(786, 347, "ui showcase 4")
+        time.sleep(1.5)
+        touch(786, 347, "ui showcase 0")
+        time.sleep(1.7)
+        touch(805, 451)
+        time.sleep(3.0)
+        touch(907, 490)
+        time.sleep(1.0)
+        touch(560, 130)
+        time.sleep(1.2)
+        touch(786, 47)
+        time.sleep(3.6)
+        seconds = time.monotonic() - start
+        recorder.communicate(b"q", timeout=15)
+    finally:
+        if recorder.poll() is None:
+            recorder.kill()
+            recorder.wait()
     mark(seconds, touches)
     print(f"PASS film of {seconds:.1f} s, {len(touches)} touches")
 
