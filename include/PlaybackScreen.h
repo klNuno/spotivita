@@ -136,6 +136,7 @@ class PlaybackScreen: public Screen {
     enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, SAVED };
 #ifdef SPOTIVITA_DEVKIT
     void seedCatalog();
+    bool seedShowcase(size_t now);
 #endif
     void drawExtras(const PlayerModel::Snapshot &snap, float width);
     void showExtra(Tab next);

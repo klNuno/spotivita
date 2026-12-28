@@ -1,28 +1,75 @@
-[![CI](https://github.com/klNuno/spotivita/actions/workflows/ci.yml/badge.svg)](https://github.com/klNuno/spotivita/actions/workflows/ci.yml)
+<div align="center">
+
+<img src="common_data/sce_sys/icon0.png" width="96" alt="">
 
 # Spotivita
 
-A Spotify player for the PS Vita. Open your playlists, search, browse artists
-and albums, and play it all on the console. Your phone can also pick the Vita
-as a speaker from the Spotify app.
+A Spotify player for the PS Vita.<br>
+Your playlists, search, synced lyrics and Spotify Connect, streamed on the console itself.
 
-Spotivita uses [cspot](https://github.com/feelfreelinux/cspot) and needs
-Spotify Premium. Spotify can refuse the audio key even on Premium, especially
-on newer accounts. A successful sign-in does not guarantee playback.
+[![Download spotivita.vpk](https://img.shields.io/badge/Download-spotivita.vpk-1ed760?style=for-the-badge&labelColor=121212)](https://github.com/klNuno/spotivita/releases/latest/download/spotivita.vpk)
 
-| OLED black (default) | Aero |
+[![Latest release](https://img.shields.io/github/v/release/klNuno/spotivita?label=release&color=1ed760)](https://github.com/klNuno/spotivita/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/klNuno/spotivita/total?color=1ed760)](https://github.com/klNuno/spotivita/releases)
+[![CI](https://github.com/klNuno/spotivita/actions/workflows/ci.yml/badge.svg)](https://github.com/klNuno/spotivita/actions/workflows/ci.yml)
+
+![A tour of Spotivita: a playlist, the player, synced lyrics and the Aero theme](docs/demo.webp)
+
+</div>
+
+<!-- next-version -->
+> [!NOTE]
+> This page describes the next version, 0.2.0. The download is still 0.1.1: it
+> has the earlier interface, and you sign in from the device picker of the
+> Spotify app.
+<!-- /next-version -->
+
+## What you need
+
+- A PS Vita with [HENkaku or Enso](https://vita.hacks.guide) and VitaShell.
+- Spotify Premium.
+- Wi-Fi. Songs are streamed, nothing is kept for offline listening.
+
+Spotivita uses [cspot](https://github.com/feelfreelinux/cspot) to play music.
+Spotify can refuse it the key of a song even on Premium, especially on newer
+accounts, so a successful sign-in does not guarantee playback.
+
+## Install
+
+1. Download [spotivita.vpk](https://github.com/klNuno/spotivita/releases/latest/download/spotivita.vpk)
+   and install it with VitaShell. Its TITLEID is `SPOTIVITA`, so it sits next
+   to an existing CSpot install instead of replacing it.
+2. Open Spotivita and choose Get a code, or press triangle.
+3. Visit [spotify.com/pair](https://spotify.com/pair) on your phone or computer
+   and enter the code shown on the Vita.
+
+You can also sign in from the Spotify app. On the same Wi-Fi, open its device
+picker and select Spotivita.
+
+After a successful login the Vita saves reusable credentials. Keep
+`ux0:data/cspot/authBlob.json` private. Unlink the account in Settings
+before sharing the console. Each installation keeps its own device ID.
+
+## Pictures
+
+| Player | Synced lyrics |
 | --- | --- |
-| ![Player with the local queue](docs/player.png) | ![Aero with line-synced lyrics](docs/aero.png) |
+| ![Large cover, seek bar and controls, on a page tinted by the cover](docs/player.png) | ![Lyrics with the current line highlighted](docs/lyrics.png) |
 
-| Home | Expanded player |
+| Home | A playlist |
 | --- | --- |
-| ![Home shortcuts](docs/home.png) | ![Large cover, seek bar and controls](docs/expanded.png) |
-| **Your library** | **Search** |
-| ![Playlists in the library](docs/library.png) | ![Search results for Clear Water](docs/search.png) |
-| **Artist page** | **Album** |
-| ![Artist with a popular track](docs/artist.png) | ![An album opened from the player](docs/album.png) |
-| **Song menu** | **First launch** |
-| ![Song menu with album and artist links](docs/menu.png) | ![The login screen](docs/login.png) |
+| ![Home shortcuts next to the song playing](docs/home.png) | ![Songs of a playlist with sort, filter and shuffle](docs/playlist.png) |
+
+| Search | An artist |
+| --- | --- |
+| ![Search results with songs, artists, albums and playlists](docs/search.png) | ![Artist page with popular songs](docs/artist.png) |
+
+| Aero theme | Aero library |
+| --- | --- |
+| ![Aero with a glass disc and lyrics over the waves](docs/aero.png) | ![An artist page in Aero](docs/aero-library.png) |
+
+They come from the app in the [Vita3K](https://vita3k.org) emulator, with a
+made-up library.
 
 ## Controls
 
@@ -46,9 +93,8 @@ square and SELECT together to turn the display off.
 
 - Liked Songs comes from Spotify. The heart saves a separate list on this Vita,
   without changing your account. Unlinking the account clears this local list.
-- Your playlists and folders follow the order Spotify
-  shows them. The list opens at once from a cache and refreshes in the
-  background at each launch.
+- Your playlists and folders follow the order Spotify shows them. The list
+  opens at once from a cache and refreshes in the background at each launch.
 - Playlists load whole. A 3800-song playlist lists every title in about 3
   seconds the first time, then opens at once. Each one shows its song count
   and total length.
@@ -83,10 +129,8 @@ square and SELECT together to turn the display off.
   plain text or no lyrics.
 - When Spotify refuses an audio key, the player retries a limited number of
   times, then pauses and shows the reason. Press play to retry.
-
 - Play, pause, next, previous, seek, shuffle and repeat, handled on the Vita.
-  Previous restarts the song after its first 3
-  seconds, like Spotify.
+  Previous restarts the song after its first 3 seconds, like Spotify.
 - The console's volume buttons set the level. The app always plays at full.
 - A sleep timer stops the music after 15 minutes, 30 minutes, 1 hour or at the
   end of the song.
@@ -111,9 +155,9 @@ square and SELECT together to turn the display off.
 
 - OLED black is the default. The library sits on the left, the current song
   on the right and the playback controls along the bottom.
-- Tap **Try Aero** before signing in or pick Aero in Settings. The disc and
+- Tap "Try Aero" before signing in or pick Aero in Settings. The disc and
   playback controls move to the left. Timed lyrics appear directly over the
-  waves. The choice survives a restart. [Watch both layouts in Vita3K](docs/theme.mp4).
+  waves. The choice survives a restart.
 - The player uses built-in fonts for Latin, Greek and Cyrillic. Japanese,
   Chinese and Korean characters load on demand from the Vita's system fonts.
 - It draws with vita2d and precompiled shaders, so `libshacccg.suprx` is not
@@ -121,28 +165,11 @@ square and SELECT together to turn the display off.
 
 ## Status
 
-This README describes the source branch. The latest tagged release can
-have fewer features. The Linux tests run the VPK in Vita3K with a local
-profile, sample songs and no Spotify account. They check the interface,
-pairing flow, persistence, TLS and simulated failures. Playback on a live
+The Linux tests run the VPK in Vita3K with a local profile, sample songs and
+no Spotify account. They check the interface, pairing flow, persistence, TLS
+and simulated failures. Playback on a live
 account, gapless transitions, physical display power, Wi-Fi recovery and
 Spotify Connect handover still need a console test on this version.
-
-## Install
-
-1. Download `spotivita.vpk` from the
-   [latest release](https://github.com/klNuno/spotivita/releases/latest).
-2. Install it with VitaShell. Its TITLEID is `SPOTIVITA`, so it sits next to an
-   existing CSpot install instead of replacing it.
-3. Open Spotivita and choose **Get a code** or press triangle. Visit
-   [spotify.com/pair](https://spotify.com/pair) on your phone or computer
-   and enter the code shown on the Vita.
-4. You can also use Spotify Connect on the same Wi-Fi. Open the device
-   picker in Spotify and select Spotivita.
-
-After a successful login the Vita saves reusable credentials. Keep
-`ux0:data/cspot/authBlob.json` private. Unlink the account in Settings
-before sharing the console. Each installation keeps its own device ID.
 
 Each CI run on `master` also attaches a build as the `spotivita-vpk` artifact
 (Actions tab, GitHub login needed).
