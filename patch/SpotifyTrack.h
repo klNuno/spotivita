@@ -12,6 +12,7 @@
 #include "TrackReference.h"
 #include "NanoPBHelper.h"
 #include "PlayerSupport.h"
+#include "SongFiles.h"
 #include "protobuf/metadata.pb.h"
 #include <cassert>
 #include <atomic>
@@ -39,14 +40,20 @@ private:
     std::shared_ptr<MercuryManager> manager;
     void trackInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
     void episodeInformationCallback(std::unique_ptr<MercuryResponse> response, uint32_t position_ms, bool isPaused);
+    void askMetadata();
+    void watchMetadata();
+    void failWithoutMetadata();
+    uint64_t metadataAskedMs = 0;   // 0: nothing is awaited
+    uint64_t metadataQuietMs = 0;   // then, or when audio came since
+    uint32_t metadataPackets = 0;
+    int metadataFailures = 0;       // requests lost or refused for now
     void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused);
+    void takeKey(const std::vector<uint8_t> &key);
     void sendKeyRequest();
     void openStream();
     void onAudioKey(bool success, const std::vector<uint8_t> &res);
     void fail(const spotivita::TrackFailure &failure);
     void publishInfo(const TrackInfo &simpleTrackInfo);
-    bool countryListContains(char *countryList, char *country);
-    bool canPlayTrack(int altIndex);
     Track trackInfo;
     Episode episodeInfo;
 
@@ -54,13 +61,23 @@ private:
     std::vector<uint8_t> currentChunkData;
     std::vector<uint8_t> currentChunkHeader;
 
+    // Arguments of the load, for the metadata when it is asked for later.
+    const bool isEpisode;
+    const uint32_t startPositionMs;
+    const bool startPaused;
+
     // Argument of the key request, kept for its retries.
     std::vector<uint8_t> keyTrackId;
+    bool keyHeld;
     int keyAttempts = 0;
     int keyFailures = 0;
+    int keyRefusals = 0;   // with kKeyRefusedCode
 public:
-    SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackRef, uint32_t position_ms, bool isPaused);
+    SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_ptr<TrackReference> trackRef, uint32_t position_ms, bool isPaused,
+                 bool holdKey = false);
     ~SpotifyTrack();
+    // Asks for the key that `holdKey` left out (cspot thread).
+    void askKey();
     uint64_t reqSeqNum = -1;
     // Set by the player once it may play the track.
     std::atomic<bool> loaded = false;
@@ -78,16 +95,16 @@ public:
     // Kept for a preloaded track, which reports it only once it plays.
     TrackInfo info;
     std::atomic<bool> hasInfo{false};
+    // Started on file ids known from before (songFiles()).
+    std::atomic<bool> oldIds{false};
     // Decoder progress, for the gapless preload (player thread).
     std::atomic<uint32_t> durationMs{0};
     std::atomic<uint32_t> positionBaseMs{0};
     std::atomic<uint64_t> pcmBytes{0};
-    std::atomic<bool> preloadAsked{false};
+    std::atomic<int> preloadAsked{0};        // 1: the next song without its key, 2: with it
     std::atomic<uint64_t> preloadSince{0};   // pcmBytes when the queue changed
     // Key retries and failures, on the cspot thread. Must not delete the track.
     std::function<void(const spotivita::TrackFailure &)> failureCallback;
-    // The failure that made `failed` true (cspot thread).
-    spotivita::TrackFailure lastFailure;
 };
 
 

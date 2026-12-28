@@ -17,6 +17,7 @@ struct Player {
 
     std::function<void()> endOfFileCallback;
     std::function<void()> preloadCallback;
+    std::function<void(const std::vector<uint8_t> &)> preloadFailed;
     std::function<void(const std::vector<uint8_t> &, const TrackInfo &, bool)> trackAdvanced;
     std::function<void(const spotivita::TrackFailure &)> trackFailed;
     std::function<void()> flushOutput;
@@ -29,8 +30,10 @@ struct Player {
     bool paused = false;
     std::function<void()> loaded;
 
-    void handleLoad(std::shared_ptr<TrackReference> track, std::function<void()> &done, uint32_t, bool) {
+    uint32_t positionMs = 0;
+    void handleLoad(std::shared_ptr<TrackReference> track, std::function<void()> &done, uint32_t position, bool) {
         loads++;
+        positionMs = position;
         gid = track->gid;
         loaded = done;
     }
@@ -45,8 +48,11 @@ struct Player {
     }
 
     void setVolume(uint32_t) {}
-    void preload(std::shared_ptr<TrackReference>) {}
-    void dropPreload() {}
+    std::vector<uint8_t> prepared;   // gid
+    void preload(std::shared_ptr<TrackReference> track) { prepared = track->gid; }
+    void dropPreload() { prepared.clear(); }
+    int refusalsForgotten = 0;
+    void forgetRefusals() { refusalsForgotten++; }
     void dropLoad() { loaded = nullptr; }
     bool isIdle() { return idle; }
     void pause() { paused = true; }

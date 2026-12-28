@@ -10,6 +10,8 @@
 
 // Pauses between two attempts, in RECONNECTION_RETRY_MS: 1, 2, 3, 4, then 5.
 #define RECONNECTION_PAUSES 5
+// Logins refused, by as many access points, before the credentials are to blame.
+#define LOGIN_REFUSALS 5
 // How often the console is asked whether it has a network again.
 #define NETWORK_POLL_MS 200
 // How soon what the network did not take is tried again.
@@ -303,18 +305,19 @@ void MercuryManager::reconnect()
     lost.reset();   // closes the socket
 
     int failures = 0;
+    int refusals = 0;
     while (waitForNetwork())
     {
         CSPOT_LOG(debug, "Trying to reconnect...");
-        bool refused = false;
+        bool declined = false;
         try
         {
             auto fresh = std::make_unique<Session>();
             fresh->connectWithRandomAp();
             // Upstream took a refusal for a login, lost the link at once and
             // came back without a pause.
-            refused = fresh->authenticate(this->lastAuthBlob).empty();
-            if (refused) throw std::runtime_error("Login refused");
+            declined = fresh->authenticate(this->lastAuthBlob).empty();
+            if (declined) throw std::runtime_error("Login refused");
             this->lastPingMs = this->lastHeardMs = monotonicMs();
             fresh->shanConn->conn->timeoutHandler = [this]() {
                 return this->timeoutHandler();
@@ -328,8 +331,19 @@ void MercuryManager::reconnect()
         catch (...)
         {
         }
+        if (declined && ++refusals == LOGIN_REFUSALS)
+        {
+            // Upstream asked for ever, and the screen said nothing.
+            CSPOT_LOG(error, "Spotify refuses this login, giving up");
+            // Told first: a wait that ends on `refused` is a failed song, and the
+            // queue would move on before it stops.
+            if (this->loginRefused != nullptr) this->loginRefused();
+            this->refused = true;
+            while (isRunning) usleep(NETWORK_POLL_MS * 1000);
+            return;
+        }
         // A refusal does not change in a second: always the longest pause.
-        failures = refused ? RECONNECTION_PAUSES : std::min(failures + 1, RECONNECTION_PAUSES);
+        failures = declined ? RECONNECTION_PAUSES : std::min(failures + 1, RECONNECTION_PAUSES);
         const uint32_t pauseMs = failures * (RECONNECTION_RETRY_MS);
         CSPOT_LOG(debug, "Reconnection failed, will retry in %d ms", static_cast<int>(pauseMs));
         // Cut short by a network that goes: the next try is when it is back.
@@ -339,6 +353,13 @@ void MercuryManager::reconnect()
             usleep(std::min<uint32_t>(NETWORK_POLL_MS, pauseMs) * 1000);
         }
     }
+}
+
+void MercuryManager::checkLink()
+{
+    mercuryCallback unused = [](std::unique_ptr<MercuryResponse>) {};
+    // No such song. "Not found" is an answer like another.
+    this->execute(MercuryType::GET, "hm://metadata/3/track/00000000000000000000000000000000", unused);
 }
 
 bool MercuryManager::dropLink(bool writeOnly)

@@ -72,6 +72,7 @@ private:
   // did, and every command then waited for the Wi-Fi to come back.
   std::mutex sessionMutex;
   std::atomic<bool> connected{true};
+  std::atomic<bool> refused{false};
   std::mutex runningMutex;
   std::mutex stopMutex;
   std::map<std::string, mercuryCallback> subscriptions;
@@ -116,18 +117,23 @@ public:
   ~MercuryManager();
   std::atomic<bool> isRunning = false;
   voidCallback reconnectedCallback;
+  // Receive thread: Spotify refused the credentials several times in a row, and
+  // no new link is tried any more.
+  voidCallback loginRefused;
   // Whether the console has a network at all. Without one a new link is not
   // tried, and it is as soon as the network is back.
   std::function<bool()> networkUp;
   uint16_t audioChunkSequence;
   std::shared_ptr<TimeProvider> timeProvider;
-  char countryCode[2];
+  char countryCode[2] = {};   // zeros until Spotify says it
 
   bool timeoutHandler();
   // False from the loss of the link until the next login. Meanwhile execute()
   // and requestAudioKey() send nothing, fetchAudioChunk() returns a failed
   // chunk, and reconnectedCallback has to ask again for what still matters.
   bool isConnected() const { return connected; }
+  // The login is refused for good: isConnected() stays false.
+  bool gaveUp() const { return refused; }
   // Tries again what the network has not taken. True when nothing is left.
   bool flush();
   uint64_t execute(MercuryType method, std::string uri, mercuryCallback &callback, mercuryCallback &subscription, mercuryParts &payload);
@@ -164,6 +170,9 @@ public:
   // a silence of the whole link counts for nothing, timeoutHandler has it.
   uint64_t unansweredMs(uint64_t askedMs) const;
   void reconnect();
+  // Spotivita: asks for something small, so that a link that died in silence
+  // while the console slept owes an answer. timeoutHandler() has it from there.
+  void checkLink();
   // Spotivita devkit: shuts the AP socket down, as a Wi-Fi loss would, or with
   // writeOnly makes the next send fail. False while a reconnect runs.
   bool dropLink(bool writeOnly = false);

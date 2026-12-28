@@ -2,15 +2,19 @@
 
 #include <psp2/ctrl.h>
 
+#include <cmath>
 #include <string>
+#include <vector>
 
 #include "Frames.h"
 #include "Gui.h"
-#include "Theme.h"
 #include "Input.h"
 #include "Pairing.h"
+#include "PlayerParts.h"
+#include "Theme.h"
 #include "Utils.h"
 #include "Widgets.h"
+#include "third_party/qrcodegen/qrcodegen.h"
 
 // Spotify ended username and password logins in 2024. This screen offers the
 // two ways that still work: Spotify Connect from a phone on the same Wi-Fi
@@ -23,7 +27,7 @@ const float PANEL_Y = 180.0f;
 const float PANEL_W = 382.0f;
 const float PANEL_H = 290.0f;
 const float BUTTON_H = 44.0f;
-const float CODE_SCALE = 1.8f;
+const float QR_SIDE = 148.0f;
 
 void dimText(const std::string &text) {
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
@@ -39,11 +43,11 @@ void panelTitle(ImFont *font, const char *title) {
 }
 
 bool primaryButton(const char *label, float width) {
-    return pillButton(label, ImVec2(width, BUTTON_H), COL_GREENV, IM_COL32(0, 0, 0, 255));
+    return pillButton(label, ImVec2(width, BUTTON_H), COL_GREENV, COL_ON);
 }
 
 bool secondaryButton(const char *label, float width) {
-    return pillButton(label, ImVec2(width, BUTTON_H), COL_CARD, COL_WHITE);
+    return pillButton(label, ImVec2(width, BUTTON_H), COL_CARD, COL_TEXT);
 }
 
 // "https://spotify.com/pair" reads better as "spotify.com/pair".
@@ -67,32 +71,37 @@ LoginScreen::~LoginScreen() {
 void LoginScreen::draw() {
     Frames::within(250);   // the login runs on other threads, and a code counts down
     auto *dl = ImGui::GetWindowDrawList();
-    const bool aqua = Theme::aero();
-    if (aqua) {
-        Theme::bubble({402, 49}, 32, true);
-        dl->AddTriangleFilled({394, 35}, {416, 49}, {394, 63}, COL_WHITE);
-        dl->AddLine({480, 187}, {480, 471}, IM_COL32(193, 244, 255, 104));
+    const bool aero = Theme::aero();
+    if (aero) {
+        dl->PushClipRectFullScreen();
+        Theme::topBar();
+        dl->PopClipRect();
+        Theme::sheet({40, 146}, {462, 478});
+        Theme::sheet({498, 146}, {920, 478});
+        if (logo) dl->AddImage(Render::tex_id(logo), {10, 1}, {62, 53});
+        dl->AddText(gui->font_bold, gui->font_bold->FontSize, {66, 10}, COL_WHITE, "Spotivita");
     } else {
         if (logo) dl->AddImage(Render::tex_id(logo), {361, 9}, {441, 89});
         dl->AddRectFilled({28, 155}, {471, 492}, COL_DARK, 12);
         dl->AddRectFilled({489, 155}, {932, 492}, COL_DARK, 12);
+        dl->AddText(gui->font_bold, 38, {443, 30}, COL_WHITE, "Spotivita");
     }
-    dl->AddText(gui->font_bold, 38, {443, 30}, COL_WHITE, "Spotivita");
-    ImGui::SetCursorPos({0, 94});
+    ImGui::SetCursorPos({16, aero ? 86.0f : 94.0f});
     ImGui::PushFont(gui->font_bold);
     TextCentered("Log in to Spotify");
     ImGui::PopFont();
 
-    drawCodePanel(60, PANEL_Y, PANEL_W);
-    drawPhonePanel(520, PANEL_Y, PANEL_W);
-    ImGui::SetCursorPos({0, 508});
+    const float top = aero ? 166 : PANEL_Y;
+    drawCodePanel(60, top, PANEL_W);
+    drawPhonePanel(aero ? 518 : 520, top, PANEL_W);
+    ImGui::SetCursorPos({16, 508});
     ImGui::PushFont(gui->log_font);
-    ImGui::PushStyleColor(ImGuiCol_Text, aqua ? COL_WHITE : COL_GREY);
-    TextCentered("Spotify Premium required");
+    ImGui::PushStyleColor(ImGuiCol_Text, COL_GREY);
+    TextCentered(clockIsWrong() ? CLOCK_IS_WRONG : "Spotify Premium required");
     ImGui::PopStyleColor();
-    ImGui::SetCursorPos({802, 26});
-    if (pillButton(aqua ? "OLED black" : "Try Aero", {128, 42}, COL_CARD, COL_WHITE)) {
-        Theme::select(!aqua);
+    ImGui::SetCursorPos(aero ? ImVec2(812, 7) : ImVec2(802, 26));
+    if (pillButton(aero ? "OLED black" : "Try Aero", {128, aero ? 38.0f : 42.0f}, COL_CARD, COL_TEXT)) {
+        Theme::select(!aero);
     }
     ImGui::PopFont();
 
@@ -121,6 +130,35 @@ void LoginScreen::drawPhonePanel(float x, float y, float width) {
     }
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
+}
+
+// The link as a QR code, on the white margin of four modules a reader expects.
+void LoginScreen::drawQr(const std::string &link) {
+    if (link != qrLink) {
+        constexpr int VERSION = 10;   // 213 characters
+        qrLink = link;
+        qr.resize(qrcodegen_BUFFER_LEN_FOR_VERSION(VERSION));
+        std::vector<uint8_t> scratch(qr.size());
+        if (!qrcodegen_encodeText(link.c_str(), scratch.data(), qr.data(), qrcodegen_Ecc_LOW, qrcodegen_VERSION_MIN,
+                                  VERSION, qrcodegen_Mask_AUTO, true)) {
+            qr.clear();
+        }
+    }
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    auto *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(at, {at.x + QR_SIDE, at.y + QR_SIDE}, IM_COL32_WHITE, Theme::aero() ? 0 : 8);
+    if (qr.empty()) return;
+    const int size = qrcodegen_getSize(qr.data());
+    const float module = floorf(QR_SIDE / (size + 8)), margin = floorf((QR_SIDE - module * size) / 2);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const int from = x;
+            while (qrcodegen_getModule(qr.data(), x, y)) ++x;   // false past the edge
+            if (x == from) continue;
+            const ImVec2 a(at.x + margin + from * module, at.y + margin + y * module);
+            dl->AddRectFilled(a, {a.x + (x - from) * module, a.y + module}, IM_COL32(0, 0, 0, 255));
+        }
+    }
 }
 
 void LoginScreen::drawCodePanel(float x, float y, float width) {
@@ -154,18 +192,19 @@ void LoginScreen::drawCodePanel(float x, float y, float width) {
             break;
 
         case pairing::Phase::Code: {
-            ImGui::TextUnformatted(fitText(gui->font, "Visit " + shortUri(s.verification_uri), width).c_str());
-            ImGui::TextUnformatted("and enter this code");
-            ImGui::PushFont(gui->font_bold);
-            ImGui::SetWindowFontScale(CODE_SCALE);
-            std::string code = fitText(gui->font_bold, s.user_code, width / CODE_SCALE);
-            ImGui::SetCursorPosX((width - ImGui::CalcTextSize(code.c_str()).x) * 0.5f);
-            ImGui::TextUnformatted(code.c_str());
-            ImGui::SetWindowFontScale(1.0f);
-            ImGui::PopFont();
-            dimText(s.offline ? "Offline test code."
-                              : "Expires in " + fmtTime(s.seconds_left * 1000));
-            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float left = at.x + QR_SIDE + 16, room = width - QR_SIDE - 16, large = 46;
+            drawQr(s.verification_uri_complete.empty() ? s.verification_uri : s.verification_uri_complete);
+            auto line = [&](ImFont *font, float size, float y, ImU32 color, const std::string &text) {
+                Parts::label(font, size, {left, at.y + y}, color,
+                             fitText(font, text, room * font->FontSize / size), false);
+            };
+            line(gui->font, gui->font->FontSize, 14, COL_TEXT, "Scan, or enter");
+            line(gui->font_bold, large, 54, COL_TEXT, s.user_code);
+            line(gui->font, gui->font->FontSize, 96, COL_TEXT, "on " + shortUri(s.verification_uri));
+            line(gui->log_font, gui->log_font->FontSize, 131, COL_GREY,
+                 s.offline ? "Offline test code." : "Expires in " + fmtTime(s.seconds_left * 1000));
+            ImGui::Dummy({width, QR_SIDE + 4});
             if (secondaryButton("New code", half)) pairing::controller().start();
             ImGui::SameLine(0.0f, 12.0f);
             if (secondaryButton("Cancel", half)) pairing::controller().cancel();

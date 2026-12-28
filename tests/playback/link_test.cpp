@@ -62,6 +62,7 @@ int main() {
     manager->startTask();
     CHECK(within(2000, [] { return manager->isRunning.load(); }));
     CHECK(manager->isConnected());
+    CHECK(manager->countryCode[0] == 0 && manager->countryCode[1] == 0);   // not known yet
 
     useButtons(manager);
     CHECK_EQ(Server::sent.load(), 2);
@@ -208,6 +209,50 @@ int main() {
     CHECK_EQ(refused.load(), 2);
     CHECK_EQ(reconnected.load(), 8);
 
+    // Nothing is owed: a link that died while the console slept looks fine
+    // until something is asked.
+    networkAnswers = true;
+    manager->updateQueue(1);
+    sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
+    CHECK_EQ(reconnected.load(), 8);
+    manager->checkLink();
+    CHECK(within(AUDIOCHUNK_TIMEOUT_MS + 1000, [] { return reconnected == 9; }));
+    // One that answers stays, and the song that plays with it.
+    manager->checkLink();
+    Server::answers = true;
+    CHECK(within(1000, [] { return !Server::answers; }));
+    manager->updateQueue(100);
+    sleepMs(AUDIOCHUNK_TIMEOUT_MS + 200);
+    CHECK_EQ(reconnected.load(), 9);
+
+    // Refused by one access point after the other: it says so once, and stops.
+    static std::atomic<int> told{0};
+    static std::atomic<bool> toldFirst{false};
+    manager->loginRefused = [] {
+        toldFirst = !manager->gaveUp();
+        told++;
+    };
+    // A refusal that is not about the credentials never ends it.
+    int tries = Server::tries;
+    Server::refusesForNow = true;
+    Server::cut = true;
+    CHECK(within(5000, [&] { return Server::tries > tries + 6; }));
+    CHECK_EQ(told.load(), 0);
+    CHECK(!manager->gaveUp());
+    Server::refusesForNow = false;
+    CHECK(within(2000, [] { return reconnected == 10; }));
+    tries = Server::tries;
+    Server::refuses = true;
+    Server::cut = true;
+    CHECK(within(5000, [] { return told == 1; }));
+    CHECK_EQ(Server::tries.load(), tries + 5);
+    sleepMs(7 * RECONNECTION_RETRY_MS);
+    CHECK_EQ(Server::tries.load(), tries + 5);
+    CHECK_EQ(told.load(), 1);
+    CHECK(!manager->isConnected());
+    CHECK(manager->gaveUp());
+    CHECK(toldFirst.load());
+
     manager->stop();
-    return check_report("link", 4);
+    return check_report("link", 6);
 }

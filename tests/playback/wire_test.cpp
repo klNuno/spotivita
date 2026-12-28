@@ -23,7 +23,7 @@ extern "C" ssize_t __wrap_recv(int fd, void *data, size_t size, int flags) {
     reads++;
     return __real_recv(fd, data, size, flags);
 }
-void spotivita_ap_result(bool) {}
+void spotivita_ap_tried() {}
 
 #define CHECK(ok) do { if (!(ok)) { \
     std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #ok); std::_Exit(1); } } while (0)

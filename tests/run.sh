@@ -26,10 +26,18 @@ check lyrics_test src/Lyrics.cpp "$out/cJSON.o" & jobs+=($!)
 check draw_clip_test src/DrawClip.cpp & jobs+=($!)
 check picture_test src/Picture.cpp & jobs+=($!)
 check mosaic_test & jobs+=($!)
+check song_files_test -Ipatch src/Catalog.cpp src/Proto.cpp "$out/cJSON.o" & jobs+=($!)
 check remote_presses_test & jobs+=($!)
 check input_latch_test & jobs+=($!)
+check touch_motion_test & jobs+=($!)
+check rear_touch_test & jobs+=($!)
+check dealer_pulse_test & jobs+=($!)
+check screen_off_test & jobs+=($!)
 check utf16_test & jobs+=($!)
 check mdns_test -Ipatch & jobs+=($!)
+check http_retry_test & jobs+=($!)
+check config_test patch/ConfigJSON.cpp cspot/cspot/bell/src/JSONObject.cpp "$out/cJSON.o" -Ipatch -isystem tests/playback/track \
+    -isystem tests/playback/stubs -isystem cspot/cspot/include -isystem cspot/cspot/bell/include & jobs+=($!)
 check cli_file_test src/CliFile.cpp -Icspot/cspot/include -Icspot/cspot/bell/include -Wl,--wrap=rename -pthread & jobs+=($!)
 # Our replacements first, the rest of the decoder from the submodule. The limits are close to the
 # console's; VORBIS_SERIES picks other damage, the same on every machine.

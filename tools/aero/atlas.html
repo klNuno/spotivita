@@ -1,0 +1,110 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Aero sprites</title>
+<!-- The pieces of common_data/aero.png, at the places src/Aero.cpp reads them.
+     Open it at 1024x512 with ?black, then ?white, and give both pictures to
+     atlas.py: it works out the transparency. -->
+<style>
+  * { box-sizing: border-box; margin: 0 }
+  body { width: 1024px; height: 512px; overflow: hidden; position: relative }
+  body > * { position: absolute }
+  .in { position: absolute }
+
+  /* The jewel case: 346x327 at 12,8. The cover shows through 311x311 at 40,16. */
+  #case { left: 12px; top: 8px; width: 346px; height: 327px; border-radius: 4px;
+    box-shadow: 0 0 0 1px #46555f, 0 9px 13px rgba(12, 38, 56, .5), 3px 3px 8px rgba(12, 38, 56, .35);
+    clip-path: path(evenodd, "M-12 -8 H364 V352 H-12 Z M28 8 H339 V319 H28 Z") }
+  #spine { left: 12px; top: 8px; width: 26px; height: 327px; border-radius: 4px 0 0 4px;
+    background: linear-gradient(90deg, #20272c, #6e7b84 13%, #394349 22%, #12171a 60%, #2c353b 84%, #7d8b95 92%, #20272c) }
+  #ribs { left: 16px; top: 22px; width: 7px; height: 299px;
+    background: repeating-linear-gradient(rgba(255,255,255,.17) 0 1px, rgba(0,0,0,.35) 1px 3px, transparent 3px 6px) }
+  .edge { background: linear-gradient(#f2f7fa, #b9c9d3) }
+  #gloss { left: 40px; top: 16px; width: 311px; height: 311px;
+    background: linear-gradient(118deg, rgba(255,255,255,.46), rgba(255,255,255,.10) 37%, transparent 37.3%);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.5) }
+
+  /* The light on a disc stays put while it turns; the print on it moves. */
+  #disc { left: 378px; top: 2px; width: 300px; height: 300px; border-radius: 50%;
+    background: conic-gradient(from 20deg, #eef3f6, #b4c2cb 8%, #f7fafb 15%, #d5c6f0 19%, #bbe4f5 22%, #d3f1c4 25%,
+      #fcecbb 27%, #f3f6f8 31%, #a9b8c1 42%, #f1f5f7 50%, #b4c2cb 58%, #f7fafb 65%, #d5c6f0 69%, #bbe4f5 72%,
+      #d3f1c4 75%, #fcecbb 77%, #f3f6f8 81%, #a9b8c1 92%, #eef3f6);
+    box-shadow: inset 0 0 0 1px #6d808c, inset 0 0 0 5px rgba(255,255,255,.55), 0 0 0 1px rgba(20,45,60,.25);
+    -webkit-mask-image: radial-gradient(circle, transparent 19px, #000 20px) }
+  #hub { left: 482px; top: 106px; width: 92px; height: 92px; border-radius: 50%;
+    background: radial-gradient(circle, transparent 19px, #f4f8fa 20px 23px, rgba(170,186,197,.9) 24px 42px, #e9f0f4 43px 44px, #8397a3 45px 46px, transparent 46px) }
+  #print { left: 680px; top: 0 }
+
+  .orb { width: 92px; height: 92px; border-radius: 50%; background: linear-gradient(#f4f8fa, #8b9aa5 50%, #46525b);
+    box-shadow: 0 0 0 1px #05080a, 0 2px 6px rgba(0,0,0,.75), 0 0 8px rgba(70,190,250,.6) }
+  .orb i { position: absolute; inset: 4px; border-radius: 50%; box-shadow: inset 0 0 0 1px #052a49;
+    background: radial-gradient(60% 46% at 50% 96%, #a6f3ff, #35b5f0 45%, transparent 100%),
+      linear-gradient(#2d7fb6, #0b3e6d 48%, #062a52 50%, #0f6fae) }
+  .orb.down i { background: radial-gradient(75% 66% at 50% 92%, #d8fbff, #4cc6fa 48%, transparent 100%),
+      linear-gradient(#2d7fb6, #0f4d84 48%, #0a3c70 50%, #1a8ad0) }
+  .orb b { position: absolute; left: 12px; right: 12px; top: 6px; height: 38px;
+    border-radius: 50% 50% 46% 46% / 80% 80% 30% 30%; background: linear-gradient(rgba(255,255,255,.88), rgba(255,255,255,.14)) }
+  .orb.down b { opacity: .7 }
+
+  #pill { left: 600px; top: 311px; width: 256px; height: 50px; border-radius: 25px;
+    background: linear-gradient(#75838d, #434f58 48%, #11181d 49%, #29343c); border: 1px solid #000;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.55), 0 1px 0 rgba(255,255,255,.18) }
+  .back { width: 40px; height: 40px; border-radius: 50%; border: 1px solid #0a4672;
+    background: linear-gradient(#94d3f3, #2f8ac7 48%, #0b5c9b 49%, #30a6e4);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.55), 0 1px 3px rgba(10,45,70,.5) }
+  .back.down { background: linear-gradient(#5fb0dd, #1c71ad 48%, #084a80 49%, #1f8fce) }
+  #knob { left: 964px; top: 308px; width: 24px; height: 24px; border-radius: 50%; border: 1px solid #1c2930;
+    background: radial-gradient(circle at 50% 25%, #fff, #dbe6ed 45%, #8fa4b2 52%, #d7e4ec); box-shadow: 0 2px 4px rgba(0,0,0,.6) }
+
+  /* Stretched in the middle, so nothing there may change along the way. */
+  #page { left: 610px; top: 384px; width: 36px; height: 36px; border-radius: 4px; background: #fdfeff; border: 1px solid #7fa3b8;
+    box-shadow: 0 0 0 4px rgba(255,255,255,.45), 0 0 0 5px rgba(70,120,150,.45), 0 4px 11px 4px rgba(20,60,90,.26) }
+  .btn { top: 368px; width: 40px; height: 44px; border-radius: 4px; border: 1px solid #7f98a8;
+    background: linear-gradient(#fdfeff, #eaf1f5 48%, #d6e1e8 49%, #e6eef3); box-shadow: inset 0 0 0 1px rgba(255,255,255,.9) }
+  .btn.down { background: linear-gradient(#cfdde6, #dbe7ee 48%, #c3d3dd 49%, #d5e2ea); box-shadow: inset 0 1px 3px rgba(20,50,70,.45) }
+  .btn.go { border-color: #0a4f80; background: linear-gradient(#77c0ea, #3490ce 48%, #0d66a8 49%, #2c9fe0);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.38) }
+  .btn.go.down { background: linear-gradient(#4b9dcd, #2379b5 48%, #0a5590 49%, #1c86c6); box-shadow: inset 0 1px 3px rgba(0,25,50,.6) }
+  #groove { left: 824px; top: 370px; width: 24px; height: 12px; border-radius: 6px; border: 1px solid #06090c;
+    background: linear-gradient(#0a1218, #2b3943); box-shadow: 0 1px 0 rgba(255,255,255,.35) }
+  #fill { left: 849px; top: 371px; width: 22px; height: 10px; border-radius: 5px;
+    background: linear-gradient(#bff0ff, #45b7ee 45%, #1488cc 50%, #36b4ef) }
+  #tab { left: 872px; top: 368px; width: 124px; height: 54px; border: solid rgba(0,0,0,.45); border-width: 0 1px;
+    box-shadow: inset 1px 0 0 rgba(255,255,255,.18), inset -1px 0 0 rgba(255,255,255,.18);
+    background: radial-gradient(70% 60% at 50% 100%, rgba(92,211,255,.95), rgba(41,141,206,.55) 45%, transparent 100%),
+      linear-gradient(rgba(255,255,255,.28), rgba(255,255,255,.10) 48%, rgba(0,0,0,.12) 49%, rgba(0,0,0,0)) }
+  #glow { left: 0; top: 360px; width: 360px; height: 104px;
+    background: radial-gradient(50% 62% at 50% 100%, rgba(52,170,235,.78), rgba(52,170,235,.3) 50%, transparent) }
+  #top { left: 996px; top: 304px; width: 12px; height: 66px;
+    background: linear-gradient(#a4b2bd 0 1px, #5d7183 1px, #33485a 26px, #13222f 26px, #22394a 53px, #07121b 53px 54px,
+      rgba(255,255,255,.55) 54px 55px, rgba(10,40,60,.24) 55px, transparent 66px) }
+  #dock { left: 1010px; top: 304px; width: 12px; height: 112px;
+    background: linear-gradient(transparent, rgba(10,40,60,.26) 8px, #0a0f13 8px 9px, #a9b4bb 9px 10px, #5a666f 10px, #232b31 53px, #04070a 53px, #0b141b) }
+</style>
+<body>
+<div id="case"></div><div id="spine"></div><div id="ribs"></div>
+<div class="edge" style="left:38px;top:8px;width:320px;height:8px;border-radius:0 4px 0 0"></div>
+<div class="edge" style="left:38px;top:327px;width:320px;height:8px;border-radius:0 0 4px 0"></div>
+<div class="edge" style="left:351px;top:8px;width:7px;height:327px;border-radius:0 4px 4px 0"></div>
+<div class="edge" style="left:38px;top:16px;width:2px;height:311px"></div>
+<div id="gloss"></div>
+<div id="disc"></div><div id="hub"></div>
+<svg id="print" width="304" height="304" fill="none">
+  <mask id="words" maskUnits="userSpaceOnUse" x="0" y="0" width="304" height="304"><g fill="none" stroke="#fff">
+    <circle cx="152" cy="152" r="98" stroke-width="58" pathLength="360" stroke-dasharray="336 24" transform="rotate(-20 152 152)"/>
+    <g stroke="#000" stroke-width="7">
+      <path stroke-dasharray="26 5 34 5 15 5 40 400" d="M152 40 A112 112 0 0 1 264 152"/>
+      <path stroke-dasharray="18 5 30 5 12 400" d="M152 56 A96 96 0 0 1 248 152" stroke-width="4"/>
+      <path stroke-dasharray="30 5 14 5 44 400" d="M152 264 A112 112 0 0 1 40 152" stroke-width="4"/>
+      <path stroke-dasharray="22 5 38 400" d="M152 251 A99 99 0 0 1 53 152" stroke-width="4"/>
+    </g></g></mask>
+  <circle cx="152" cy="152" r="98" stroke="#fff" stroke-width="58" mask="url(#words)"/>
+</svg>
+<div class="orb" style="left:384px;top:312px"><i></i><b></b></div>
+<div class="orb down" style="left:492px;top:312px"><i></i><b></b></div>
+<div id="pill"></div>
+<div class="back" style="left:868px;top:308px"></div><div class="back down" style="left:916px;top:308px"></div>
+<div id="knob"></div><div id="page"></div>
+<div class="btn" style="left:664px"></div><div class="btn down" style="left:704px"></div>
+<div class="btn go" style="left:744px"></div><div class="btn go down" style="left:784px"></div>
+<div id="groove"></div><div id="fill"></div><div id="tab"></div><div id="glow"></div><div id="top"></div><div id="dock"></div>
+<script>document.body.style.background = location.search.slice(1) || 'black'</script>

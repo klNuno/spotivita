@@ -13,6 +13,7 @@
 #include "PlayerModel.h"
 #include "PlayerSupport.h"
 #include "Screen.h"
+#include "ScreenOff.h"
 #include "Utils.h"
 
 class GUI {
@@ -27,10 +28,11 @@ class GUI {
     // whole system (other apps crash, shutdown hangs). The watchdog flips this on
     // real background/foreground transitions afterwards.
     std::atomic<bool> paused{false};
+    ScreenOff screenOff;
     ImFont *font = nullptr;
     ImFont *font_bold = nullptr;
     ImFont *small_icon_font = nullptr;   // 24 px: row art, device icons
-    ImFont *log_font = nullptr;
+    ImFont *log_font = nullptr;          // small text
     Screen *login_screen = nullptr;
     Screen *playback_screen = nullptr;
     // screen is swapped from the cspot worker thread and read every render
@@ -74,6 +76,9 @@ class GUI {
     // Audio quality in kb/s (96, 160 or 320), saved in the cspot config.
     std::atomic<int> quality_kbps{320};
     std::function<void(int)> qualityCallback = [](int) {};
+    // The same loudness for every song, saved there too.
+    std::atomic<bool> level_loudness{false};
+    std::function<void(bool)> loudnessCallback = [](bool) {};
 
     Clock clock;
 
@@ -86,8 +91,10 @@ class GUI {
 
  private:
     void buildFonts();
+    void wearFonts();
     void drawToast();
 
+    std::vector<ImFont *> fonts;   // text, small, bold, icons; then the first three of Aero
     std::atomic<Screen*> screen{nullptr};
     std::string toastText;
     uint64_t toastUntilUs = 0;

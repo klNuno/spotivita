@@ -608,6 +608,7 @@ PlaybackScreen::PlaybackScreen(GUI *gui)
 
 PlaybackScreen::~PlaybackScreen() {
     release(&cover);
+    release(&oldCover);
 }
 
 void PlaybackScreen::tick() {
@@ -632,18 +633,37 @@ void PlaybackScreen::tick() {
     }
     const std::string imageUrl = remoteNow ? remoteSnapshot().imageUrl : local.imageUrl;
     if (imageUrl != coverUrl) {
-        // Never show the previous album while decoding a new one.
-        if (coverLoaded) coverAskedAtUs = now;
-        dropCover();
+        if (coverLoaded) {
+            coverAskedAtUs = now;
+            release(&oldCover);
+            oldCover = cover;
+            cover = Cover();
+            coverLoaded = false;
+        }
+        if (imageUrl.empty()) release(&oldCover);
         coverUrl = imageUrl;
         coverRetryAtUs = 0;
         coverFailures = 0;
-        if (!imageUrl.empty()) fetchCover(imageUrl);
+        if (!imageUrl.empty()) {
+            // In a run of skips, only the picture of the song it stops on.
+            const bool skipping = now < coverChangedAtUs + 1000000;
+            coverChangedAtUs = now;
+            if (skipping) {
+                coverRetryAtUs = now + 400000;
+                Frames::within(400);
+            } else {
+                fetchCover(imageUrl);
+            }
+        }
     } else if (coverRetryAtUs != 0 && now >= coverRetryAtUs) {
         coverRetryAtUs = 0;
+        if (oldCover.large != nullptr) coverAskedAtUs = now;   // it stays while this one loads
         fetchCover(coverUrl);
     } else if (!remoteNow) {
         prepareNextCover();
+    }
+    if (oldCover.large != nullptr && (coverLoaded ? coverIn.at() >= 1 : now >= coverAskedAtUs + COVER_HOLD_MS * 1000)) {
+        release(&oldCover);
     }
     if (libraryUnsaved && !gui->net.busy()) {
         libraryUnsaved = false;
@@ -704,6 +724,12 @@ void PlaybackScreen::tickPlayback() {
     gui->player.refresh(&local);
     const PlayerModel::Snapshot &snap = local;
     tickConnect(snap);
+    // Only a phone moves this one: without a word, the Vita just seems quiet.
+    if (snap.volume != volumeTold) {
+        const int percent = (snap.volume * 100 + 32767) / 65535;
+        if (volumeTold >= 0) gui->toast("Volume " + std::to_string(percent) + "%, set in Spotify.");
+        volumeTold = snap.volume;
+    }
     if (sleepAtUs == 0 && !sleepEndOfTrack) return;
     bool due = sleepAtUs != 0 && sceKernelGetProcessTimeWide() >= sleepAtUs;
     // End of track: just before it ends, or once another one took its place
@@ -798,12 +824,6 @@ void PlaybackScreen::release(Cover *old) {
     }
 }
 
-void PlaybackScreen::dropCover() {
-    if (!coverLoaded) return;
-    release(&cover);
-    coverLoaded = false;
-}
-
 bool PlaybackScreen::coverUnknown() const {
     return remoteMode && !remote.trackUri.empty() &&
            (remoteTrack.uri != remote.trackUri || !remoteTrack.settled);
@@ -814,6 +834,11 @@ Art PlaybackScreen::coverArt(const PlayerModel::Snapshot &snap, vita2d_texture *
     if (coverLoaded && !snap.imageUrl.empty()) {
         art.image = Render::tex_id(cover.*size);
         art.shade = fade(COL_WHITE, coverIn.at());
+        art.under = Render::tex_id(oldCover.*size);
+    } else if (oldCover.large != nullptr && !snap.imageUrl.empty()) {
+        // The next one is a few frames away: a blank between the two flashed.
+        art.image = Render::tex_id(oldCover.*size);
+        Frames::within(COVER_HOLD_MS);
     } else if (!snap.imageUrl.empty() || coverUnknown()) {
         art.waitedMs = static_cast<int>((sceKernelGetProcessTimeWide() - coverAskedAtUs) / 1000);
     }
@@ -988,7 +1013,7 @@ void PlaybackScreen::fetchCover(const std::string &url) {
                 if (coverFailures < 6) coverFailures++;
                 return;
             }
-            dropCover();
+            release(&cover);
             cover = upload(images);
             coverLoaded = true;
             lastTint = cover.tint;
@@ -1704,14 +1729,10 @@ bool PlaybackScreen::goBack() {
 
 // Back arrow and a title on one line, for playlists, folders and the log.
 bool PlaybackScreen::drawBackHeader(const std::string &title, float avail) {
-    ImGui::PushFont(gui->small_icon_font);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 22);
-    bool back = iconButton(ICON_FA_ARROW_LEFT "##back", ImVec2(44, 44), COL_WHITE, IM_COL32(0, 0, 0, 105));
-    ImGui::PopStyleVar();
-    ImGui::PopFont();
+    const bool back = backButton(gui->small_icon_font);
     ImGui::SameLine();
     ImGui::PushFont(gui->font_bold);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 8.0f);
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (Theme::aero() ? 1.0f : 8.0f));
     ImGui::TextUnformatted(fitText(gui->font_bold, title, avail - 72.0f).c_str());
     ImGui::PopFont();
     return back;
@@ -1749,7 +1770,7 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
         }
         // Only rows on screen fetch their picture.
         if (list != nullptr && ImGui::IsRectVisible({width, LIST_ROW_H})) art = listArt(list, 96);
-        return listRow(id, name, tiles ? "" : sub, width, COL_WHITE, gui->log_font, &art, gui->small_icon_font);
+        return listRow(id, name, tiles ? "" : sub, width, COL_TEXT, gui->log_font, &art, gui->small_icon_font);
     };
     for (size_t k = 0; k < order.size(); k++) {
         const LibraryEntry &e = order[k];
@@ -1800,7 +1821,7 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
     } else if (libraryState == LoadState::FAILED) {
         greyText(libraryError.empty() ? "Could not load your playlists." : libraryError);
         ImGui::Dummy(ImVec2(0.0f, 6.0f));
-        if (pillButton("Try again", ImVec2(160.0f, 44.0f), COL_WHITE, COL_DARK)) {
+        if (retryButton("Try again")) {
             loadLibrary();
         }
     } else if (libraryState == LoadState::LOADED && order.size() <= 1) {
@@ -1812,13 +1833,13 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
 // playing.
 void PlaybackScreen::drawPlaylistActions(Playlist &pl, const PlayerModel::Snapshot& snap, float) {
     const float h = 44.0f;
-    if (pillButton("Play##playall", ImVec2(96.0f, h), COL_GREENV, COL_DARK)) {
+    if (pillButton("Play##playall", ImVec2(96.0f, h), COL_GREENV, COL_ON)) {
         playView(SIZE_MAX, false);
     }
     ImGui::SameLine();
     ImGui::PushFont(gui->small_icon_font);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, h * 0.5f);
-    bool shuffle = iconButton(ICON_FA_RANDOM "##shuffleplay", ImVec2(48.0f, h), COL_WHITE, COL_CARD);
+    bool shuffle = iconButton(ICON_FA_RANDOM "##shuffleplay", ImVec2(48.0f, h), COL_TEXT, COL_CARD);
     ImGui::PopStyleVar();
     ImGui::PopFont();
     if (shuffle) playView(SIZE_MAX, true);
@@ -1831,7 +1852,7 @@ void PlaybackScreen::drawPlaylistActions(Playlist &pl, const PlayerModel::Snapsh
     ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(16.0f, 4.0f));
     bool openSort = pillButton((std::string(shortName) + "##sortbtn").c_str(),
-                               ImVec2(textW + 56.0f, h), COL_CARD, COL_WHITE);
+                               ImVec2(textW + 56.0f, h), COL_CARD, COL_TEXT);
     ImGui::PopStyleVar(2);
     ImVec2 sortMin = ImGui::GetItemRectMin(), sortMax = ImGui::GetItemRectMax();
     ImFont *icon = gui->small_icon_font;
@@ -1845,9 +1866,9 @@ void PlaybackScreen::drawPlaylistActions(Playlist &pl, const PlayerModel::Snapsh
     ImGui::PushFont(gui->small_icon_font);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, h * 0.5f);
     bool find = iconButton(ICON_FA_SEARCH "##filter", ImVec2(48.0f, h),
-                           pl.filter.empty() ? COL_WHITE : COL_GREENV, COL_CARD);
+                           pl.filter.empty() ? COL_TEXT : COL_GREENV, COL_CARD);
     ImGui::SameLine();
-    bool locate = iconButton(ICON_FA_CROSSHAIRS "##locate", ImVec2(48.0f, h), COL_WHITE, COL_CARD);
+    bool locate = iconButton(ICON_FA_CROSSHAIRS "##locate", ImVec2(48.0f, h), COL_TEXT, COL_CARD);
     ImGui::PopStyleVar();
     ImGui::PopFont();
     if (find) {
@@ -1868,7 +1889,7 @@ void PlaybackScreen::drawPlaylistActions(Playlist &pl, const PlayerModel::Snapsh
         popupOpen = true;
         for (int m = 0; m < SORT_COUNT; m++) {
             bool on = pl.sort == m;
-            ImGui::PushStyleColor(ImGuiCol_Text, on ? COL_GREENV : COL_WHITE);
+            ImGui::PushStyleColor(ImGuiCol_Text, on ? COL_GREENV : COL_TEXT);
             bool pick = ImGui::Selectable((std::string(kSortNames[m]) + "##s" + std::to_string(m)).c_str(),
                                           false, 0, ImVec2(250.0f, 40.0f));
             ImGui::PopStyleColor();
@@ -1932,7 +1953,7 @@ void PlaybackScreen::drawFastScroll(const Playlist &pl, float y0, float step) {
     float bw = std::max(ts.x + 28.0f, 56.0f), bh = ts.y + 16.0f;
     ImVec2 b0(x1 - 8.0f - 14.0f - bw, thumbY + thumbH * 0.5f - bh * 0.5f);
     dl->AddRectFilled(b0, ImVec2(b0.x + bw, b0.y + bh), COL_GREENV, bh * 0.5f);
-    dl->AddText(font, font->FontSize, ImVec2(b0.x + (bw - ts.x) * 0.5f, b0.y + 8.0f), COL_DARK,
+    dl->AddText(font, font->FontSize, ImVec2(b0.x + (bw - ts.x) * 0.5f, b0.y + 8.0f), COL_ON,
                 label.c_str());
 }
 
@@ -1967,7 +1988,7 @@ void PlaybackScreen::drawPlaylist(const PlayerModel::Snapshot& snap, float avail
     if (!filter.empty()) {
         std::string chip = "Clear filter \"" + fitText(ImGui::GetFont(), filter, avail - 240.0f) + "\"";
         ImGui::Dummy(ImVec2(0.0f, 2.0f));
-        if (pillButton((chip + "##clearfilter").c_str(), ImVec2(0.0f, 40.0f), COL_GREENV, COL_DARK)) {
+        if (pillButton((chip + "##clearfilter").c_str(), ImVec2(0.0f, 40.0f), COL_GREENV, COL_ON)) {
             pl.filter.clear();
             viewDirty = true;
         }
@@ -1980,7 +2001,7 @@ void PlaybackScreen::drawPlaylist(const PlayerModel::Snapshot& snap, float avail
             Spinner("Loading tracks...");
         } else if (pl.tracksState == LoadState::FAILED) {
             greyText("Could not load this list.");
-            if (pillButton("Try again", ImVec2(160.0f, 44.0f), COL_WHITE, COL_DARK)) {
+            if (retryButton("Try again")) {
                 pl.tracksState = LoadState::NONE;
                 ensureTracks(openIndex);
             }
@@ -2020,7 +2041,7 @@ void PlaybackScreen::drawPlaylist(const PlayerModel::Snapshot& snap, float avail
         const TrackRow &row = pl.tracks[view[r]];
         std::string id = "##t" + std::to_string(view[r]);
         bool current = snap.uri.empty() ? !row.name.empty() && row.name == snap.name : row.uri == snap.uri;
-        ImU32 fg = row.durationMs == 0 ? COL_DIM : (current ? COL_GREENV : COL_WHITE);
+        ImU32 fg = row.durationMs == 0 ? COL_DIM : (current ? COL_GREENV : COL_TEXT);
         std::string right = row.durationMs > 0 ? fmtTime(row.durationMs) : std::string();
         bool tapped = listRow(id.c_str(), row.name.empty() ? std::string("...") : row.name,
                               row.artist.empty() ? std::string(" ") : row.artist, rowW, fg, gui->log_font,
@@ -2067,48 +2088,67 @@ void PlaybackScreen::drawSettings(float avail) {
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
+    // One button of a row of `count`, lit when it is the choice made. True when
+    // another one is tapped.
+    auto choice = [avail](const char *label, int i, int count, bool chosen) {
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        if (i > 0) ImGui::SameLine();
+        return pillButton(label, {(avail - gap * (count - 1)) / count, 44}, chosen ? COL_GREENV : COL_CARD,
+                          chosen ? COL_ON : COL_TEXT) && !chosen;
+    };
+    auto explain = [this](const std::string &text) {
+        ImGui::PushFont(gui->log_font);
+        greyText(text);
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    };
     ImGui::TextUnformatted("Theme");
-    const float themeW = (avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-    for (int i = 0; i != 2; ++i) {
-        if (i) ImGui::SameLine();
-        bool selected = Theme::aero() == (i == 1);
-        if (pillButton(i ? "Aero" : "OLED black", {themeW, 44}, selected ? COL_GREENV : COL_CARD,
-                       selected ? COL_DARK : COL_WHITE)) Theme::select(i == 1);
-    }
+    if (choice("OLED black", 0, 2, !Theme::aero())) Theme::select(false);
+    if (choice("Aero", 1, 2, Theme::aero())) Theme::select(true);
     // Audio quality, Spotify's names for the three Ogg Vorbis bitrates.
     ImGui::TextUnformatted("Audio quality");
     static const struct { const char *label; int kbps; } kQuality[] = {
         {"Low##q96", 96}, {"Normal##q160", 160}, {"Very high##q320", 320},
     };
-    float spacing = ImGui::GetStyle().ItemSpacing.x;
-    float pillW = (avail - spacing * 2.0f) / 3.0f;
     int current = gui->quality_kbps;
     for (int i = 0; i < 3; i++) {
-        if (i > 0) ImGui::SameLine();
-        bool on = current == kQuality[i].kbps;
-        if (pillButton(kQuality[i].label, ImVec2(pillW, 44.0f), on ? COL_GREENV : COL_CARD,
-                       on ? COL_DARK : COL_WHITE) && !on) {
+        if (choice(kQuality[i].label, i, 3, current == kQuality[i].kbps)) {
             gui->qualityCallback(kQuality[i].kbps);
             gui->toast("Quality changes from the next track.");
         }
     }
-    ImGui::PushFont(gui->log_font);
-    greyText(std::to_string(current) + " kb/s. Higher quality uses more data and battery.");
-    ImGui::PopFont();
-    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    explain(std::to_string(current) + " kb/s. Higher quality uses more data and battery.");
+
+    ImGui::TextUnformatted("Same loudness for every song");
+    const bool level = gui->level_loudness;
+    if (choice("Off##level", 0, 2, !level)) gui->loudnessCallback(false);
+    if (choice("On##level", 1, 2, level)) gui->loudnessCallback(true);
+    explain(level ? "Loud songs are turned down to the level of the others." : "Each song plays as it was recorded.");
+
+    if (Input::hasRear()) {
+        ImGui::TextUnformatted("Rear touch pad");
+        const RearMode mode = Input::rearTouch();
+        if (choice("Off##rear", 0, 3, mode == RearMode::Off)) Input::setRearTouch(RearMode::Off);
+        if (choice("Scroll", 1, 3, mode == RearMode::Scroll)) Input::setRearTouch(RearMode::Scroll);
+        if (choice("Gestures", 2, 3, mode == RearMode::Gestures)) Input::setRearTouch(RearMode::Gestures);
+        explain(mode == RearMode::Off ? "The fingers that hold the console do nothing." :
+                mode == RearMode::Scroll ? "Slide a finger in the middle of the back to scroll." :
+                "Slide to scroll, swipe sideways to change song, tap twice to pause, tap with two fingers "
+                "for the large player.");
+    }
 
     drawSleepTimer(avail);
     ImGui::Dummy(ImVec2(0.0f, 8.0f));
 
-    if (ImGui::Button("Refresh library", ImVec2(avail, 48.0f))) {
+    if (wideButton("Refresh library", avail)) {
         // Playlists fetch their track lists again when next opened.
         for (auto &p : playlists) p.fresh = false;
         loadLibrary();
     }
-    if (ImGui::Button("Show log", ImVec2(avail, 48.0f))) {
+    if (wideButton("Show log", avail)) {
         tab = Tab::LOG;
     }
-    if (ImGui::Button("Unlink this Spotify account", ImVec2(avail, 48.0f))) {
+    if (wideButton("Unlink this Spotify account", avail)) {
         for (const std::string path : {CREDENTIALS_FILE_NAME, SAVED_FILE, PLAYLIST_CACHE_PATH, SORT_PREFS_PATH}) {
             const size_t slash = path.rfind('/');
             remove_files(path.substr(0, slash), path.substr(slash + 1));
@@ -2116,7 +2156,7 @@ void PlaybackScreen::drawSettings(float avail) {
         remove_files(TRACK_CACHE_DIR);
         gui->isRunning = false;
     }
-    if (ImGui::Button("Exit", ImVec2(avail, 48.0f))) {
+    if (wideButton("Exit", avail)) {
         gui->isRunning = false;
     }
     ImGui::Dummy(ImVec2(0.0f, 8.0f));
@@ -2140,7 +2180,7 @@ void PlaybackScreen::drawSleepTimer(float avail) {
         if (i > 0) ImGui::SameLine();
         bool on = kTimes[i].min == 0 && !armed;
         if (pillButton(kTimes[i].label, ImVec2(pillW, 44.0f), on ? COL_GREENV : COL_CARD,
-                       on ? COL_DARK : COL_WHITE)) {
+                       on ? COL_ON : COL_TEXT)) {
             sleepEndOfTrack = false;
             sleepAtUs = kTimes[i].min == 0 ? 0
                         : now + static_cast<uint64_t>(kTimes[i].min) * 60000000ULL;
@@ -2148,7 +2188,7 @@ void PlaybackScreen::drawSleepTimer(float avail) {
     }
     PlayerModel::Snapshot snap = gui->player.snapshot();
     if (pillButton("At the end of this song##slend", ImVec2(avail, 44.0f),
-                   sleepEndOfTrack ? COL_GREENV : COL_CARD, sleepEndOfTrack ? COL_DARK : COL_WHITE)) {
+                   sleepEndOfTrack ? COL_GREENV : COL_CARD, sleepEndOfTrack ? COL_ON : COL_TEXT)) {
         if (snap.name.empty()) {
             gui->toast("Nothing is playing.");
         } else {
@@ -2231,7 +2271,7 @@ void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) 
             greyText(lyricsStatus == 404 || lyricsStatus == 200 ? "No lyrics for this song." :
                      lyricsStatus == 403 ? "Spotify did not make these lyrics available." :
                      describeStatus(lyricsStatus));
-            if (ImGui::Button("Try again", {150, 44})) loadLyrics(snap.uri);
+            if (retryButton("Try again")) loadLyrics(snap.uri);
         } else {
             ImGui::PushFont(gui->font_bold);
             if (lyrics.timed) {
@@ -2277,7 +2317,7 @@ void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) 
                                                    : songArt(uri, song ? song->imageUrl : "");
             ImGui::PushID(i);
             if (listRow("##item", label, artist, width - (local ? 60 : 0),
-                        current ? COL_GREENV : COL_WHITE, gui->log_font, &art, gui->small_icon_font,
+                        current ? COL_GREENV : COL_TEXT, gui->log_font, &art, gui->small_icon_font,
                         ms > 0 ? fmtTime(ms) : "")) pick = i;
             if (local) {
                 ImGui::SameLine();
@@ -2356,19 +2396,21 @@ void PlaybackScreen::draw() {
     // Global shortcuts, independent of where the gamepad focus is.
     uint32_t pressed = Input::pressed();
     if (Input::displayShortcut()) {
-        scePowerRequestDisplayOff();
+        if (scePowerRequestDisplayOff() >= 0) gui->screenOff.set(true);
         pressed = 0;
     }
+    const RearGesture rear = Input::rearGesture();
     if (gui->cspot_started || remoteMode) {
-        if (pressed & SCE_CTRL_START) togglePlay(shown);
-        if (pressed & SCE_CTRL_LTRIGGER) previous(shown);
-        if (pressed & SCE_CTRL_RTRIGGER) skipNext();
+        if ((pressed & SCE_CTRL_START) || rear == RearGesture::DoubleTap) togglePlay(shown);
+        if ((pressed & SCE_CTRL_LTRIGGER) || rear == RearGesture::SwipeRight) previous(shown);
+        if ((pressed & SCE_CTRL_RTRIGGER) || rear == RearGesture::SwipeLeft) skipNext();
     }
     // Circle closes a menu (ImGui does it) without leaving the page. A menu
     // sets the flag again each frame it is drawn.
     bool menuWasOpen = popupOpen;
     popupOpen = false;
     if (!menuWasOpen) {
+        if (rear == RearGesture::TwoFingers) expanded = !expanded;
         if (Input::playerShortcut()) {
             expanded = !expanded;
             ImGui::GetCurrentContext()->NavDisableHighlight = false;
@@ -2393,19 +2435,16 @@ void PlaybackScreen::draw() {
         viewExpanded = expanded;
         viewIn.start();
     }
-    auto *root = ImGui::GetWindowDrawList();
-    const int first = root->VtxBuffer.Size;
-    if (expanded) {
-        drawExpanded(shown);
-        enter(root, first, viewIn.at(), 26);
+    const bool aero = Theme::aero();
+    const bool large = expanded;   // a tap below may change it: the next frame shows it
+    if (aero) drawAero(shown);
+    else if (large) drawExpanded(shown);
+    else drawDesktop(shown);
+    if (large) {
         previousPage = 0;
         drawTrackMenu();
         return;
     }
-    const bool aero = Theme::aero();
-    if (aero) drawAero(shown);
-    else drawDesktop(shown);
-    enter(root, first, viewIn.at(), 0);
 
     // One scroll position per view: the ID changes with the view, so
     // opening a playlist or a folder starts at its top.
@@ -2423,8 +2462,8 @@ void PlaybackScreen::draw() {
     }
     // A long list has its own thumb in place of the scrollbar.
     bool thumb = fastScroll && top != nullptr && top->kind == Page::LIST && openIndex >= 0;
-    ImGui::SetCursorPos(aero ? ImVec2(441, 136) : ImVec2(211, 21));
-    ImGui::BeginChild(browseId.c_str(), aero ? ImVec2(489, 378) : ImVec2(474, 415),
+    ImGui::SetCursorPos(aero ? ImVec2(388, 78) : ImVec2(211, 21));
+    ImGui::BeginChild(browseId.c_str(), aero ? ImVec2(548, 344) : ImVec2(474, 415),
                       false, ImGuiWindowFlags_NavFlattened |
                              (thumb ? ImGuiWindowFlags_NoScrollbar : 0));
     // Anchor the D-pad inside the page even when a finger opened it. Only

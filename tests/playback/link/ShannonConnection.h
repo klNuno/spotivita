@@ -17,6 +17,7 @@ struct Server {
     static inline std::atomic<bool> cut{false};    // the running link is dead
     static inline std::atomic<bool> away{false};   // no new link either
     static inline std::atomic<bool> refuses{false};    // the login, not the link
+    static inline std::atomic<bool> refusesForNow{false};
     static inline std::atomic<bool> answers{false};    // the next request, once
     static inline std::atomic<int> audio{-1};          // the size of this range, and no more
     static inline std::atomic<bool> noWifi{false};     // the console itself has no network

@@ -31,7 +31,8 @@ NetWorker worker;
 bool started = false;
 bool drawing = false;          // the worker has some: one batch at a time
 FT_Library library = nullptr;
-int firstIndex[3] = {};
+constexpr int ICONS = 3;       // the one font of the atlas without text
+int firstIndex[8] = {};
 
 // VitaSDK FreeType can read PVF outlines but exposes no usable Unicode
 // charmap on these firmware files. Read their OpenType format 4 mapping.
@@ -181,8 +182,9 @@ void place(const std::vector<Sign> &signs) {
             if (row == 0 || row > sign.h) continue;
             memcpy(dst + 1, sign.pixels.data() + (row - 1) * sign.w, sign.w);
         }
-        // Regular, small and bold share the same pixels at their own scale.
-        for (int i = 0; i < 3; ++i) {
+        // Every text font shares the same pixels at its own scale.
+        for (int i = 0; i < std::min<int>(atlas->Fonts.Size, 8); ++i) {
+            if (i == ICONS) continue;
             ImFont *font = atlas->Fonts[i];
             const float scale = font->FontSize / 26.0f;
             ImFontGlyph g{};
@@ -212,13 +214,15 @@ int reserve() {
 
 void reserved(int rect) { region = rect; }
 
-void request(unsigned int c) {
+bool request(unsigned int c) {
     if (!((c >= 0x3000 && c <= 0x318f) || (c >= 0x3400 && c <= 0x9fff) ||
-          (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff01 && c <= 0xffef))) return;
-    if (missing[c] || asked[c] || pending.size() >= slots) return;
+          (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff01 && c <= 0xffef))) return false;
+    if (missing[c]) return false;
+    if (asked[c] || pending.size() >= slots) return true;
     asked.set(c);
     pending.push_back(static_cast<ImWchar>(c));
     Frames::within(0);
+    return true;
 }
 
 bool update() {

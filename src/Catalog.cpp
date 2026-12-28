@@ -1,5 +1,6 @@
 #include "Catalog.h"
 #include "Proto.h"
+#include "SongFiles.h"
 #include <cJSON.h>
 #include <cstdlib>
 #include <map>
@@ -205,6 +206,29 @@ const char *releasesPath(ArtistSection s) {
     }
 }
 
+// Track: gid=1, restriction=11, file=12 { file_id=1, format=2 }, alternative=13.
+// A song that plays everywhere as it is can start from here (SpotifyTrack).
+void rememberFiles(const std::string &uri, const std::string &msg, const TrackMeta &meta) {
+    PbField all(reinterpret_cast<const uint8_t*>(msg.data()), msg.size());
+    auto gid = pbLenFields(all, 1);
+    if (gid.empty() || uri != "spotify:track:" + gid_to_base62(pbString(gid[0]))) return;
+    if (!pbLenFields(all, 11).empty() || !pbLenFields(all, 13).empty() || meta.durationMs <= 0) return;
+    spotivita::SongFiles song;
+    for (auto &f : pbLenFields(all, 12)) {
+        auto id = pbLenFields(f, 1);
+        const uint64_t format = pbVarintField(f, 2);
+        if (id.empty() || format >= song.files.size()) continue;
+        song.files[format].assign(id[0].first, id[0].first + id[0].second);
+    }
+    if (song.file(2).empty()) return;
+    song.name = meta.name;
+    song.album = meta.album;
+    song.artist = meta.artists.empty() ? std::string() : meta.artists[0].name;
+    song.imageUrl = meta.coverUrl;
+    song.durationMs = meta.durationMs;
+    spotivita::songFiles().remember({gid[0].first, gid[0].first + gid[0].second}, song);
+}
+
 }  // namespace
 
 // BatchedExtensionResponse: extended_metadata=2 { extension_data=3 {
@@ -250,7 +274,8 @@ TrackMeta parseTrackMeta(const std::string &msg) {
 
 void parseExtendedMetadata(const std::string &body, std::map<std::string, TrackMeta> *out) {
     for (const auto &e : parseExtendedEntities(body)) {
-        (*out)[e.first] = parseTrackMeta(e.second);
+        const TrackMeta &meta = (*out)[e.first] = parseTrackMeta(e.second);
+        rememberFiles(e.first, e.second, meta);
     }
 }
 

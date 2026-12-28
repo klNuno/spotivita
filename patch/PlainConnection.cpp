@@ -36,8 +36,8 @@
 static std::atomic<bool> failNextWrite{false};
 void spotivita_fail_next_write() { failNextWrite = true; }
 
-// ApResolve.cpp: the next access point after a failure.
-void spotivita_ap_result(bool connected);
+// ApResolve.cpp: the next try takes another access point, unless a login follows.
+void spotivita_ap_tried();
 
 PlainConnection::PlainConnection()
 {
@@ -72,6 +72,7 @@ void spotivita_end_probe()
 void PlainConnection::connectToAp(std::string apAddress)
 {
     closeSocket();
+    spotivita_ap_tried();
     if (apAddress == lastAp)
     {
         this->apSock = spotivita::connectWithin((struct sockaddr *)&lastAddress, sizeof(lastAddress),
@@ -93,7 +94,6 @@ void PlainConnection::connectToAp(std::string apAddress)
         if (getaddrinfo(hostname.c_str(), portStr.c_str(), &h, &airoot) != 0 || airoot == NULL)
         {
             CSPOT_LOG(error, "getaddrinfo failed for %s", hostname.c_str());
-            spotivita_ap_result(false);
             throw std::runtime_error("Can't resolve spotify servers");
         }
 
@@ -113,7 +113,6 @@ void PlainConnection::connectToAp(std::string apAddress)
         freeaddrinfo(airoot);
     }
 
-    spotivita_ap_result(this->apSock >= 0);
     if (this->apSock < 0)
     {
         CSPOT_LOG(error, "Connection to %s failed (errno %d)", apAddress.c_str(), lastError);

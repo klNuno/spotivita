@@ -282,6 +282,7 @@ void loadsTheWholeSongAhead() {
     stream->setEnableLoadAhead(true);
     // The reader is still in the first ranges, with a request every 1 KB.
     uint8_t buf[1024];
+    CHECK(!stream->hasAhead(3));
     const size_t asked = 3 + 59;
     const auto start = Clock::now();
     for (int i = 1; ap->requests().size() < asked && elapsedMs(start) < 20000; i++) {
@@ -290,6 +291,7 @@ void loadsTheWholeSongAhead() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     CHECK_EQ(ap->requests().size(), asked);
+    CHECK(stream->hasAhead(3));
     // Nothing more to ask for, forward or back.
     for (size_t to : {50 * kChunk + 9, size_t{70000}, 20 * kChunk, size_t{167}}) {
         stream->seek(to);
@@ -316,7 +318,7 @@ void loadsLongFilesInBursts() {
         CHECK(n > 0);
         if (n == 0) return;
         at += n;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        while (!ap->settled()) std::this_thread::sleep_for(std::chrono::microseconds(200));
         const size_t now = ap->requests().size();
         if (now != requests) {
             if (at - lastRequestAt > 8 * kChunk) bursts++;
@@ -531,6 +533,41 @@ void aLostLinkOnlyPausesTheStream() {
     CHECK(!stream->lost());
 }
 
+// Spotify refuses the login for good: what is in memory plays, then it ends.
+void aLinkGivenUpEndsEveryWait() {
+    auto plain = song(4 * kChunk);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->connected = false;
+    ap->signedOut = true;
+    auto opening = openStream(ap);
+    std::atomic<bool> over{false};
+    std::thread limit([&] {
+        for (int i = 0; i < 200 && !over; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!over) opening->abort();
+    });
+    CHECK(!opening->waitReady());
+    CHECK(!over.exchange(true));
+    limit.join();
+    CHECK(opening->failed());
+
+    ap = std::make_shared<MercuryManager>(plain);
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    over = false;
+    limit = std::thread([&] {
+        for (int i = 0; i < 200 && !over; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!over) stream->abort();
+    });
+    uint8_t first[1024];
+    CHECK_EQ(stream->read(first, sizeof(first)), sizeof(first));
+    ap->signedOut = true;
+    ap->cutLink();
+    CHECK(readAll(stream.get()).size() < plain.size() - 167 - sizeof(first));
+    over = true;
+    limit.join();
+    CHECK(stream->lost());   // cut, not finished
+}
+
 void failuresAreAskedAgainThenGiveUp() {
     auto plain = song(4 * kChunk);
     auto ap = std::make_shared<MercuryManager>(plain);
@@ -554,6 +591,125 @@ void failuresAreAskedAgainThenGiveUp() {
     CHECK(!stream->waitReady());
     CHECK_EQ(stream->size(), 0u);
     CHECK_EQ(dead->requests().size(), 4u);
+}
+
+void refusedRangesWaitBetweenAttempts() {
+    auto plain = song(6 * kChunk);
+    std::vector<uint64_t> asked;   // the dates of the requests for range `refused`
+    size_t refused = 0;
+    auto refusing = [&](size_t start) {
+        refused = start;
+        asked.clear();
+        auto ap = std::make_shared<MercuryManager>(plain);
+        ap->answer = [&](const Request &r) {
+            if (r.start != refused) return Answer::Serve;
+            asked.push_back(MercuryManager::monotonicMs());
+            return Answer::Fail;
+        };
+        return ap;
+    };
+    auto spaced = [&](size_t requests) {
+        CHECK_EQ(asked.size(), requests);
+        for (size_t i = 1; i < asked.size(); i++) CHECK(asked[i] - asked[i - 1] >= (500u << std::min<size_t>(i - 1, 2)));
+    };
+    // The opening, from the cspot thread alone.
+    auto ap = refusing(0);
+    auto stream = openStream(ap);
+    const auto start = Clock::now();
+    while (!stream->poll() && elapsedMs(start) < 3000) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    CHECK(stream->failed());
+    spaced(4);
+
+    // The range that the reader needs.
+    ap = refusing(2 * kChunk);
+    stream = openStream(ap);
+    CHECK(stream->waitReady());
+    CHECK_EQ(readAll(stream.get()).size(), 2 * kChunk - 167);
+    CHECK(stream->lost());
+    spaced(4);
+
+    // One it has not reached: while it plays, then while the song is prepared.
+    for (bool plays : {true, false}) {
+        ap = refusing(3 * kChunk);
+        stream = openStream(ap);
+        CHECK(stream->waitReady());
+        stream->setEnableLoadAhead(plays);
+        uint8_t buf[64];
+        const auto since = Clock::now();
+        while (elapsedMs(since) < 500) {
+            if (plays) CHECK(stream->read(buf, sizeof(buf)) > 0);
+            else stream->poll(true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(asked.size() >= 2);   // the ranges before it start the count again
+        for (size_t i = 1; i < asked.size(); i++) CHECK(asked[i] - asked[i - 1] >= 500);
+    }
+
+    // A skip ends the pause.
+    MercuryManager::clockSpeed = 1;
+    ap = refusing(2 * kChunk);
+    stream = openStream(ap);
+    CHECK(stream->waitReady());
+    std::thread cancel([&stream] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        stream->abort();
+    });
+    const auto before = Clock::now();
+    readAll(stream.get());
+    CHECK(elapsedMs(before) < 450);
+    cancel.join();
+}
+
+void aStartInTheMiddleAsksForItsPlaceFirst() {
+    const size_t bytes = 10 * kChunk + 5000;
+    auto plain = song(bytes);
+    // The first bytes of the ranges asked after the header, a song of 100 s.
+    auto asked = [&](uint32_t positionMs, uint32_t durationMs) {
+        auto ap = std::make_shared<MercuryManager>(plain);
+        ChunkedByteStream stream(ap);
+        stream.setFileId(std::vector<uint8_t>(20, 1));
+        stream.setKey(key());
+        stream.setReadsEnd(false);
+        stream.setStart(positionMs, durationMs);
+        stream.open();
+        CHECK(stream.waitReady());
+        std::vector<size_t> starts;
+        for (const auto &r : ap->requests()) starts.push_back(r.start);
+        CHECK(!starts.empty() && starts[0] == 0);
+        starts.erase(starts.begin());
+        // What was not asked is found all the same.
+        uint8_t buf[1024];
+        stream.seek(0x10000);
+        CHECK(stream.read(buf, sizeof(buf)) > 0 && buf[0] == plain[0x10000]);
+        return starts;
+    };
+    auto at = [&](size_t byte) { return static_cast<uint32_t>(uint64_t{byte} * 100000 / bytes); };
+    const size_t half = kChunk / 2;
+    using Starts = std::vector<size_t>;
+    CHECK(asked(0, 100000) == Starts{0x10000});
+    CHECK(asked(at(4 * kChunk + half), 100000) == Starts{4 * kChunk});
+    // The guess can miss by a little: the neighbour too, near an edge.
+    CHECK(asked(at(4 * kChunk + 9000), 100000) == (Starts{4 * kChunk, 3 * kChunk}));
+    CHECK(asked(at(5 * kChunk - 9000), 100000) == (Starts{4 * kChunk, 5 * kChunk}));
+    CHECK(asked(at(kChunk + 9000), 100000) == (Starts{kChunk, 0x10000}));
+    CHECK(asked(at(half + 9000), 100000) == Starts{0x10000});
+    // Past the end, then with no duration.
+    CHECK(asked(200000, 100000) == (Starts{10 * kChunk, 9 * kChunk}));
+    CHECK(asked(50000, 0) == Starts{0x10000});
+}
+
+void theLevelOfTheSongComesFromItsHeader() {
+    auto plain = song(2 * kChunk);
+    const float gain = -6.0206f, peak = 1;
+    memcpy(plain.data() + 144, &gain, 4);
+    memcpy(plain.data() + 148, &peak, 4);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->delayMs = 30;
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    CHECK_EQ(stream->level(), 1 << 14);
+    CHECK(matches(readAll(stream.get()), plain, 167));
+    CHECK_EQ(ap->requests().size(), 4u);   // the header, its end, and two ranges
 }
 
 void aSilentWifiIsNotALostAnswer() {
@@ -611,9 +767,14 @@ int main() {
     slowLinksKeepPlaying();
     rangesWithAHoleAreAskedAgain();
     aLostLinkOnlyPausesTheStream();
+    aLinkGivenUpEndsEveryWait();
     failuresAreAskedAgainThenGiveUp();
     aSilentWifiIsNotALostAnswer();
     MercuryManager::clockSpeed = 10;
     abortEndsEveryWait();
-    return check_report("chunk stream", 20);
+    refusedRangesWaitBetweenAttempts();
+    MercuryManager::clockSpeed = 1;
+    aStartInTheMiddleAsksForItsPlaceFirst();
+    theLevelOfTheSongComesFromItsHeader();
+    return check_report("chunk stream", 24);
 }

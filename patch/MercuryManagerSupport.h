@@ -12,6 +12,17 @@
 
 namespace spotivita {
 
+// The answer to a login that is not a welcome. It opens with its reason (field 10
+// of APLoginFailed). True when that says nothing about the credentials: another
+// access point may take them, or this one later.
+inline bool refusalMayPass(uint8_t command, const std::vector<uint8_t> &answer) {
+    constexpr uint8_t kDeclined = 0xAD, kReason = 10 << 3;
+    constexpr uint8_t kTryAnotherAP = 2, kBadConnectionId = 5, kCouldNotValidateCredentials = 13;
+    if (command != kDeclined) return true;
+    if (answer.size() < 2 || answer[0] != kReason) return false;
+    return answer[1] == kTryAnotherAP || answer[1] == kBadConnectionId || answer[1] == kCouldNotValidateCredentials;
+}
+
 // Audio key requests waiting for an answer, by sequence id. Upstream kept one
 // callback and answered only the newest sequence: a second request (the
 // preloaded next track) replaced the first one's callback, and an answer to an

@@ -39,6 +39,17 @@ private:
     std::atomic<uint32_t> unannouncedId{0};
     // Given when a track may start or the player stops: the task sleeps on it.
     WrappedSemaphore wake;
+    // Songs whose key was denied while they were prepared (cspot thread): their
+    // load says so at once, the same answer would cost two more requests.
+    struct Denied {
+        std::vector<uint8_t> gid;
+        TrackInfo info;
+        spotivita::TrackFailure failure;
+    };
+    std::vector<Denied> denied;
+    bool preloadKeys = true;   // cspot thread: false the first time
+    void onPreloadFailed(SpotifyTrack *track, const spotivita::TrackFailure &failure);
+    bool loadDenied(const std::vector<uint8_t> &gid);
     void runTask();
     SpotifyTrack *playTrack(SpotifyTrack *track, uint8_t *pcmOut, size_t pcmOutLen);
     void wire(SpotifyTrack *track);
@@ -52,8 +63,12 @@ public:
     ~Player();
     // A track ended by itself and no preload was ready: spirc moves the queue on.
     std::function<void()> endOfFileCallback;
-    // timeToPreload(): spirc may preload().
+    // timeToPreload(): spirc may preload(). Called a first time to prepare the
+    // song, a second one for its key.
     std::function<void()> preloadCallback;
+    // The song prepared, by its gid, cannot be played: spirc may preload() the
+    // one after it.
+    std::function<void(const std::vector<uint8_t> &)> preloadFailed;
     // The preload took over without a break. Arguments: its gid, its metadata
     // and whether that metadata arrived (it always has once a key did).
     std::function<void(const std::vector<uint8_t> &, const TrackInfo &, bool)> trackAdvanced;
@@ -73,12 +88,14 @@ public:
     // Loads a track for spirc. A position of 0 takes a matching preload, which
     // may already have its key and first chunks.
     void handleLoad(std::shared_ptr<TrackReference> track, std::function<void()> &trackLoadedCallback, uint32_t position_ms, bool isPaused);
-    // Loads `track` ahead, silently: its failures show only if it gets loaded.
+    // Loads `track` ahead, silently: only preloadFailed hears of its failures.
     void preload(std::shared_ptr<TrackReference> track);
     // Forgets the track that loads and the end of the one that played.
     void dropLoad();
     // The queue changed: forget the preload and ask preloadCallback again later.
     void dropPreload();
+    // Another queue: a key denied in the last one is asked for again.
+    void forgetRefusals() { denied.clear(); }
     // No track decodes (between a natural end and the next load, or stopped).
     bool isIdle();
     void pause();

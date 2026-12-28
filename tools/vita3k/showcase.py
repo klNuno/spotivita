@@ -14,6 +14,9 @@ import re
 import subprocess
 import time
 
+import numpy as np
+
+import clip
 import sleeves
 from PIL import Image, ImageDraw
 from linux import DATA, OUT, boot, command, shot, state, wait_for
@@ -38,6 +41,7 @@ WORDS = ["The harbour lights hum low", "I left my shoes beside the tide",
          "The ferris wheel is half asleep", "The last boat writes in foam",
          "What we were meant to keep", "It knows a shorter way back home"]
 LINE_MS = 2000
+FPS = 30
 
 
 def artist_uri(i):
@@ -136,48 +140,57 @@ def stills():
     time.sleep(0.8)
     shot("page-queue")
     command("ui theme aero")
-    command("tap 786 47")
+    command("tap 90 27")
     play(0)
+    time.sleep(0.8)
     shot("page-aero")
-    command("tap 478 47")
+    command("tap 222 27")
     time.sleep(0.8)
     shot("page-aero-library")
+    command("tap 548 27")
+    time.sleep(0.8)
+    shot("page-aero-lyrics")
 
 
-def mark(seconds, touches):
-    """Draws the finger, then writes the clip as WebP and MP4."""
-    raw = ["ffmpeg", "-v", "error", "-i", OUT / "page-film.mkv", "-vf", "fps=30", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
-    size = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "960x544", "-r", "30", "-i", "-"]
-    source = subprocess.Popen(raw, stdout=subprocess.PIPE)
-    sink = subprocess.Popen(["ffmpeg", "-v", "error", "-y", *size,
-                             "-c:v", "libwebp_anim", "-quality", "72", "-compression_level", "5",
-                             "-loop", "0", OUT / "demo.webp",
-                             "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "slow", "-crf", "20",
-                             "-movflags", "+faststart", OUT / "demo.mp4"], stdin=subprocess.PIPE)
-    for n in range(int(seconds * 30)):
+def marked(seconds, touches):
+    """The frames of the take, with the finger drawn on."""
+    source = subprocess.Popen(["ffmpeg", "-v", "error", "-i", OUT / "page-film.mkv", "-vf", f"fps={FPS}",
+                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    for n in range(int(seconds * FPS)):
         data = source.stdout.read(960 * 544 * 3)
         if len(data) < 960 * 544 * 3:
             break
+        frame = Image.frombytes("RGB", (960, 544), data)
         for t in touches:
-            age = n / 30 - t["at"]
+            age = n / FPS - t["at"]
             move = 0.25 if t["from"] != t["to"] else 0
             fade = min(1, (age + 0.2) / 0.12, (move + 0.35 - age) / 0.25)
             if fade <= 0:
                 continue
             k = min(1, max(0, age / move)) if move else 0
             x, y = (a + (b - a) * k for a, b in zip(t["from"], t["to"]))
-            frame = Image.frombytes("RGB", (960, 544), data)
             spot = Image.new("L", (240, 240), 0)
             ImageDraw.Draw(spot).ellipse((20, 20, 220, 220), 120, 230, 12)
             spot = spot.resize((60, 60), Image.LANCZOS).point(lambda v: int(v * fade))
             frame.paste((255, 255, 255), (round(x) - 30, round(y) - 30), spot)
-            data = frame.tobytes()
-        sink.stdin.write(data)
-    sink.communicate()
+        yield np.asarray(frame)
     source.kill()
     source.wait()
+
+
+def mark(seconds, touches):
+    """Writes the clip as WebP for the page and MP4 for the rest."""
+    clip.write(OUT / "demo.webp", marked(seconds, touches), FPS)
+    size = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "960x544", "-r", str(FPS), "-i", "-"]
+    sink = subprocess.Popen(["ffmpeg", "-v", "error", "-y", *size, "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                             "-preset", "slow", "-crf", "20", "-movflags", "+faststart", OUT / "demo.mp4"],
+                            stdin=subprocess.PIPE)
+    for frame in marked(seconds, touches):
+        sink.stdin.write(frame.tobytes())
+    sink.communicate()
     if sink.returncode:
         raise RuntimeError("ffmpeg could not write the clip")
+    print(f"worst block {clip.worst_block(OUT / 'demo.webp', marked(seconds, touches), FPS):.1f}")
 
 
 def film():
@@ -226,8 +239,10 @@ def film():
         time.sleep(1.0)
         touch(560, 130)
         time.sleep(1.2)
-        touch(786, 47)
-        time.sleep(3.6)
+        touch(548, 27)
+        time.sleep(2.6)
+        touch(90, 27)
+        time.sleep(2.4)
         seconds = time.monotonic() - start
         recorder.communicate(b"q", timeout=15)
     finally:

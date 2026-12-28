@@ -108,6 +108,7 @@ ImFont* AddTextFont(const char *path, const char *fallbackPath, float pixel_size
         return io.Fonts->AddFontDefault();
     }
     ImFont *font = io.Fonts->AddFontFromFileTTF(path, pixel_size, NULL, ranges);
+    if (fallbackPath == nullptr) return font;
     if (sceIoGetstat(fallbackPath, &st) < 0) {
         print_to_menu("font missing: %s\n", fallbackPath);
         return font;
@@ -116,6 +117,18 @@ ImFont* AddTextFont(const char *path, const char *fallbackPath, float pixel_size
     merge.MergeMode = true;
     io.Fonts->AddFontFromFileTTF(fallbackPath, pixel_size, &merge, fallback);
     return font;
+}
+
+void BorrowGlyphs(ImFont *font, const ImFont &from) {
+    const float down = font->Ascent - from.Ascent;   // the same baseline
+    for (const ImFontGlyph &g : from.Glyphs) {
+        if (g.Codepoint == '\t' || font->FindGlyphNoFallback(static_cast<ImWchar>(g.Codepoint)) != nullptr) continue;
+        ImFontGlyph own = g;
+        own.Y0 += down;
+        own.Y1 += down;
+        font->Glyphs.push_back(own);
+    }
+    font->BuildLookupTable();
 }
 
 ImFont* AddDefaultFont(float pixel_size) {

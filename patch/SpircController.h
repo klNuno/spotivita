@@ -68,6 +68,14 @@ private:
     void handleFrame(std::vector<uint8_t> &data);
     // `again`: the same song, for the screen that already shows it loading.
     void loadTrack(uint32_t position_ms = 0, bool isPaused = 0, bool again = false);
+    // Next and previous. Of several in a row the first one loads at once and
+    // the last one once they stop: the songs between cost no request.
+    void loadSkipped(bool paused);
+    void releaseSkip();
+    uint64_t skippedAtMs = 0;
+    bool skipping = false;   // next or previous was pressed again right away
+    bool skipWaits = false;  // the current song is not asked for yet
+    void showLoading(uint32_t positionMs, bool isPaused, bool again);
     void skipTo();
     // The song of this gid loads, from its start.
     bool aboutToPlay(const pb_bytes_array_t *gid) const;
@@ -78,12 +86,14 @@ private:
     // Failed tracks in a row (key refused, unavailable, undecodable). Back to
     // 0 when a track plays to its end or the user picks a track.
     int consecutiveFailures = 0;
+    bool keysDenied = false;   // each of them for its key
     // Stopped on a failure or at the end of the queue: play loads the current
     // track again.
     bool reloadOnPlay = false;
     // The last track ended and nothing follows it.
     bool queueOver = false;
     bool issueShown = false;
+    bool signedOut = false;
     struct PendingStart {
         TrackInfo info;
         bool hasInfo;
@@ -98,7 +108,13 @@ private:
     bool isPaused() const;
     bool advanceQueue(bool paused = false);
     void endQueue();
+    // Songs of this queue, by gid, that turned out unplayable while the one
+    // before them played: the queue passes over them.
+    std::vector<std::vector<uint8_t>> unplayable;
+    int upcoming() const;
+    void passUnplayable();
     void preloadUpcoming();
+    void dropPrepared();
     void onGaplessAdvance(const std::vector<uint8_t> &gid, const TrackInfo &info, bool hasInfo);
     void onTrackFailed(const spotivita::TrackFailure &failure);
     void stopOnFailure(const spotivita::PlaybackIssue &issue);
@@ -106,7 +122,7 @@ private:
     void clearIssue();
 public:
     // The next song was prepared with settings that just changed: again.
-    void prepareNextAgain() { player->dropPreload(); }
+    void prepareNextAgain() { dropPrepared(); }
 
     /**
      * @brief Drops the PCM already queued in the sink
@@ -137,8 +153,9 @@ public:
      *
      * A refused audio key is retried with a growing delay (KeyRetrying), then
      * playback stops paused on the track (KeyRefused, stopped): play tries it
-     * again. An unavailable or undecodable track is skipped (skipping), and
-     * several failures in a row stop playback (TooManyFailures, stopped).
+     * again. An unavailable or undecodable track, or one whose key is denied,
+     * is skipped (skipping), and several failures in a row stop playback
+     * (TooManyFailures or AccountDenied, stopped).
      * issue.message is ready to show. Copy what you need: do not call this
      * controller from it.
      */
@@ -164,6 +181,8 @@ public:
      * died, and that answer never comes: the track then never started.
      */
     void reloadAfterReconnect();
+    // Spotify refuses the login: no song loads from now on, and the app says so.
+    void signOut();
 
     /** 
      * @brief Pauses / Plays current song
