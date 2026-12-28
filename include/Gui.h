@@ -67,9 +67,14 @@ class GUI {
     std::function<void(const std::vector<std::string>&, const std::string&, uint32_t, spotivita::QueueWindow,
                        bool, bool)> playTracksCallback =
         [](const std::vector<std::string>&, const std::string&, uint32_t, spotivita::QueueWindow, bool, bool) {};
+    // Adds a song after the one the decoder plays, and tells from the cspot
+    // thread where it is among the tracks last sent. -1: there is no queue.
+    std::function<void(const std::string&, const std::function<void(int)>&)> addToQueueCallback =
+        [](const std::string&, const std::function<void(int)>&) {};
     std::atomic<bool> externalQueue{false};
     std::atomic<bool> queueEnded{false};
     std::function<void(int)> seekCallback = [](int) {};       // ms
+    std::function<void(int)> playFromCallback = [](int) {};   // the same, and plays
     std::function<void(bool)> shuffleCallback = [](bool) {};
     std::function<void(int)> repeatCallback = [](int) {};    // 0 off, 1 all, 2 one
 

@@ -45,6 +45,11 @@ struct Vita {
     }
     ~Vita() { pb_release(Frame_fields, &Wire::incoming); }
 
+    static std::vector<uint8_t> gidOf(uint8_t number) {
+        std::vector<uint8_t> gid(16);
+        gid[15] = number;
+        return gid;
+    }
     int song() const { return player->gid.empty() ? -1 : player->gid.back(); }
     // Song `index` is loaded and heard, and everyone was told so.
     bool plays(int index) const {
@@ -515,6 +520,109 @@ void aRefusedLoginLetsTheSongEndAndIsTold() {
     CHECK_EQ(cut.player->loads, 1);
 }
 
+// Songs 0, 1, 2... of the queue, by number.
+std::vector<int> queueSent() {
+    std::vector<int> songs;
+    for (pb_size_t i = 0; i < Wire::sent.state.track_count; i++) songs.push_back(Wire::sent.state.track[i].gid->bytes[15]);
+    return songs;
+}
+std::string number(int song) { return "spotify:track:000000000000000000000" + std::to_string(song); }
+
+void aSongAddedPlaysNext() {
+    Vita vita(3);
+    vita.player->preloadCallback();
+    CHECK_EQ(vita.player->prepared.back(), 1);
+    CHECK_EQ(vita.spirc.addToQueue(number(7)), 1);
+    CHECK(vita.player->prepared.empty());
+    CHECK(vita.plays(0));   // it goes on
+    CHECK_EQ(vita.player->loads, 1);
+    CHECK(queueSent() == std::vector<int>({0, 7, 1, 2}));
+    CHECK(Wire::sent.state.track[1].queued && !Wire::sent.state.track[2].queued);
+    vita.player->preloadCallback();
+    CHECK_EQ(vita.player->prepared.back(), 7);
+
+    // The next ones in the order they were added; what is prepared stays.
+    CHECK_EQ(vita.spirc.addToQueue(number(8)), 2);
+    CHECK_EQ(vita.spirc.addToQueue(number(9)), 3);
+    CHECK_EQ(vita.player->prepared.back(), 7);
+    vita.spirc.nextSong();
+    vita.player->finishLoad();
+    CHECK(vita.plays(7));
+    CHECK_EQ(vita.spirc.addToQueue(number(6)), 4);
+    vita.link->pass();
+    CHECK(queueSent() == std::vector<int>({0, 7, 8, 9, 6, 1, 2}));
+
+    // Past them all, right after the one that plays again.
+    for (int i = 0; i < 4; i++) {
+        vita.player->finishTrack();
+        vita.player->finishLoad();
+    }
+    CHECK(vita.plays(1));
+    CHECK_EQ(vita.spirc.addToQueue(number(5)), 6);
+}
+
+// The song added first cannot play: the one behind it is what comes next.
+void aSongAddedBehindAnUnplayableOneIsPrepared() {
+    Vita vita(3);
+    vita.spirc.addToQueue(number(7));
+    vita.player->preloadCallback();
+    vita.player->preloadFailed(vita.gidOf(7));
+    CHECK_EQ(vita.player->prepared.back(), 1);
+    CHECK_EQ(vita.spirc.addToQueue(number(8)), 2);
+    CHECK(vita.player->prepared.empty());
+}
+
+void aShuffleForgetsWhereSongsWereAdded() {
+    Vita vita(3);
+    vita.spirc.addToQueue(number(7));
+    vita.spirc.addToQueue(number(8));
+    vita.spirc.setShuffle(true);
+    CHECK_EQ(vita.spirc.addToQueue(number(9)), 1);
+}
+
+void aSongAddedBehindItselfPlaysTwice() {
+    Vita vita(3);
+    CHECK_EQ(vita.spirc.addToQueue(number(0)), 1);
+    CHECK_EQ(vita.spirc.currentIndex(), 0);
+    vita.player->finishTrack();
+    vita.player->finishLoad();
+    CHECK(vita.plays(0));
+    CHECK_EQ(vita.spirc.currentIndex(), 1);
+}
+
+// The next song plays already, under the end of the one on screen.
+void aSongAddedAtTheVeryEndComesAfterTheNext() {
+    Vita vita(3);
+    vita.spirc.outputLatencyMs = [] { return 1500u; };
+    TrackInfo next;
+    next.name = "Second";
+    vita.player->trackAdvanced(std::vector<uint8_t>(vita.gidOf(1)), next, true);
+    CHECK(vita.title.empty());
+    CHECK_EQ(vita.spirc.addToQueue(number(7)), 2);
+}
+
+void aSongAddedToAQueueThatIsOverStarts() {
+    Vita vita(3, 2);
+    vita.player->finishTrack();
+    CHECK_EQ(vita.spirc.addToQueue(number(7)), 3);
+    vita.link->pass();
+    CHECK_EQ(vita.player->loads, 2);
+    vita.player->finishLoad();
+    CHECK(vita.plays(7));
+}
+
+void aSongAddedWithoutAQueueIsNotTaken() {
+    Vita vita;
+    CHECK_EQ(vita.spirc.addToQueue(number(7)), -1);
+    vita.choose(2, 0);
+    CHECK_EQ(vita.spirc.addToQueue("spotify:episode:0000000000000000000007"), -1);
+    // Another list forgets where the last ones were put.
+    CHECK_EQ(vita.spirc.addToQueue(number(7)), 1);
+    CHECK_EQ(vita.spirc.addToQueue(number(8)), 2);
+    vita.choose(3, 0);
+    CHECK_EQ(vita.spirc.addToQueue(number(7)), 1);
+}
+
 void anotherListForgetsOldRefusals() {
     Vita vita(3);
     const int before = vita.player->refusalsForgotten;
@@ -523,6 +631,51 @@ void anotherListForgetsOldRefusals() {
 }
 
 }  // namespace
+
+void aLinePickedPlaysFromThere() {
+    {
+        Vita vita(3, 1);
+        vita.spirc.playToggle();
+        CHECK(vita.player->paused);
+        vita.spirc.playFrom(46000);
+        CHECK(vita.plays(1));
+        CHECK_EQ(vita.player->loads, 1);
+    }
+    {
+        // Paused while it loads.
+        Vita vita(3);
+        vita.spirc.nextSong();
+        vita.spirc.playToggle();
+        vita.spirc.playFrom(46000);
+        vita.player->finishLoad();
+        CHECK(vita.plays(1));
+    }
+    {
+        // The queue is over: the last song, from there.
+        Vita vita(3, 2);
+        vita.spirc.nextSong();
+        vita.link->pass();
+        vita.spirc.playFrom(46000);
+        CHECK_EQ(vita.player->loads, 2);
+        CHECK_EQ(vita.player->positionMs, 46000u);
+        vita.player->finishLoad();
+        CHECK(vita.plays(2));
+    }
+    {
+        // Its key was refused: nothing is loaded, play asks for it there.
+        Vita vita(3);
+        spotivita::TrackFailure refused;
+        refused.kind = spotivita::TrackFailureKind::KeyRefused;
+        vita.player->trackFailed(refused);
+        vita.link->pass();
+        CHECK(vita.player->paused);
+        vita.spirc.playFrom(46000);
+        CHECK_EQ(vita.player->loads, 2);
+        CHECK_EQ(vita.player->positionMs, 46000u);
+        vita.player->finishLoad();
+        CHECK(vita.plays(0));
+    }
+}
 
 int main() {
     void (*const tests[])() = {anotherDeviceTakesOverAndPlayGoesOn, theLastButtonPressedDuringALoadHolds,
@@ -535,7 +688,11 @@ int main() {
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
                                theAccountHearsTheLastWordOnly, aRefusedLoginLetsTheSongEndAndIsTold,
-                               anotherListForgetsOldRefusals};
+                               anotherListForgetsOldRefusals, aSongAddedPlaysNext,
+                               aSongAddedAtTheVeryEndComesAfterTheNext, aSongAddedToAQueueThatIsOverStarts,
+                               aSongAddedWithoutAQueueIsNotTaken, aLinePickedPlaysFromThere,
+                               aSongAddedBehindAnUnplayableOneIsPrepared, aShuffleForgetsWhereSongsWereAdded,
+                               aSongAddedBehindItselfPlaysTwice};
     for (auto test : tests) test();
     return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

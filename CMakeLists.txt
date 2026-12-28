@@ -305,6 +305,7 @@ add_executable(${PROJECT_NAME}
   src/LoginScreen.cpp
   src/GuiUtils.cpp
   src/Input.cpp
+  src/Release.cpp
   src/Render.cpp
   src/DrawClip.cpp
   src/Picture.cpp
@@ -312,6 +313,7 @@ add_executable(${PROJECT_NAME}
   src/Threads.cpp
   src/Perf.cpp
   src/ConnectWatch.cpp
+  src/DealerHosts.cpp
   src/DevKit.cpp
   src/Proto.cpp
   src/Catalog.cpp
@@ -322,6 +324,8 @@ add_executable(${PROJECT_NAME}
   src/Browse.cpp
   src/Compat.c
 )
+
+target_compile_definitions(${PROJECT_NAME} PRIVATE SPOTIVITA_VERSION="${VITA_VERSION}")
 
 # Remote-control test server (see include/DevKit.h). It reads and writes files
 # over the LAN, so it is off unless a dev build asks for it.
@@ -354,6 +358,7 @@ target_link_libraries(${PROJECT_NAME}
   cspot
   m
   SceAudio_stub
+  SceAVConfig_stub
   SceShellSvc_stub
   # Dear ImGui 1.79 core plus the two precompiled GXP shaders (src/Render.cpp).
   imgui_vita2d

@@ -82,9 +82,9 @@ void LoginScreen::draw() {
         dl->AddText(gui->font_bold, gui->font_bold->FontSize, {66, 10}, COL_WHITE, "Spotivita");
     } else {
         if (logo) dl->AddImage(Render::tex_id(logo), {361, 9}, {441, 89});
-        dl->AddRectFilled({28, 155}, {471, 492}, COL_DARK, 12);
-        dl->AddRectFilled({489, 155}, {932, 492}, COL_DARK, 12);
-        dl->AddText(gui->font_bold, 38, {443, 30}, COL_WHITE, "Spotivita");
+        dl->AddRectFilled({28, 155}, {471, 492}, COL_PANEL, 12);
+        dl->AddRectFilled({489, 155}, {932, 492}, COL_PANEL, 12);
+        dl->AddText(gui->font_bold, 38, {443, 30}, COL_TEXT, "Spotivita");
     }
     ImGui::SetCursorPos({16, aero ? 86.0f : 94.0f});
     ImGui::PushFont(gui->font_bold);
@@ -100,8 +100,10 @@ void LoginScreen::draw() {
     TextCentered(clockIsWrong() ? CLOCK_IS_WRONG : "Spotify Premium required");
     ImGui::PopStyleColor();
     ImGui::SetCursorPos(aero ? ImVec2(812, 7) : ImVec2(802, 26));
-    if (pillButton(aero ? "OLED black" : "Try Aero", {128, aero ? 38.0f : 42.0f}, COL_CARD, COL_TEXT)) {
-        Theme::select(!aero);
+    // Straight on the ground, which a button of a page is too close to in the light.
+    const ImU32 pill = Theme::look() == Theme::Look::Light ? COL_PANEL : COL_CARD;
+    if (pillButton(aero ? "OLED black" : "Try Aero", {128, aero ? 38.0f : 42.0f}, pill, COL_TEXT)) {
+        Theme::select(aero ? Theme::Look::Oled : Theme::Look::Aero);
     }
     ImGui::PopFont();
 

@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include <memory>
 #include "MercuryManagerSupport.h"
+#include "PlayerSupport.h"
 
 #ifndef AUDIOCHUNK_TIMEOUT_MS   // tests/playback/run.sh has shorter ones
 #define PING_TIMEOUT_MS 2 * 60 * 1000 + 5000
@@ -98,6 +99,7 @@ private:
   uint32_t audioKeySequence;
   // Spotivita: one entry per pending key request, answered by sequence id.
   spotivita::AudioKeyTable<audioKeyCallback> keyRequests;
+  spotivita::KeyRest keyRest;
   spotivita::DeferredCalls deferredCalls;
   // Spotivita: callbacks, key callbacks and deferred calls are called on the
   // cspot thread (updateQueue) while the player thread deletes a finished
@@ -151,6 +153,8 @@ public:
   // thread: the answer, or a failure with kKeyTimeoutCode after
   // AUDIO_KEY_TIMEOUT_MS, unless freeAudioKeyCallback(owner) drops it first.
   uint32_t requestAudioKey(std::vector<uint8_t> trackId, std::vector<uint8_t> fileId, audioKeyCallback &audioCallback, const void *owner = nullptr);
+  // How long Spotify wants no key request, for any song. 0: one may go.
+  uint32_t keyRestMs();
   std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t> fileId, std::vector<uint8_t> &audioKey, uint16_t index);
   std::shared_ptr<AudioChunk> fetchAudioChunk(std::vector<uint8_t> fileId, std::vector<uint8_t> &audioKey, uint32_t startPos, uint32_t endPos);
   // Audio packets that arrived so far, for any range of any song.

@@ -3,14 +3,21 @@
 #include <imgui_vita2d/imgui.h>
 #include "Widgets.h"
 
-// OLED black by default. Aero, on request: a media player of 2007, with black
-// glass above and below a daylight sky. Its pictures are common_data/sky.jpg
-// and aero.png, made by tools/aero.
+// OLED black by default, and the same in the light. Aero: a media player of
+// 2007, with black glass above and below a daylight sky. Its pictures are
+// common_data/sky.jpg and aero.png, made by tools/aero.
 namespace Theme {
+enum class Look { Oled, Light, Aero };
+constexpr int LOOKS = 3;
+const char *name(Look look);
+const char *key(Look look);   // of its file and of the debug server
 void init();
-bool aero();
+Look look();
+inline bool aero() { return look() == Look::Aero; }
 // Takes effect at the next frame: the one being drawn keeps its colours.
-void select(bool aero);
+void select(Look look);
+// The colour of a cover behind the text of a page.
+ImU32 wash(ImU32 tint);
 // Between frames. True when the theme has just changed.
 bool settle();
 void backdrop();

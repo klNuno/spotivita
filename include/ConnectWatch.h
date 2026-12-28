@@ -5,6 +5,8 @@
 #include <mutex>  // NOLINT
 #include <string>
 
+#include "DealerHosts.h"
+
 class API;
 struct cJSON;
 
@@ -63,7 +65,7 @@ class DealerPulse {
 };
 
 // A hidden observer on the dealer websocket, the way the web player listens:
-// it opens wss://dealer.spotify.com, reads the connection id, registers a
+// it opens a websocket to one of the dealers, reads the connection id, registers a
 // hidden device that cannot play (PUT connect-state/v1/devices/hobs_<id>) and
 // then receives every cluster update of the account. Runs on its own thread
 // and reconnects on its own.
@@ -100,6 +102,7 @@ class ConnectWatch {
     void setStatus(const std::string &s);
 
     API *api_;
+    DealerHosts hosts_;            // of the thread alone
     std::atomic<bool> started_{false};
     std::atomic<bool> kicked_{false};
     int nap_ = -1;                 // semaphore a kick gives, to end a wait

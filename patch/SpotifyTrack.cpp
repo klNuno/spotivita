@@ -385,11 +385,31 @@ void SpotifyTrack::takeKey(const std::vector<uint8_t> &key)
 void SpotifyTrack::sendKeyRequest()
 {
     if (this->failed || this->keyReady) return;
+    if (const uint32_t rest = this->manager->keyRestMs())
+    {
+        // On the next pass: a song whose file is known gets here before anybody
+        // listens to it.
+        this->manager->runLater(0, [this, rest]() { this->retryKey(spotivita::kKeyThrottledCode, rest); }, this);
+        return;
+    }
     this->keyAttempts++;
     this->audioKeyLambda = [this](bool success, std::vector<uint8_t> res) {
         this->onAudioKey(success, res);
     };
     this->manager->requestAudioKey(this->keyTrackId, this->fileId, this->audioKeyLambda, this);
+}
+
+void SpotifyTrack::retryKey(uint16_t code, uint32_t delayMs)
+{
+    // Scheduled before the report, which must not delete this track; the
+    // destructor cancels the retry.
+    this->manager->runLater(delayMs, [this]() { this->sendKeyRequest(); }, this);
+    spotivita::TrackFailure failure;
+    failure.kind = spotivita::TrackFailureKind::KeyRetrying;
+    failure.code = code;
+    failure.attempt = this->keyAttempts;
+    failure.retryInMs = delayMs;
+    fail(failure);
 }
 
 // Runs on the cspot thread, for an answer, an error or a request that timed
@@ -427,23 +447,17 @@ void SpotifyTrack::onAudioKey(bool success, const std::vector<uint8_t> &res)
         return;
     }
     uint32_t delay = refused && failures > 1 ? 0 : spotivita::keyRetryDelayMs(failures);
+    if (delay > 0 && code == spotivita::kKeyThrottledCode) delay = this->manager->keyRestMs();
     CSPOT_LOG(error, "Audio key refused (code %d, attempt %d), %s", code, this->keyAttempts,
               delay > 0 ? "retrying" : "giving up");
-
-    spotivita::TrackFailure failure;
-    failure.code = code;
-    failure.attempt = this->keyAttempts;
-    failure.retryInMs = delay;
-    if (delay == 0)
+    if (delay > 0)
     {
-        failure.kind = refused ? spotivita::TrackFailureKind::KeyDenied : spotivita::TrackFailureKind::KeyRefused;
-        fail(failure);
+        retryKey(code, delay);
         return;
     }
-
-    failure.kind = spotivita::TrackFailureKind::KeyRetrying;
-    // Scheduled before the report, which must not delete this track; the
-    // destructor cancels the retry.
-    this->manager->runLater(delay, [this]() { this->sendKeyRequest(); }, this);
+    spotivita::TrackFailure failure;
+    failure.kind = refused ? spotivita::TrackFailureKind::KeyDenied : spotivita::TrackFailureKind::KeyRefused;
+    failure.code = code;
+    failure.attempt = this->keyAttempts;
     fail(failure);
 }

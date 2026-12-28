@@ -14,6 +14,7 @@
 
 #include "ConstantParameters.h"
 #include "MercuryResponse.h"
+#include "PlayerSupport.h"
 #include "platform/WrappedMutex.h"
 #include "platform/WrappedSemaphore.h"
 
@@ -77,14 +78,21 @@ class MercuryManager {
         std::lock_guard<std::recursive_mutex> guard(callbacks_);
         keys_.erase(owner);
     }
+    spotivita::KeyRest rest;
+    uint32_t keyRestMs() {
+        std::lock_guard<std::recursive_mutex> guard(callbacks_);
+        return rest.leftMs(clockMs);
+    }
     bool keyWanted() const { return !keys_.empty(); }
     void giveKeys() {
         std::lock_guard<std::recursive_mutex> guard(callbacks_);
+        if (keyWanted()) rest.given();
         for (auto &request : std::exchange(keys_, {})) request.second(true, std::vector<uint8_t>(20, 7));
     }
     void refuseKeys(uint16_t code) {
         std::lock_guard<std::recursive_mutex> guard(callbacks_);
         const std::vector<uint8_t> answer = {0, 0, 0, 0, static_cast<uint8_t>(code >> 8), static_cast<uint8_t>(code)};
+        if (keyWanted() && code == spotivita::kKeyThrottledCode) rest.refused(clockMs);
         for (auto &request : std::exchange(keys_, {})) request.second(false, answer);
     }
 

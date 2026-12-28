@@ -50,33 +50,8 @@ void applySpotifyTheme() {
     style.WindowPadding = ImVec2(16.0f, 16.0f);
     style.ItemSpacing = ImVec2(12.0f, 10.0f);
 
-    ImVec4 base  = ImVec4(0.0f, 0.0f, 0.0f, 1.00f);     // black: OLED pixels off
-    ImVec4 elev  = ImVec4(0.09f, 0.09f, 0.09f, 1.00f);  // #181818
-    ImVec4 card  = ImVec4(0.16f, 0.16f, 0.16f, 1.00f);  // #282828
-    ImVec4 green = ImVec4(0.12f, 0.84f, 0.38f, 1.00f);  // #1ED760
-    ImVec4 grey  = ImVec4(0.70f, 0.70f, 0.70f, 1.00f);  // #B3B3B3
-
-    ImVec4* c = style.Colors;
-    c[ImGuiCol_WindowBg]         = base;
-    c[ImGuiCol_ChildBg]          = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_PopupBg]          = elev;
-    c[ImGuiCol_Text]             = ImVec4(1, 1, 1, 1);
-    c[ImGuiCol_TextDisabled]     = grey;
-    c[ImGuiCol_Button]           = card;
-    c[ImGuiCol_ButtonHovered]    = card;
-    c[ImGuiCol_ButtonActive]     = ImVec4(0.24f, 0.24f, 0.24f, 1.00f);
-    c[ImGuiCol_FrameBg]          = card;
-    c[ImGuiCol_FrameBgHovered]   = elev;
-    c[ImGuiCol_FrameBgActive]    = card;
-    c[ImGuiCol_Header]           = card;
-    c[ImGuiCol_HeaderHovered]    = elev;
-    c[ImGuiCol_HeaderActive]     = card;
-    c[ImGuiCol_SliderGrab]       = green;
-    c[ImGuiCol_SliderGrabActive] = green;
-    c[ImGuiCol_CheckMark]        = green;
-    c[ImGuiCol_ScrollbarBg]      = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab]    = card;
-    c[ImGuiCol_NavHighlight]     = green;
+    // Theme.cpp sets the others.
+    style.Colors[ImGuiCol_ChildBg] = style.Colors[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
 }
 
 }  // namespace

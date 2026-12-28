@@ -50,6 +50,7 @@ private:
     void requestAudioKey(std::vector<uint8_t> fileId, std::vector<uint8_t> trackId, uint32_t position_ms, bool isPaused);
     void takeKey(const std::vector<uint8_t> &key);
     void sendKeyRequest();
+    void retryKey(uint16_t code, uint32_t delayMs);
     void openStream();
     void onAudioKey(bool success, const std::vector<uint8_t> &res);
     void fail(const spotivita::TrackFailure &failure);
