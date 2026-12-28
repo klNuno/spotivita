@@ -2360,7 +2360,7 @@ void PlaybackScreen::draw() {
     // Global shortcuts, independent of where the gamepad focus is.
     uint32_t pressed = Input::pressed();
     if (Input::displayShortcut()) {
-        scePowerRequestDisplayOff();
+        if (scePowerRequestDisplayOff() >= 0) gui->screenOff.set(true);
         pressed = 0;
     }
     const RearGesture rear = Input::rearGesture();

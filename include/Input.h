@@ -21,8 +21,9 @@ namespace Input {
 void init();
 
 // GUI thread, each turn of its loop: reads the pad and the panel. True while
-// something is held, moves or was pressed since the last frame.
-bool poll();
+// something is held, moves or was pressed since the last frame. The rear panel
+// rests while the screen is off.
+bool poll(bool screenOn);
 // The same while the app is in the background, whose presses are not ours.
 void forget();
 

@@ -212,6 +212,7 @@ std::string GUI::debugState() {
     const Render::Stats &drawn = Render::stats();
     std::string out = "{\"screen\":" + json_quote(name) +
         ",\"app_paused\":" + (paused ? "true" : "false") +
+        ",\"screen_off\":" + (screenOff ? "true" : "false") +
         ",\"cspot\":" + (cspot_started ? "true" : "false") +
         ",\"token\":" + (api.has_token() ? "true" : "false") +
         ",\"net_busy\":" + (net.busy() ? "true" : "false") +
@@ -261,6 +262,7 @@ void GUI::start() {
     };
     auto shown = shared();
     bool drew = false;   // the last turn drew a frame
+    uint64_t drawnAt = 0;
 
     while (isRunning) {
         // Debug server requests are answered even while backgrounded.
@@ -287,17 +289,22 @@ void GUI::start() {
         changed |= devkit;
         static_cast<PlaybackScreen*>(playback_screen)->tick();
 
-        const bool input = Input::poll();
+        const bool input = Input::poll(!screenOff);
         bool dialog = Keyboard::Active();
         auto current_shared = shared();
         if (input || changed || dialog || current_shared != shown || Input::animating()) {
             wake = WAKE_FRAMES;
         }
+        // Nobody looks: one frame a second, so that what hangs on one goes on.
+        const bool dark = screenOff.lasts(input || Input::animating());
+        if (dark) wake = 0;
         shown = current_shared;
 
         const uint64_t now = sceKernelGetProcessTimeWide();
         clock.update(wake > 0 || net.busy() || images.busy(), now);
-        if (wake > 0 || now >= Frames::due()) {
+        const uint64_t due = dark ? drawnAt + Frames::IDLE_US : Frames::due();
+        if (wake > 0 || now >= due) {
+            drawnAt = now;
             Frames::begin();
             if (Theme::settle()) wearFonts();
             // While the IME is up it owns the touch screen and the buttons.
@@ -336,7 +343,7 @@ void GUI::start() {
             if (wake > 0) wake--;
         } else {
             drew = false;
-            sceKernelDelayThread(static_cast<SceUInt32>(std::min(INPUT_POLL_US, Frames::due() - now)));
+            sceKernelDelayThread(static_cast<SceUInt32>(std::min(INPUT_POLL_US, due - now)));
         }
     }
 

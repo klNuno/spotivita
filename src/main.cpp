@@ -114,13 +114,24 @@ constexpr uint64_t LOG_FLUSH_US = 2 * 1000 * 1000;
 // What the power callback says of a console that wakes: the system, then the
 // app. The SDK has no names for them.
 constexpr int POWER_RESUMED = 0x00040000 | 0x00200000 | 0x00000080;
+constexpr int POWER_BUTTON = static_cast<int>(0x80000000);
 
 bool network_up();
 
+struct Power {
+    GUI *gui;
+    bool resumed;   // the links were not looked at since
+};
 // On the events thread, while it sleeps between two turns.
-int power_changed(int, int, int flags, void *resumed) {
+int power_changed(int, int, int flags, void *arg) {
+    Power *power = static_cast<Power *>(arg);
     CSPOT_LOG(info, "Power: 0x%08X", flags);
-    if (flags & POWER_RESUMED) *static_cast<bool *>(resumed) = true;
+    if (flags & POWER_RESUMED) {
+        power->resumed = true;
+        power->gui->screenOff.set(false);
+    } else if (flags & POWER_BUTTON) {
+        power->gui->screenOff.toggle();   // it also turns it on again
+    }
     return 0;
 }
 
@@ -131,9 +142,9 @@ int app_events_main(SceSize, void *argp) {
     Threads::enter("events");
     GUI *gui = *static_cast<GUI **>(argp);
     uint64_t tickAt = 0, flushAt = 0;
-    bool resumed = false;   // the links were not looked at since
-    const SceUID power = sceKernelCreateCallback("power", 0, power_changed, &resumed);
-    if (power < 0 || scePowerRegisterCallback(power) < 0) CSPOT_LOG(error, "No power callback");
+    Power power{gui, false};
+    const SceUID callback = sceKernelCreateCallback("power", 0, power_changed, &power);
+    if (callback < 0 || scePowerRegisterCallback(callback) < 0) CSPOT_LOG(error, "No power callback");
     while (gui->isRunning) {
         SceAppMgrEvent ev;
         // No pending event leaves ev untouched: only act on a real one. Several
@@ -145,17 +156,19 @@ int app_events_main(SceSize, void *argp) {
                 gui->paused = true;
             } else if (ev.event == SCE_APP_EVENT_ON_ACTIVATE) {
                 gui->paused = false;
+                gui->screenOff.set(false);
             } else if (ev.event == SCE_APP_EVENT_ON_RESUME) {
-                resumed = true;
+                power.resumed = true;
+                gui->screenOff.set(false);
             }
         }
         if (!gui->isRunning) break;
         // The access points hung up on a console that slept, and no packet will
         // ever say so. A link that still answers stays, with its song.
         const bool online = network_up();
-        if (!online) resumed = true;
-        if (resumed && online) {
-            resumed = false;
+        if (!online) power.resumed = true;
+        if (power.resumed && online) {
+            power.resumed = false;
             if (gui->cspot_started) queue_cspot([] { mercuryManager->checkLink(); });
             gui->connect.kick();
         }
@@ -175,9 +188,9 @@ int app_events_main(SceSize, void *argp) {
         }
         sceKernelDelayThreadCB(APP_EVENT_POLL_US);
     }
-    if (power >= 0) {
-        scePowerUnregisterCallback(power);
-        sceKernelDeleteCallback(power);
+    if (callback >= 0) {
+        scePowerUnregisterCallback(callback);
+        sceKernelDeleteCallback(callback);
     }
     return 0;
 }

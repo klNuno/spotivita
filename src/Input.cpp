@@ -213,14 +213,14 @@ void init() {
     io.MouseDrawCursor = false;
 }
 
-bool poll() {
+bool poll(bool screenOn) {
     readHardware();
     const Frame &now = g_hardware.now();
     const Frame before = g_polled;
     g_polled = now;
     const bool held = now.buttons != 0 || now.touch ||
                       stickPushed(now.lx) || stickPushed(now.ly) || stickPushed(now.rx) || stickPushed(now.ry);
-    sampleRear(true);
+    sampleRear(screenOn);
     readRear();
     if (held) g_rear.block();
     return held || g_hardware.pending() || g_rear.pending() || g_rear.scrolling() ||
