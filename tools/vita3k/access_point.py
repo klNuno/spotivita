@@ -153,6 +153,7 @@ class AccessPoint(threading.Thread):
 
     def __init__(self):
         super().__init__(daemon=True)
+        self.prime = dh_prime()   # here: run() would hide a missing cspot
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
         self.logins, self.link, self.error = [], None, None
@@ -181,7 +182,7 @@ class AccessPoint(threading.Thread):
         head = self.read(6)
         hello = head + self.read(struct.unpack(">I", head[2:])[0] - 6)
         client = parse(parse(parse(hello[6:])[50])[10])[10]
-        prime, private = dh_prime(), secrets.randbits(700)
+        prime, private = self.prime, secrets.randbits(700)
         body = field(10, field(10, field(10, field(10, pow(2, private, prime).to_bytes(96, "big")))))
         reply = struct.pack(">I", len(body) + 4) + body
         link.sendall(reply)
