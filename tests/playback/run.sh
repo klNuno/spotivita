@@ -63,7 +63,7 @@ build_and_run link_test "${timeouts[@]}" -I"$link" -include cstdint -include cst
 # And the real SpircController, between a player and a link that the test holds.
 spirc="$out/spirc"
 mkdir -p "$spirc"
-cp patch/SpircController.* patch/PlayerSupport.h cspot/cspot/{include,src}/{PlayerState,TrackReference,Utils}.* \
+cp patch/SpircController.* patch/PlayerSupport.h patch/SongFiles.h cspot/cspot/{include,src}/{PlayerState,TrackReference,Utils}.* \
    cspot/cspot/include/{ConstantParameters,CspotAssert}.h "$spirc/"
 cp -r tests/playback/spirc/* "$spirc/"
 build_and_run spirc_test -I"$spirc" -include cstdint -include cstring tests/playback/spirc_test.cpp "$spirc"/*.cpp

@@ -1,6 +1,7 @@
 #include "SpircController.h"
 #include "ConfigJSON.h"
 #include "Logger.h"
+#include "SongFiles.h"
 #include "SpotifyTrack.h"
 #include <algorithm>
 #include <cstring>
@@ -11,6 +12,8 @@
 #define TELL_AGAIN_MS 50
 // A song that is still silent after this can be asked for again.
 #define LOAD_PATIENCE_MS 15000
+// Next and previous pressed again within this time move on without loading.
+#define SKIP_AGAIN_MS 300
 
 SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
                                  std::string username,
@@ -48,6 +51,7 @@ SpircController::SpircController(std::shared_ptr<MercuryManager> manager,
 
 SpircController::~SpircController() {
     cancelTransition();
+    releaseSkip();
     manager->cancelRunLater(&untold);
     manager->cancelRunLater(this);
 }
@@ -57,11 +61,11 @@ SpircController::~SpircController() {
 bool SpircController::advanceQueue(bool paused) {
     passUnplayable();
     if (state->nextTrack()) {
-        loadTrack(0, paused);
+        loadSkipped(paused);
     } else if (spotivita::continueInApp(window, repeatQueue)) {
         queueEnded();   // the app sends the next part of a long list
     } else if (repeatQueue) {
-        loadTrack(0, paused);
+        loadSkipped(paused);
     } else {
         return false;
     }
@@ -348,6 +352,7 @@ void SpircController::setRemoteVolume(int volume) {
 // The end of a track takes endOfFileCallback instead and stays gapless.
 void SpircController::skipTo() {
     cancelTransition();
+    releaseSkip();
     starting = false;
     // Nothing decodes between a natural end and the next load: the sink then
     // holds the end of the last track, which plays out (the app's next part
@@ -376,12 +381,17 @@ bool SpircController::leaveSong() {
     consecutiveFailures = 0;
     player->dropLoad();
     skipTo();
+    const uint64_t now = MercuryManager::monotonicMs();
+    skipping = skippedAtMs != 0 && now - skippedAtMs < SKIP_AGAIN_MS;
+    skippedAtMs = now;
     return true;
 }
 
 void SpircController::nextSong() {
     if (!leaveSong()) return;
-    if (advanceQueue()) {
+    const bool moved = advanceQueue();
+    skipping = false;
+    if (moved) {
         notify();
     } else {
         sendEvent(CSpotEventType::PLAY_PAUSE, true);
@@ -399,7 +409,8 @@ void SpircController::prevSong() {
     }
     if (!leaveSong()) return;
     state->prevTrack();
-    loadTrack();
+    loadSkipped(false);
+    skipping = false;
     notify();
 }
 
@@ -638,6 +649,11 @@ void SpircController::seek(uint32_t positionMs) {
         notify();
         return;
     }
+    if (skipWaits) {
+        loadTrack(positionMs, pausedWhileLoading);
+        notify();
+        return;
+    }
     // A seek discards the tail of the old track immediately. Publish the
     // new title first, since TRACK_INFO also resets the GUI clock.
     if (pendingStart && pendingStart->hasInfo) sendEvent(CSpotEventType::TRACK_INFO, pendingStart->info);
@@ -677,8 +693,37 @@ void SpircController::reloadAfterReconnect() {
     loadTrack(loadPositionMs, pausedWhileLoading, true);
 }
 
-void SpircController::loadTrack(uint32_t position_ms, bool isPaused, bool again) {
+void SpircController::loadSkipped(bool paused) {
+    if (!skipping) {
+        loadTrack(0, paused);
+        return;
+    }
+    showLoading(0, paused, false);
+    std::vector<uint8_t> gid = state->getCurrentTrack()->gid;
+    spotivita::SongFiles song;
+    if (spotivita::songFiles().find(gid, &song)) {
+        TrackInfo info;
+        info.name = song.name;
+        info.album = song.album;
+        info.artist = song.artist;
+        info.imageUrl = song.imageUrl;
+        info.duration = song.durationMs;
+        info.gid = bytesToHexString(gid);
+        sendEvent(CSpotEventType::TRACK_INFO, info);
+    }
+    skipWaits = true;
+    manager->runLater(SKIP_AGAIN_MS, [this]() { loadTrack(0, pausedWhileLoading, true); }, &skipWaits);
+}
+
+void SpircController::releaseSkip() {
+    if (!skipWaits) return;
+    skipWaits = false;
+    manager->cancelRunLater(&skipWaits);
+}
+
+void SpircController::showLoading(uint32_t position_ms, bool isPaused, bool again) {
     if (!again) sendEvent(CSpotEventType::LOAD, (int) position_ms);
+    releaseSkip();
     cancelTransition();
     reloadOnPlay = queueOver = false;
     state->setPlaybackState(PlaybackState::Loading);
@@ -686,6 +731,10 @@ void SpircController::loadTrack(uint32_t position_ms, bool isPaused, bool again)
     loading = starting = true;
     loadPositionMs = position_ms;
     loadedAtMs = MercuryManager::monotonicMs();
+}
+
+void SpircController::loadTrack(uint32_t position_ms, bool isPaused, bool again) {
+    showLoading(position_ms, isPaused, again);
     std::function<void()> loadedLambda = [this, position_ms]() {
         // Loading finished, notify that playback started. The last pause or
         // play asked while it loaded (a tap, the sleep timer) holds.
