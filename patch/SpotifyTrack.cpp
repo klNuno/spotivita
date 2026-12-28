@@ -11,6 +11,14 @@
 // The same while there is no link to move it on.
 #define STREAM_AWAY_MS 250
 
+// A metadata request with no answer on a link that talks is asked again, then
+// given up. A refused one waits longer each time.
+#define METADATA_POLL_MS 500
+#define METADATA_TIMEOUT_MS 8000
+#define METADATA_LOSSES 2
+#define METADATA_PAUSE_MS 1000
+#define METADATA_REFUSALS 3
+
 // Metadata fields are optional: nanopb leaves a missing one NULL.
 static std::vector<uint8_t> bytesOf(const pb_bytes_array_t *array)
 {
@@ -72,24 +80,49 @@ SpotifyTrack::SpotifyTrack(std::shared_ptr<MercuryManager> manager, std::shared_
 
 void SpotifyTrack::askMetadata()
 {
-    const uint32_t position_ms = this->startPositionMs;
-    const bool isPaused = this->startPaused;
-    mercuryCallback trackResponseLambda = [=](std::unique_ptr<MercuryResponse> res) {
-        this->trackInformationCallback(std::move(res), position_ms, isPaused);
+    mercuryCallback answer = [this](std::unique_ptr<MercuryResponse> res) {
+        this->metadataAskedMs = 0;
+        const int status = res != nullptr ? res->mercuryHeader.status_code : 0;
+        if (spotivita::statusMayPass(status))
+        {
+            CSPOT_LOG(error, "Metadata request: status %d", status);
+            if (++this->metadataFailures >= METADATA_REFUSALS) failWithoutMetadata();
+            else this->manager->runLater(METADATA_PAUSE_MS * this->metadataFailures, [this]() { this->askMetadata(); }, this);
+            return;
+        }
+        if (this->isEpisode) this->episodeInformationCallback(std::move(res), this->startPositionMs, this->startPaused);
+        else this->trackInformationCallback(std::move(res), this->startPositionMs, this->startPaused);
     };
+    this->manager->unregisterMercuryCallback(this->reqSeqNum);
+    this->metadataAskedMs = MercuryManager::monotonicMs();
+    this->reqSeqNum = this->manager->execute(MercuryType::GET, std::string("hm://metadata/3/") + (this->isEpisode ? "episode/" : "track/") + bytesToHexString(this->gid), answer);
+    watchMetadata();
+}
 
-    mercuryCallback episodeResponseLambda = [=](std::unique_ptr<MercuryResponse> res) {
-        this->episodeInformationCallback(std::move(res), position_ms, isPaused);
-    };
+// Another answer on the same link hides the loss of this one from
+// MercuryManager: the song then loaded for ever.
+void SpotifyTrack::watchMetadata()
+{
+    this->manager->runLater(METADATA_POLL_MS, [this]() {
+        if (this->metadataAskedMs == 0) return;
+        if (this->manager->unansweredMs(this->metadataAskedMs) < METADATA_TIMEOUT_MS)
+        {
+            watchMetadata();
+            return;
+        }
+        CSPOT_LOG(error, "Metadata request got no answer");
+        if (++this->metadataFailures < METADATA_LOSSES) askMetadata();
+        else failWithoutMetadata();
+    }, this);
+}
 
-    if (this->isEpisode)
-    {
-        this->reqSeqNum = this->manager->execute(MercuryType::GET, "hm://metadata/3/episode/" + bytesToHexString(this->gid), episodeResponseLambda);
-    }
-    else
-    {
-        this->reqSeqNum = this->manager->execute(MercuryType::GET, "hm://metadata/3/track/" + bytesToHexString(this->gid), trackResponseLambda);
-    }
+void SpotifyTrack::failWithoutMetadata()
+{
+    this->manager->unregisterMercuryCallback(this->reqSeqNum);
+    this->metadataAskedMs = 0;
+    spotivita::TrackFailure failure;
+    failure.kind = spotivita::TrackFailureKind::StreamFailed;
+    fail(failure);
 }
 
 SpotifyTrack::~SpotifyTrack()

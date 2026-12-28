@@ -1,5 +1,6 @@
 #include "Player.h"
 #include <algorithm>
+#include "ConfigJSON.h"
 #include "Logger.h"
 
 // #include <valgrind/memcheck.h>
@@ -169,6 +170,12 @@ void Player::onPcm(SpotifyTrack *track, uint8_t *data, size_t len)
             this->preloadKeys = step == 2;
             if (this->preloadCallback != nullptr) this->preloadCallback();
         });
+    }
+    // Here rather than at the sink, which still holds the end of the song before.
+    const int32_t level = track->audioStream->level;
+    if (configMan->levelLoudness && level != spotivita::kFullLevel)
+    {
+        spotivita::setLevel(reinterpret_cast<int16_t *>(data), len / 2, level);
     }
     feedPCM(data, len);
     if (this->positionDecoded != nullptr && track->loadId != this->unannouncedId)

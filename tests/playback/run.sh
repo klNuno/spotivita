@@ -41,7 +41,7 @@ build_and_run player_model_test "${strict[@]}" -Itests/playback/stubs tests/play
 # the crypto and the Vita queue: a copy, since they include each other by name.
 src="$out/cspot"
 mkdir -p "$src/platform"
-cp patch/AudioChunk.* patch/AudioChunkManager.* patch/ChunkedByteStream.* patch/bell/Task.h \
+cp patch/AudioChunk.* patch/AudioChunkManager.* patch/ChunkedByteStream.* patch/PlayerSupport.h patch/bell/Task.h \
    patch/bell/WrappedSemaphore.cpp cspot/cspot/include/Utils.h cspot/cspot/src/Utils.cpp \
    cspot/cspot/bell/include/ByteStream.h tests/playback/stubs/*.h "$src/"
 cp cspot/cspot/bell/include/platform/WrappedSemaphore.h "$src/platform/"
@@ -80,6 +80,16 @@ cp patch/Player.* patch/SpotifyTrack.* patch/PlayerSupport.h patch/SongFiles.h p
 cp -r cspot/cspot/bell/include/platform "$track/"
 cp -r tests/playback/track/* "$track/"
 build_and_run track_test -I"$track" -include cstdint -include cstring tests/playback/track_test.cpp "$track"/*.cpp
+
+# What a phone posts to sign the console in, without its cryptography.
+pairing="$out/pairing"
+mkdir -p "$pairing"
+cp patch/{LoginBlob,ZeroconfAuthenticator}.* patch/bell/Task.h tests/playback/stubs/{Logger,BellLogger}.h \
+   cspot/cspot/{include,src}/Utils.* cspot/cspot/include/ConstantParameters.h cspot/cspot/bell/include/{BaseHTTPServer,JSONObject}.h \
+   cspot/cspot/bell/src/JSONObject.cpp cspot/cspot/bell/cJSON/cJSON.* "$pairing/"
+cp -r tests/playback/pairing/* "$pairing/"
+build_and_run phone_login_test -I"$pairing" -include BellLogger.h -include cstdint -include cstring tests/playback/phone_login_test.cpp \
+    "$pairing"/*.cpp "$pairing/cJSON.c"
 
 # The connection itself, over a pair of sockets.
 wire="$out/wire"

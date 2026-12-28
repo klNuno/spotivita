@@ -34,16 +34,23 @@ private:
     struct Attempts {
         int failed = 0;
         int cut = 0;
-        // False when it is time to give up on it.
+        uint64_t retryAtMs = 0;
+        // False when it is time to give up on it, else asked again at
+        // retryAtMs: a server that refuses it gets some time.
         bool again(const AudioChunk &chunk);
+        bool mustWait() const { return MercuryManager::monotonicMs() < retryAtMs; }
     };
     Attempts headerAttempts;
+    bool headerLost = false;   // counted, and asked again after its pause
+    Attempts aheadAttempts;    // of the ranges the reader has not reached
 
     // Current position of the read pointer
     size_t pos = 0;
 
     size_t fileSize = 0;
     bool readsEnd = true;
+    uint32_t startMs = 0;
+    uint32_t durationMs = 0;   // 0: not known
 
     // Last audio packet seen, for stalled() (readMutex)
     uint64_t quietSinceMs = 0;
@@ -69,6 +76,7 @@ private:
     // Its answer is lost: a range asked after it is complete, and it is silent.
     bool overtaken(const std::shared_ptr<AudioChunk> &chunk);
     void askHeader();
+    void askStart();
     void advanceOpen();
     // Waits until `chunk` loaded or failed. False on a timeout or an abort.
     bool waitForChunk(const std::shared_ptr<AudioChunk> &chunk);
@@ -94,6 +102,12 @@ public:
     // Whether the opening asks for the end of the file at once: true for a
     // reader that starts there. Before open().
     void setReadsEnd(bool needed) { readsEnd = needed; }
+    // Where the reader jumps after the headers: the opening asks for the ranges
+    // it guesses there before any other. Before open().
+    void setStart(uint32_t positionMs, uint32_t ofMs) {
+        startMs = positionMs;
+        durationMs = ofMs;
+    }
     // Asks for the first range and returns at once.
     void open();
     // Moves the opening on without waiting, then the first ranges of a file
@@ -101,6 +115,10 @@ public:
     bool poll(bool prefetch = false);
     // Waits for the opening. False when the file is unreadable or on an abort.
     bool waitReady();
+
+    // Player thread, once open and with the key: songLevel() of the file. The
+    // reader goes back to the start of the music.
+    int32_t level();
 
     // Ends pending and future reads: the track was cancelled.
     void abort();

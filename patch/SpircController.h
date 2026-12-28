@@ -93,6 +93,7 @@ private:
     // The last track ended and nothing follows it.
     bool queueOver = false;
     bool issueShown = false;
+    bool signedOut = false;
     struct PendingStart {
         TrackInfo info;
         bool hasInfo;
@@ -180,6 +181,8 @@ public:
      * died, and that answer never comes: the track then never started.
      */
     void reloadAfterReconnect();
+    // Spotify refuses the login: no song loads from now on, and the app says so.
+    void signOut();
 
     /** 
      * @brief Pauses / Plays current song

@@ -4,12 +4,38 @@
 #define SPOTIVITA_PLAYER_SUPPORT_H
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
 
 namespace spotivita {
+
+// ---- Loudness ---------------------------------------------------------------
+
+// The gain and the peak of the song, two floats, start here in its file.
+constexpr size_t kLoudnessOffset = 144;
+constexpr size_t kLoudnessBytes = 8;
+// kFullLevel leaves the samples as they are.
+constexpr int32_t kFullLevel = 1 << 15;
+
+// What to multiply the samples by. Never more than kFullLevel: a quiet song
+// made louder would clip, or need a limiter.
+inline int32_t songLevel(const uint8_t (&bytes)[kLoudnessBytes]) {
+    float gain, peak;   // little endian, as the console and the PC are
+    memcpy(&gain, bytes, sizeof(gain));
+    memcpy(&peak, bytes + sizeof(gain), sizeof(peak));
+    if (!std::isfinite(gain) || std::fabs(gain) > 40 || !std::isfinite(peak) || peak <= 0) return kFullLevel;
+    const float factor = std::min({std::pow(10.0f, gain / 20), 1 / peak, 1.0f});
+    return static_cast<int32_t>(std::lround(factor * kFullLevel));
+}
+
+inline void setLevel(int16_t *samples, size_t count, int32_t level) {
+    for (size_t i = 0; i < count; i++) samples[i] = static_cast<int16_t>((samples[i] * level) >> 15);
+}
 
 // ---- Audio key refusals ----------------------------------------------------
 
@@ -54,6 +80,12 @@ enum class QueueWindow { Whole, More, Last };
 
 inline bool continueInApp(QueueWindow window, bool repeatQueue) {
     return window == QueueWindow::More || (window == QueueWindow::Last && repeatQueue);
+}
+
+// Status of an answer that a server gives while it is overloaded or broken: the
+// same question may bring the song a moment later.
+constexpr bool statusMayPass(int status) {
+    return status == 429 || (status >= 500 && status < 600);
 }
 
 constexpr uint32_t kPcmBytesPerSecond = 44100 * 2 * 2;   // s16 stereo at 44.1 kHz
@@ -132,6 +164,7 @@ struct PlaybackIssue {
         Unavailable,      // this track has no playable file: skipped
         StreamFailed,     // this track could not be decoded: skipped
         TooManyFailures,  // several tracks in a row failed: stopped
+        SignedOut,        // the login is refused: nothing more can load
     };
     Kind kind = Kind::None;
     uint16_t code = 0;        // key error code, kKeyTimeoutCode for a timeout
@@ -166,6 +199,8 @@ inline std::string issueMessage(const PlaybackIssue &issue) {
                               : "This song could not be played.";
     case PlaybackIssue::Kind::TooManyFailures:
         return "Several songs in a row could not be played. Playback stopped.";
+    case PlaybackIssue::Kind::SignedOut:
+        return "Spotify refused to sign in again. Close Spotivita, then open it to sign in.";
     }
     return "";
 }

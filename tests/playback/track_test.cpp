@@ -17,7 +17,8 @@ namespace {
 
 struct Silence : AudioSink {
     Silence() { softwareVolumeControl = false; }
-    void feedPCMFrames(const uint8_t *, size_t) override {}
+    std::atomic<int> sample{0};   // the first one of the last block
+    void feedPCMFrames(const uint8_t *pcm, size_t) override { sample = pcm[0] | pcm[1] << 8; }
 };
 
 // A song in the catalogue.
@@ -39,7 +40,8 @@ struct Song {
 struct Vita {
     Song song;
     std::shared_ptr<MercuryManager> link = std::make_shared<MercuryManager>();
-    Player player{link, std::make_shared<Silence>()};
+    std::shared_ptr<Silence> sink = std::make_shared<Silence>();
+    Player player{link, sink};
     int started = 0, ended = 0, advanced = 0, unplayable = 0;
     std::vector<spotivita::TrackFailure> failures;
 
@@ -280,6 +282,66 @@ void theNextSongIsPreparedEarlyWithoutItsKey() {
     CHECK_EQ(vita.started, 3);
 }
 
+void aLostAnswerAboutASongIsAskedForAgain() {
+    Vita vita;
+    auto wait = [&](int seconds) {
+        for (int i = 0; i < seconds * 10; i++) vita.link->pass(100);
+    };
+    vita.load(1);
+    vita.link->silent = true;   // the Wi-Fi, for everything
+    wait(12);
+    CHECK_EQ(vita.link->metadataAsked, 1);
+    vita.link->silent = false;
+    vita.load(1);
+    wait(7);
+    CHECK_EQ(vita.link->metadataAsked, 2);
+    wait(2);
+    CHECK_EQ(vita.link->metadataAsked, 3);
+    vita.link->answerMetadata();
+    vita.link->giveKeys();
+    CHECK_EQ(vita.started, 1);
+    wait(20);
+    CHECK_EQ(vita.link->metadataAsked, 3);
+    CHECK(vita.failures.empty());
+
+    vita.load(2);
+    wait(18);
+    CHECK_EQ(vita.link->metadataAsked, 5);
+    CHECK_EQ(vita.failures.size(), 1u);
+    CHECK(vita.failures.back().kind == spotivita::TrackFailureKind::StreamFailed);
+}
+
+void theStatusOfTheAnswerCounts() {
+    Vita vita;
+    vita.load(1);
+    vita.link->answerMetadata(429);
+    CHECK(vita.failures.empty());
+    CHECK_EQ(vita.link->metadataAsked, 1);   // not at once
+    vita.link->pass(1000);
+    CHECK_EQ(vita.link->metadataAsked, 2);
+    vita.link->answerMetadata(503);
+    vita.link->pass(1000);
+    CHECK_EQ(vita.link->metadataAsked, 2);
+    vita.link->pass(2000);
+    vita.link->answerMetadata();
+    CHECK(vita.link->keyWanted());
+    CHECK(vita.failures.empty());
+
+    vita.load(2);
+    for (int i = 0; i < 5; i++) {
+        vita.link->answerMetadata(500);
+        vita.link->pass(3000);
+    }
+    CHECK_EQ(vita.link->metadataAsked, 3 + 3);
+    CHECK(vita.failures.size() == 1 && vita.failures.back().kind == spotivita::TrackFailureKind::StreamFailed);
+
+    vita.load(3);
+    vita.link->answerMetadata(404);
+    vita.link->pass(9000);
+    CHECK_EQ(vita.link->metadataAsked, 6 + 1);
+    CHECK(vita.failures.size() == 2 && vita.failures.back().kind == spotivita::TrackFailureKind::Unavailable);
+}
+
 spotivita::SongFiles listed() {
     spotivita::SongFiles song;
     song.name = "From a list";
@@ -383,6 +445,21 @@ void oldFileIdsAreAskedForAgain() {
     CHECK_EQ(vita.link->metadataAsked, 3);
 }
 
+void aLoudSongIsLoweredWhenAsked() {
+    Vita vita;
+    vita.play(1);
+    ChunkedAudioStream::last->level = spotivita::kFullLevel / 2;
+    auto heard = [&]() {
+        ChunkedAudioStream::decodeMs = 1;
+        CHECK(vita.until([]() { return ChunkedAudioStream::decodeMs == 0; }));
+        return vita.sink->sample.load();
+    };
+    CHECK_EQ(heard(), 0x2020);
+    configMan->levelLoudness = true;
+    CHECK_EQ(heard(), 0x1010);
+    configMan->levelLoudness = false;
+}
+
 }  // namespace
 
 int main() {
@@ -395,9 +472,12 @@ int main() {
         aRefusedKeyIsAskedTwiceAndNoMore,
         aKeyRefusedAheadIsNotAskedAgain,
         theNextSongIsPreparedEarlyWithoutItsKey,
+        aLostAnswerAboutASongIsAskedForAgain,
+        theStatusOfTheAnswerCounts,
         aSongOfAListStartsWithoutAQuestion,
         aSongPlayedAgainAsksNothing,
         oldFileIdsAreAskedForAgain,
+        aLoudSongIsLoweredWhenAsked,
     };
     for (auto test : tests) test();
     return check_report("track_test", sizeof(tests) / sizeof(tests[0]));

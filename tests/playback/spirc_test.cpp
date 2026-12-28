@@ -471,6 +471,34 @@ void theAccountHearsTheLastWordOnly() {
     CHECK(!Wire::sent.device_state.is_active);
 }
 
+void aRefusedLoginLetsTheSongEndAndIsTold() {
+    Vita vita(3);
+    spotivita::PlaybackIssue shown;
+    vita.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &issue) { shown = issue; };
+    vita.spirc.signOut();
+    CHECK(!shown.message.empty() && !shown.stopped);
+    CHECK(vita.plays(0));
+    vita.spirc.playToggle();
+    vita.spirc.playToggle();
+    CHECK(vita.plays(0));
+    CHECK(!shown.message.empty());
+    vita.spirc.nextSong();
+    vita.link->pass();
+    CHECK(shown.stopped && vita.screenPaused);
+    CHECK_EQ(vita.player->loads, 1);
+    vita.spirc.playToggle();   // it does not wait for a song that cannot come
+    vita.link->pass();
+    CHECK(vita.screenPaused);
+    CHECK_EQ(vita.player->loads, 1);
+
+    Vita waits(3);
+    waits.spirc.playbackIssue = [&](const spotivita::PlaybackIssue &issue) { shown = issue; };
+    waits.spirc.nextSong();
+    shown = {};
+    waits.spirc.signOut();
+    CHECK(shown.stopped && waits.screenPaused);
+}
+
 }  // namespace
 
 int main() {
@@ -483,7 +511,7 @@ int main() {
                                whatIsPressedWhileASkipWaitsHolds, aSongThatEndsAsAButtonIsPressed,
                                aListSentBeforeAnySongPlays, bareFramesChangeNothing,
                                theSameSongPressedAgainGoesOnLoading, previousOnTheFirstSongAsItLoads,
-                               theAccountHearsTheLastWordOnly};
+                               theAccountHearsTheLastWordOnly, aRefusedLoginLetsTheSongEndAndIsTold};
     for (auto test : tests) test();
     return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

@@ -32,7 +32,8 @@
 #define SERVER_PORT_MAX 65535 // Max usable tcp port
 #define SERVER_PORT_MIN 1024 // 0-1024 services ports
 
-typedef std::function<void(std::shared_ptr<LoginBlob>)> authCallback;
+// Spotivita: false when this login is not taken, and the phone is told.
+typedef std::function<bool(std::shared_ptr<LoginBlob>)> authCallback;
 
 #ifdef VITA
 // Shows or hides the console in the phones' device list. On from
@@ -49,7 +50,7 @@ private:
     authCallback gotBlobCallback;
     void startServer();
     std::string buildJsonInfo();
-    void handleAddUser(std::map<std::string, std::string>& queryMap);
+    bool handleAddUser(std::map<std::string, std::string>& queryMap);
     void registerZeroconf();
     std::string getParameterFromUrlEncoded(std::string data, std::string param);
 public:

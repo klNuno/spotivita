@@ -233,7 +233,7 @@ void *zeroconf_main(void *arg) {
     GUI *gui = static_cast<GUI *>(arg);
     httpServer = std::make_shared<bell::HTTPServer>(2137);
     zeroconfAuth = std::make_shared<ZeroconfAuthenticator>(
-        [gui](std::shared_ptr<LoginBlob> b) { begin_login(gui, std::move(b), false); }, httpServer);
+        [gui](std::shared_ptr<LoginBlob> b) { return begin_login(gui, std::move(b), false); }, httpServer);
     zeroconfAuth->registerHandlers();
     httpServer->listen();  // blocks, serving HTTP until the process exits
     return nullptr;
@@ -465,6 +465,9 @@ void wire_gui_controls(GUI *gui) {
             spircController->reloadAfterReconnect();
         }, spircController.get());
     };
+    mercuryManager->loginRefused = []() {
+        mercuryManager->runLater(0, [] { spircController->signOut(); }, spircController.get());
+    };
 }
 
 // Spotify retired the keymaster Mercury token endpoint (it now answers
@@ -631,6 +634,17 @@ void load_config(GUI *gui) {
             });
         } else {
             apply();
+        }
+    };
+    gui->level_loudness = configMan->levelLoudness.load();
+    gui->loudnessCallback = [gui](bool on) {
+        gui->level_loudness = on;
+        // Heard at once; saved on the cspot thread, which saves the volume.
+        configMan->levelLoudness = on;
+        if (gui->cspot_started) {
+            queue_cspot([] { configMan->save(); });
+        } else {
+            configMan->save();
         }
     };
 }

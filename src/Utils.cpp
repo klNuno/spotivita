@@ -25,6 +25,7 @@
 #include <Logger.h>
 #include "CliFile.h"
 #include "Config.h"
+#include "HttpRetry.h"
 
 bool loopback_mode() {
     static int cached = -1;
@@ -118,6 +119,22 @@ class SessionPool {
 };
 SessionPool apiSessions;
 SessionPool imageSessions;   // the covers' hosts keep their connections
+
+// The TLS sessions of every handle: a new connection to a known host skips the
+// certificates, also after Session::close(). Connections stay with their handle.
+CURLSH *sharedTls() {
+    static std::mutex locks[CURL_LOCK_DATA_LAST];
+    static CURLSH *share = [] {
+        CURLSH *made = curl_share_init();
+        curl_lock_function lock = [](CURL *, curl_lock_data data, curl_lock_access, void *) { locks[data].lock(); };
+        curl_unlock_function unlock = [](CURL *, curl_lock_data data, void *) { locks[data].unlock(); };
+        curl_share_setopt(made, CURLSHOPT_LOCKFUNC, lock);
+        curl_share_setopt(made, CURLSHOPT_UNLOCKFUNC, unlock);
+        curl_share_setopt(made, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+        return made;
+    }();
+    return share;
+}
 }  // namespace
 
 void curl_apply_tls(void *handle) {
@@ -128,6 +145,7 @@ void curl_apply_tls(void *handle) {
     curl_easy_setopt(h, CURLOPT_CAINFO, nullptr);
     curl_easy_setopt(h, CURLOPT_SSL_CTX_FUNCTION, useTrustedRoots);
     curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+    curl_easy_setopt(h, CURLOPT_SHARE, sharedTls());
 }
 
 namespace {
@@ -153,10 +171,11 @@ struct Response {
 
 // Reset the options, keeping connections alive for a worker's next request.
 // Never log a URL, header or response body. All three can contain credentials.
-int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes, long *status, const Headers &headers,
-            const char *method, const std::string *body, bool requireOK, bool compressed = true) {
+int requestOnce(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes, long *status,
+                curl_off_t *retryAfterS, const Headers &headers, const char *method, const std::string *body,
+                bool requireOK, bool compressed) {
     *bytes = nullptr;
-    if (status) *status = 0;
+    *status = 0;
     session->prepare(maxIdleS);
     CURL *handle = session->handle;
     if (!handle) return 0;
@@ -196,6 +215,7 @@ int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes,
     session->answeredAt = time(nullptr);
     long code = 0;
     curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &code);
+    curl_easy_getinfo(handle, CURLINFO_RETRY_AFTER, retryAfterS);
 #ifdef SPOTIVITA_DEVKIT
     // The host alone: the rest of a URL can hold a name or a token.
     double name = 0, tcp = 0, tls = 0, first = 0, all = 0;
@@ -214,19 +234,41 @@ int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes,
               static_cast<int>(name * 1000), static_cast<int>(tcp * 1000), static_cast<int>(tls * 1000),
               static_cast<int>(first * 1000), static_cast<int>(all * 1000));
 #endif
-    if (status) *status = code;
+    *status = code;
     if (requireOK && code != 200) return 0;
     *bytes = std::exchange(response.data, nullptr);
     return static_cast<int>(response.size);
+}
+
+// `reads`: it changes nothing over there, and can be sent twice.
+int request(Session *session, time_t maxIdleS, const char *url, uint8_t **bytes, long *status, const Headers &headers,
+            const char *method, const std::string *body, bool reads, bool requireOK, bool compressed = true) {
+    long code = 0;
+    curl_off_t retryAfterS = 0;
+    auto ask = [&] {
+        return requestOnce(session, maxIdleS, url, bytes, &code, &retryAfterS, headers, method, body, requireOK,
+                           compressed);
+    };
+    int size = ask();
+    const int64_t pauseMs = reads ? http_retry_ms(code, retryAfterS) : -1;
+    if (pauseMs >= 0) {
+        CSPOT_LOG(info, "HTTP %ld, asking again in %d ms", code, static_cast<int>(pauseMs));
+        free(*bytes);
+        sceKernelDelayThread(static_cast<SceUInt>(pauseMs * 1000));
+        size = ask();
+    }
+    if (status) *status = code;
+    return size;
 }
 }  // namespace
 
 int download(const char *url, uint8_t **bytes, const char *method, std::string postData,
              Headers headers, long *status) {
     Session session = apiSessions.take();
-    const time_t maxIdle = strcmp(method, "GET") == 0 ? MAX_IDLE_S : MAX_COMMAND_IDLE_S;
-    auto *body = postData.empty() && strcmp(method, "GET") == 0 ? nullptr : &postData;
-    int size = request(&session, maxIdle, url, bytes, status, headers, method, body, false);
+    const bool reads = strcmp(method, "GET") == 0;
+    auto *body = postData.empty() && reads ? nullptr : &postData;
+    const time_t maxIdle = reads ? MAX_IDLE_S : MAX_COMMAND_IDLE_S;
+    int size = request(&session, maxIdle, url, bytes, status, headers, method, body, reads, false);
     apiSessions.give(session);
     return size;
 }
@@ -238,12 +280,12 @@ int spclient_get(const char *url, const std::string &bearer, uint8_t **bytes, lo
     if (!bearer.empty()) fields.push_back("Authorization: Bearer " + bearer);
     if (accept) fields.push_back(std::string("Accept: ") + accept);
     if (body && contentType) fields.push_back(std::string("Content-Type: ") + contentType);
-    return request(&session, MAX_IDLE_S, url, bytes, status, fields, body ? "POST" : "GET", body, true);
+    return request(&session, MAX_IDLE_S, url, bytes, status, fields, body ? "POST" : "GET", body, true, true);
 }
 
 int image_get(const char *url, uint8_t **bytes) {
     Session session = imageSessions.take();
-    int size = request(&session, MAX_IDLE_S, url, bytes, nullptr, {}, "GET", nullptr, true, false);
+    int size = request(&session, MAX_IDLE_S, url, bytes, nullptr, {}, "GET", nullptr, true, true, false);
     imageSessions.give(session);
     return size;
 }

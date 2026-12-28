@@ -1,12 +1,18 @@
 #include "ChunkedByteStream.h"
 #include <unistd.h>
 #include <algorithm>
+#include "PlayerSupport.h"
 
 // Requests per range before giving up on it, and link losses: a weak Wi-Fi that
 // comes and goes must not end the song, an access point that hangs up on this
 // range must not keep the console signing in.
 #define CHUNK_RETRIES 4
 #define CHUNK_LINK_LOSSES 8
+// The music starts there, after a header of Spotify.
+#define MUSIC_OFFSET 167
+// Pause after a first refusal, twice as long after each next one.
+#define CHUNK_PAUSE_MS 500
+#define CHUNK_LONGEST_PAUSE_MS 2000
 // A request can stay unanswered. MercuryManager notices a dead link and fails
 // its chunks, so this only covers an answer lost on a live link: it
 // counts from the last audio packet for any range, even of the song before. A
@@ -23,6 +29,8 @@
 // a Vorbis reader that does not know how long the song is looks for it there.
 #define HEADER_BYTES 0x10000
 #define TAIL_BYTES 0x4000
+// How far a guess at the place of a time in the file is taken to miss.
+#define START_MARGIN 0x8000
 
 // Ranges kept ahead of the reader: 16 MB, nearly 7 minutes at 320 kb/s, so a
 // song is whole in memory seconds after it starts. The console's Wi-Fi can take
@@ -37,7 +45,7 @@
 
 ChunkedByteStream::ChunkedByteStream(std::shared_ptr<MercuryManager> manager) {
     this->mercuryManager = manager;
-    this->pos = 167; // spotify header size
+    this->pos = MUSIC_OFFSET;
 }
 
 void ChunkedByteStream::setKey(const std::vector<uint8_t> &key) {
@@ -83,7 +91,14 @@ void ChunkedByteStream::askHeader() {
 }
 
 bool ChunkedByteStream::Attempts::again(const AudioChunk &chunk) {
-    return chunk.linkLost ? ++cut < CHUNK_LINK_LOSSES : ++failed < CHUNK_RETRIES;
+    if (chunk.linkLost) return ++cut < CHUNK_LINK_LOSSES;
+    failed++;
+    // Not one whose answer was lost: nobody refused it, and time has passed.
+    if (chunk.isFailed) {
+        const uint32_t pause = failed > 2 ? CHUNK_LONGEST_PAUSE_MS : CHUNK_PAUSE_MS * failed;
+        retryAtMs = MercuryManager::monotonicMs() + pause;
+    }
+    return failed < CHUNK_RETRIES;
 }
 
 // Upstream waited here, on the cspot thread, for the first answer: every
@@ -115,24 +130,41 @@ void ChunkedByteStream::advanceOpen() {
                 end->keepInMemory = true;
                 chunks.push_back(end);
             }
-            // The rest of the first chunk; the first range already has its start.
-            chunks.push_back(mercuryManager->fetchAudioChunk(fileId, audioKey, HEADER_BYTES / 4, AUDIO_CHUNK_SIZE / 4));
+            askStart();
         }
         header->keepInMemory = true;
         header = nullptr;
         state = State::Ready;
         return;
     }
-    if (header->isFailed || stalled()) {
+    if (headerLost || header->isFailed || stalled()) {
         // A reconnect fails the header chunk too: ask again on the new link.
-        if (!headerAttempts.again(*header)) {
+        if (!headerLost && !headerAttempts.again(*header)) {
             BELL_LOG(error, "cspot", "Header chunk kept failing, no file size");
             state = State::Failed;
             return;
         }
+        headerLost = headerAttempts.mustWait();
+        if (headerLost) return;
         BELL_LOG(error, "cspot", "Header chunk failed or timed out, retrying");
         askHeader();
     }
+}
+
+// The range the music starts in, and the one next to it when the guess is close.
+void ChunkedByteStream::askStart() {
+    const auto ask = [this](size_t index) {
+        if (index > 0) requestChunk(index);
+        // The rest of the first chunk; the first range already has its start.
+        else chunks.push_back(mercuryManager->fetchAudioChunk(fileId, audioKey, HEADER_BYTES / 4, AUDIO_CHUNK_SIZE / 4));
+    };
+    uint64_t at = 0;
+    if (durationMs > 0) at = std::min<uint64_t>(uint64_t{fileSize} * startMs / durationMs, fileSize - 1);
+    const size_t index = at / AUDIO_CHUNK_SIZE;
+    const size_t inside = at % AUDIO_CHUNK_SIZE;
+    ask(index);
+    if (index > 0 && inside < START_MARGIN) ask(index - 1);
+    else if (inside >= AUDIO_CHUNK_SIZE - START_MARGIN && (index + 1) * AUDIO_CHUNK_SIZE < fileSize) ask(index + 1);
 }
 
 void ChunkedByteStream::open() {
@@ -213,7 +245,6 @@ void ChunkedByteStream::dropFarChunks() {
     const size_t farthest = pos + (AHEAD_CHUNKS + 1) * AUDIO_CHUNK_SIZE;
     chunks.erase(std::remove_if(chunks.begin(), chunks.end(),
                                 [&](const std::shared_ptr<AudioChunk> &chunk) {
-                                    if (chunk->isFailed) return true;
                                     return !whole && !chunk->keepInMemory &&
                                            (chunk->endPosition <= pos || chunk->startPosition > farthest);
                                 }),
@@ -222,6 +253,13 @@ void ChunkedByteStream::dropFarChunks() {
 
 void ChunkedByteStream::loadAhead(size_t count) {
     if (!mercuryManager->isConnected()) return;
+    const auto isFailed = [](const std::shared_ptr<AudioChunk> &chunk) { return chunk->isFailed.load(); };
+    const auto failed = std::find_if(chunks.begin(), chunks.end(), isFailed);
+    if (failed != chunks.end()) {
+        aheadAttempts.again(**failed);   // no limit here: the reader has its own
+        chunks.erase(std::remove_if(failed, chunks.end(), isFailed), chunks.end());
+    }
+    if (aheadAttempts.mustWait()) return;
     const size_t current = pos / AUDIO_CHUNK_SIZE;
     const size_t last = std::min((fileSize - 1) / AUDIO_CHUNK_SIZE, current + count);
     int inFlight = 0;
@@ -236,7 +274,10 @@ void ChunkedByteStream::loadAhead(size_t count) {
             chunk = requestChunk(next);
         }
         if (!chunk->isLoaded) inFlight++;
-        else if (next == aheadFrom) aheadFrom++;
+        else if (next == aheadFrom) {
+            aheadFrom++;
+            aheadAttempts.failed = aheadAttempts.cut = 0;
+        }
     }
     if (next > last) {
         filling = false;
@@ -274,6 +315,7 @@ size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
             BELL_LOG(error, "cspot", "Chunk at %d failed or timed out, requesting it again", static_cast<int>(pos));
             drop(chunk);
             if (!attempts.again(*chunk)) break;
+            while (!aborted && attempts.mustWait()) usleep(CHUNK_WAIT_SLICE_MS * 1000);
             continue;
         }
 
@@ -293,6 +335,14 @@ size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
         lostChunk = true;
     }
     return 0;
+}
+
+int32_t ChunkedByteStream::level() {
+    uint8_t bytes[spotivita::kLoudnessBytes];
+    seek(spotivita::kLoudnessOffset);
+    const size_t got = read(bytes, sizeof(bytes));   // both in the first range
+    seek(MUSIC_OFFSET);
+    return got == sizeof(bytes) ? spotivita::songLevel(bytes) : spotivita::kFullLevel;
 }
 
 void ChunkedByteStream::seek(size_t nbytes) {
