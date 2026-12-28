@@ -173,6 +173,11 @@ replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
            SpotifyTrack.h)
 # Which accounts a country restriction is about.
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/protobuf
+# The setting of the same loudness for every song.
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
+           ConfigJSON.cpp)
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           ConfigJSON.h)
            metadata.proto
            metadata.options)
 # Why an answer is empty: no such song, or a server to ask again.

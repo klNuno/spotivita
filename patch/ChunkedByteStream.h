@@ -116,6 +116,10 @@ public:
     // Waits for the opening. False when the file is unreadable or on an abort.
     bool waitReady();
 
+    // Player thread, once open and with the key: songLevel() of the file. The
+    // reader goes back to the start of the music.
+    int32_t level();
+
     // Ends pending and future reads: the track was cancelled.
     void abort();
     // A range kept failing: the bytes read so far are not the whole file.

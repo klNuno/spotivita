@@ -639,6 +639,17 @@ void load_config(GUI *gui) {
 }
 
 // The credentials an earlier login saved, or nullptr.
+    gui->level_loudness = configMan->levelLoudness.load();
+    gui->loudnessCallback = [gui](bool on) {
+        gui->level_loudness = on;
+        // Heard at once; saved on the cspot thread, which saves the volume.
+        configMan->levelLoudness = on;
+        if (gui->cspot_started) {
+            queue_cspot([] { configMan->save(); });
+        } else {
+            configMan->save();
+        }
+    };
 std::shared_ptr<LoginBlob> load_saved_login() {
     std::string json;
     file->readFile(CREDENTIALS_FILE_NAME, json);

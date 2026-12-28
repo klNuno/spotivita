@@ -1,12 +1,15 @@
 #include "ChunkedByteStream.h"
 #include <unistd.h>
 #include <algorithm>
+#include "PlayerSupport.h"
 
 // Requests per range before giving up on it, and link losses: a weak Wi-Fi that
 // comes and goes must not end the song, an access point that hangs up on this
 // range must not keep the console signing in.
 #define CHUNK_RETRIES 4
 #define CHUNK_LINK_LOSSES 8
+// The music starts there, after a header of Spotify.
+#define MUSIC_OFFSET 167
 // Pause after a first refusal, twice as long after each next one.
 #define CHUNK_PAUSE_MS 500
 #define CHUNK_LONGEST_PAUSE_MS 2000
@@ -42,7 +45,7 @@
 
 ChunkedByteStream::ChunkedByteStream(std::shared_ptr<MercuryManager> manager) {
     this->mercuryManager = manager;
-    this->pos = 167; // spotify header size
+    this->pos = MUSIC_OFFSET;
 }
 
 void ChunkedByteStream::setKey(const std::vector<uint8_t> &key) {
@@ -332,6 +335,14 @@ size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
         lostChunk = true;
     }
     return 0;
+}
+
+int32_t ChunkedByteStream::level() {
+    uint8_t bytes[spotivita::kLoudnessBytes];
+    seek(spotivita::kLoudnessOffset);
+    const size_t got = read(bytes, sizeof(bytes));   // both in the first range
+    seek(MUSIC_OFFSET);
+    return got == sizeof(bytes) ? spotivita::songLevel(bytes) : spotivita::kFullLevel;
 }
 
 void ChunkedByteStream::seek(size_t nbytes) {

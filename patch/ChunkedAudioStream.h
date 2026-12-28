@@ -10,6 +10,7 @@
 #include "MercuryManager.h"
 #include "platform/WrappedSemaphore.h"
 #include "ChunkedByteStream.h"
+#include "PlayerSupport.h"
 
 #define SPOTIFY_HEADER_SIZE 167
 typedef std::function<void(uint8_t *, size_t)> pcmDataCallback;
@@ -59,6 +60,8 @@ public:
     ~ChunkedAudioStream();
     std::shared_ptr<ChunkedByteStream> byteStream;
 
+    // Player thread: see ChunkedByteStream::level().
+    int32_t level = spotivita::kFullLevel;
     // Player thread: each decoded block, and right before a seek runs.
     pcmDataCallback pcmCallback;
     std::function<void(uint32_t)> seekCallback;

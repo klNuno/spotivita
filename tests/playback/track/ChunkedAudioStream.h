@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "MercuryManager.h"
+#include "PlayerSupport.h"
 
 enum class StreamEnd : uint8_t { None, Finished, OpenFailed, DecodeFailed };
 
@@ -30,6 +31,7 @@ struct ChunkedAudioStream {
 
     const std::vector<uint8_t> file;
     std::shared_ptr<ChunkedByteStream> byteStream = std::make_shared<ChunkedByteStream>();
+    std::atomic<int32_t> level{spotivita::kFullLevel};
     std::function<void(uint8_t *, size_t)> pcmCallback;
     std::function<void(uint32_t)> seekCallback;
 
@@ -47,7 +49,7 @@ struct ChunkedAudioStream {
             const int bytesPerMs = 176;
             if (decodeMs > 0) {
                 const int ms = std::min<int>(decodeMs, static_cast<int>(length) / bytesPerMs);
-                std::fill(pcm, pcm + length, 0);
+                std::fill(pcm, pcm + length, 0x20);   // samples of 0x2020
                 pcmCallback(pcm, ms * bytesPerMs);
                 decodeMs -= ms;
                 continue;

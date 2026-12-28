@@ -76,6 +76,9 @@ class GUI {
     // Audio quality in kb/s (96, 160 or 320), saved in the cspot config.
     std::atomic<int> quality_kbps{320};
     std::function<void(int)> qualityCallback = [](int) {};
+    // The same loudness for every song, saved there too.
+    std::atomic<bool> level_loudness{false};
+    std::function<void(bool)> loudnessCallback = [](bool) {};
 
     Clock clock;
 

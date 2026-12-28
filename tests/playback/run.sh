@@ -41,7 +41,7 @@ build_and_run player_model_test "${strict[@]}" -Itests/playback/stubs tests/play
 # the crypto and the Vita queue: a copy, since they include each other by name.
 src="$out/cspot"
 mkdir -p "$src/platform"
-cp patch/AudioChunk.* patch/AudioChunkManager.* patch/ChunkedByteStream.* patch/bell/Task.h \
+cp patch/AudioChunk.* patch/AudioChunkManager.* patch/ChunkedByteStream.* patch/PlayerSupport.h patch/bell/Task.h \
    patch/bell/WrappedSemaphore.cpp cspot/cspot/include/Utils.h cspot/cspot/src/Utils.cpp \
    cspot/cspot/bell/include/ByteStream.h tests/playback/stubs/*.h "$src/"
 cp cspot/cspot/bell/include/platform/WrappedSemaphore.h "$src/platform/"

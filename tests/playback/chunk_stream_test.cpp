@@ -663,6 +663,20 @@ void aStartInTheMiddleAsksForItsPlaceFirst() {
     CHECK(asked(50000, 0) == Starts{0x10000});
 }
 
+void theLevelOfTheSongComesFromItsHeader() {
+    auto plain = song(2 * kChunk);
+    const float gain = -6.0206f, peak = 1;
+    memcpy(plain.data() + 144, &gain, 4);
+    memcpy(plain.data() + 148, &peak, 4);
+    auto ap = std::make_shared<MercuryManager>(plain);
+    ap->delayMs = 30;
+    auto stream = openStream(ap);
+    CHECK(stream->waitReady());
+    CHECK_EQ(stream->level(), 1 << 14);
+    CHECK(matches(readAll(stream.get()), plain, 167));
+    CHECK_EQ(ap->requests().size(), 4u);   // the header, its end, and two ranges
+}
+
 void aSilentWifiIsNotALostAnswer() {
     auto plain = song(2 * kChunk);
     auto ap = std::make_shared<MercuryManager>(plain);
@@ -725,5 +739,6 @@ int main() {
     refusedRangesWaitBetweenAttempts();
     MercuryManager::clockSpeed = 1;
     aStartInTheMiddleAsksForItsPlaceFirst();
-    return check_report("chunk stream", 22);
+    theLevelOfTheSongComesFromItsHeader();
+    return check_report("chunk stream", 23);
 }

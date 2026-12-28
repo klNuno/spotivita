@@ -4,6 +4,8 @@
 // the app shows, and the bookkeeping that keeps their threads apart.
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <thread>  // NOLINT
@@ -366,9 +368,38 @@ void trackSlotsThreads() {
     CHECK_EQ(slots.latestId(), static_cast<uint32_t>(loads));
 }
 
+void loudness() {
+    tests++;
+    auto level = [](float gain, float peak) {
+        uint8_t bytes[8];
+        memcpy(bytes, &gain, 4);
+        memcpy(bytes + 4, &peak, 4);
+        return spotivita::songLevel(bytes);
+    };
+    const int32_t full = spotivita::kFullLevel;
+    CHECK_EQ(level(0, 1), full);
+    CHECK_EQ(level(-20, 1), full / 10 + 1);   // rounded
+    CHECK_EQ(level(6, 0.1f), full);           // never louder
+    CHECK_EQ(level(6, 2), full / 2);          // its peaks do not clip
+    CHECK_EQ(level(-20, 2), full / 10 + 1);
+    // Not a gain: a damaged header.
+    CHECK_EQ(level(NAN, 1), full);
+    CHECK_EQ(level(-10, NAN), full);
+    CHECK_EQ(level(-10, 0), full);
+    CHECK_EQ(level(-INFINITY, 1), full);
+    CHECK_EQ(level(-41, 1), full);
+
+    int16_t samples[] = {32767, -32768, 100, -100, 0};
+    spotivita::setLevel(samples, 5, full);
+    CHECK(samples[0] == 32767 && samples[1] == -32768);
+    spotivita::setLevel(samples, 5, full / 2);
+    CHECK(samples[0] == 16383 && samples[1] == -16384 && samples[2] == 50 && samples[3] == -50 && samples[4] == 0);
+}
+
 }  // namespace
 
 int main() {
+    loudness();
     keyRetries();
     seekAfterTheDecoder();
     preloadTime();

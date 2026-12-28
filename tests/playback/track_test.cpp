@@ -17,7 +17,8 @@ namespace {
 
 struct Silence : AudioSink {
     Silence() { softwareVolumeControl = false; }
-    void feedPCMFrames(const uint8_t *, size_t) override {}
+    std::atomic<int> sample{0};   // the first one of the last block
+    void feedPCMFrames(const uint8_t *pcm, size_t) override { sample = pcm[0] | pcm[1] << 8; }
 };
 
 // A song in the catalogue.
@@ -39,7 +40,8 @@ struct Song {
 struct Vita {
     Song song;
     std::shared_ptr<MercuryManager> link = std::make_shared<MercuryManager>();
-    Player player{link, std::make_shared<Silence>()};
+    std::shared_ptr<Silence> sink = std::make_shared<Silence>();
+    Player player{link, sink};
     int started = 0, ended = 0, advanced = 0, unplayable = 0;
     std::vector<spotivita::TrackFailure> failures;
 
@@ -443,6 +445,21 @@ void oldFileIdsAreAskedForAgain() {
     CHECK_EQ(vita.link->metadataAsked, 3);
 }
 
+void aLoudSongIsLoweredWhenAsked() {
+    Vita vita;
+    vita.play(1);
+    ChunkedAudioStream::last->level = spotivita::kFullLevel / 2;
+    auto heard = [&]() {
+        ChunkedAudioStream::decodeMs = 1;
+        CHECK(vita.until([]() { return ChunkedAudioStream::decodeMs == 0; }));
+        return vita.sink->sample.load();
+    };
+    CHECK_EQ(heard(), 0x2020);
+    configMan->levelLoudness = true;
+    CHECK_EQ(heard(), 0x1010);
+    configMan->levelLoudness = false;
+}
+
 }  // namespace
 
 int main() {
@@ -460,6 +477,7 @@ int main() {
         aSongOfAListStartsWithoutAQuestion,
         aSongPlayedAgainAsksNothing,
         oldFileIdsAreAskedForAgain,
+        aLoudSongIsLoweredWhenAsked,
     };
     for (auto test : tests) test();
     return check_report("track_test", sizeof(tests) / sizeof(tests[0]));
