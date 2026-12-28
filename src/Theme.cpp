@@ -1,6 +1,7 @@
 #include "Theme.h"
-#include <cstdio>
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include "Frames.h"
 #include "Utils.h"
 #include "Widgets.h"
@@ -8,51 +9,96 @@
 namespace Theme {
 namespace {
 constexpr char path[] = "ux0:data/cspot/aero";
-vita2d_texture *wallpaper = nullptr;
-vita2d_texture *material = nullptr;
+vita2d_texture *sky = nullptr;
+vita2d_texture *atlas = nullptr;
 bool enabled = false;
+bool wanted = false;
 
-void apply(bool useGlass) {
-    if (useGlass && !wallpaper) {
-        int w, h;
-        LoadTextureFromFile("app0:aero.jpg", &wallpaper, &w, &h);
-    }
-    if (useGlass && !material) {
-        int w, h;
-        LoadTextureFromFile("app0:glass.png", &material, &w, &h);
-    }
-    enabled = useGlass && wallpaper && material;
-    COL_GREENV = enabled ? IM_COL32(185, 255, 74, 255) : IM_COL32(30, 215, 96, 255);
-    COL_GREY = enabled ? IM_COL32(201, 237, 255, 255) : IM_COL32(179, 179, 179, 255);
-    COL_CARD = enabled ? IM_COL32(25, 72, 131, 224) : IM_COL32(40, 40, 40, 255);
-    COL_ROW_HI = enabled ? IM_COL32(46, 132, 192, 180) : COL_CARD;
-    COL_TRACK = enabled ? IM_COL32(108, 155, 209, 195) : IM_COL32(83, 83, 83, 255);
-    auto &style = ImGui::GetStyle();
-    style.FrameRounding = enabled ? 20.0f : 4.0f;
-    for (auto role : {ImGuiCol_Button, ImGuiCol_ButtonHovered, ImGuiCol_FrameBg,
-                      ImGuiCol_FrameBgActive, ImGuiCol_Header, ImGuiCol_ScrollbarGrab}) {
-        style.Colors[role] = ImGui::ColorConvertU32ToFloat4(COL_CARD);
-    }
-    for (auto role : {ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive, ImGuiCol_CheckMark, ImGuiCol_NavHighlight}) {
-        style.Colors[role] = ImGui::ColorConvertU32ToFloat4(COL_GREENV);
-    }
-    style.Colors[ImGuiCol_TextDisabled] = ImGui::ColorConvertU32ToFloat4(COL_GREY);
+struct Piece { float x, y, w, h; };
+// As tools/aero/atlas.html places them, shadows included.
+constexpr float ATLAS_W = 1024, ATLAS_H = 512;
+constexpr Piece CASE{0, 0, 376, 360}, CASE_BODY{12, 8, 346, 327};
+constexpr Piece DISC{376, 0, 304, 304}, PRINT{680, 0, 304, 304};
+constexpr Piece ORB{376, 304, 108, 108}, ORB_DOWN{484, 304, 108, 108};
+constexpr Piece PILL{599, 310, 258, 53}, ROUND{865, 305, 46, 46}, ROUND_DOWN{913, 305, 46, 46};
+constexpr Piece KNOB{960, 304, 32, 34}, SHEET{595, 369, 66, 72};
+constexpr Piece BUTTON{664, 368, 40, 44}, GROOVE{824, 370, 24, 13}, FILL{849, 371, 22, 10};
+constexpr Piece TAB{872, 368, 124, 54}, GLOW{0, 360, 360, 104};
+constexpr Piece TOP{1000, 304, 4, 66}, DOCK{1014, 304, 4, 112};
+
+ImVec2 uv(float x, float y) { return {x / ATLAS_W, y / ATLAS_H}; }
+
+void stamp(const Piece &s, ImVec2 a, ImVec2 b, ImU32 shade = COL_WHITE) {
+    ImGui::GetWindowDrawList()->AddImage(Render::tex_id(atlas), a, b, uv(s.x, s.y), uv(s.x + s.w, s.y + s.h), shade);
 }
 
-// Atlas: a 320 px disc and three 96 px glass buttons in the last column.
-void orb(ImVec2 c, float r, int tile, int opacity) {
+// Keeps the edges of a piece and stretches what is between them.
+void stretch(const Piece &s, float left, float top, float right, float bottom, ImVec2 a, ImVec2 b,
+             ImU32 shade = COL_WHITE) {
+    const float fromX[] = {s.x, s.x + left, s.x + s.w - right, s.x + s.w};
+    const float fromY[] = {s.y, s.y + top, s.y + s.h - bottom, s.y + s.h};
+    const float toX[] = {a.x, a.x + left, b.x - right, b.x}, toY[] = {a.y, a.y + top, b.y - bottom, b.y};
+    for (int row = 0; row < 3; ++row) {
+        if (toY[row + 1] <= toY[row]) continue;
+        for (int column = 0; column < 3; ++column) {
+            const Piece part{fromX[column], fromY[row], fromX[column + 1] - fromX[column], fromY[row + 1] - fromY[row]};
+            stamp(part, {toX[column], toY[row]}, {toX[column + 1], toY[row + 1]}, shade);
+        }
+    }
+}
+
+// The lower `height` pixels of a picture, upside down under y and fading out.
+void mirror(ImTextureID image, ImVec2 a, ImVec2 b, ImVec2 uvA, ImVec2 uvB, float floor, float height, ImU32 shade) {
     auto *dl = ImGui::GetWindowDrawList();
-    const float y = tile * 96;
-    dl->AddImage(Render::tex_id(material), {c.x - r, c.y - r}, {c.x + r, c.y + r},
-                 {320.5f / 416, (y + 0.5f) / 320}, {415.5f / 416, (y + 95.5f) / 320},
-                 IM_COL32(255, 255, 255, opacity));
+    const float gap = floor - b.y, shown = std::min(height - gap, b.y - a.y);
+    if (shown <= 0) return;
+    const float part = shown / (b.y - a.y);
+    dl->AddImage(image, {a.x, floor + gap}, {b.x, floor + gap + shown}, {uvA.x, uvB.y},
+                 {uvB.x, uvB.y + (uvA.y - uvB.y) * part}, fade(shade, 0.36f * (1 - gap / height)));
+    ImDrawVert *corners = &dl->VtxBuffer[dl->VtxBuffer.Size - 4];
+    for (int i : {2, 3}) corners[i].col = fade(shade, 0.36f * (1 - (gap + shown) / height));
 }
 
-void freeGlass() {
-    Render::free_texture(material);
-    Render::free_texture(wallpaper);
-    material = nullptr;
-    wallpaper = nullptr;
+void drop() {
+    Render::free_texture(sky);
+    Render::free_texture(atlas);
+    sky = atlas = nullptr;
+}
+
+void apply(bool useAero) {
+    int w, h;
+    if (useAero && !sky) LoadTextureFromFile("app0:sky.jpg", &sky, &w, &h);
+    if (useAero && !atlas) LoadTextureFromFile("app0:aero.png", &atlas, &w, &h);
+    enabled = useAero && sky && atlas;
+    if (!enabled) drop();
+
+    auto pick = [](ImU32 oled, ImU32 aero) { return enabled ? aero : oled; };
+    COL_TEXT = pick(COL_WHITE, IM_COL32(15, 44, 68, 255));
+    COL_GREY = pick(IM_COL32(179, 179, 179, 255), IM_COL32(86, 112, 130, 255));
+    COL_DIM = pick(IM_COL32(110, 110, 110, 255), IM_COL32(158, 175, 187, 255));
+    COL_GREENV = pick(IM_COL32(30, 215, 96, 255), IM_COL32(11, 111, 179, 255));
+    COL_ON = pick(COL_DARK, COL_WHITE);
+    COL_CARD = pick(IM_COL32(40, 40, 40, 255), IM_COL32(222, 233, 240, 255));
+    COL_ROW_HI = COL_CARD;
+    COL_TRACK = pick(IM_COL32(83, 83, 83, 255), IM_COL32(158, 183, 199, 255));
+    COL_BLANK = pick(IM_COL32(40, 40, 40, 255), IM_COL32(214, 225, 233, 255));
+    COL_SIGN = pick(IM_COL32(127, 127, 127, 255), IM_COL32(125, 150, 166, 255));
+
+    auto &style = ImGui::GetStyle();
+    auto set = [&style](std::initializer_list<ImGuiCol> roles, ImU32 color) {
+        for (auto role : roles) style.Colors[role] = ImGui::ColorConvertU32ToFloat4(color);
+    };
+    set({ImGuiCol_Text}, COL_TEXT);
+    set({ImGuiCol_TextDisabled}, COL_GREY);
+    set({ImGuiCol_Button, ImGuiCol_ButtonHovered, ImGuiCol_FrameBg, ImGuiCol_FrameBgActive}, COL_CARD);
+    set({ImGuiCol_ButtonActive}, pick(IM_COL32(61, 61, 61, 255), IM_COL32(195, 211, 221, 255)));
+    set({ImGuiCol_Header, ImGuiCol_HeaderActive}, pick(COL_CARD, IM_COL32(196, 228, 246, 255)));
+    set({ImGuiCol_HeaderHovered}, pick(IM_COL32(23, 23, 23, 255), IM_COL32(222, 241, 251, 255)));
+    set({ImGuiCol_PopupBg}, pick(IM_COL32(23, 23, 23, 255), IM_COL32(253, 254, 255, 255)));
+    set({ImGuiCol_Border}, pick(IM_COL32(110, 110, 128, 128), IM_COL32(127, 163, 184, 255)));
+    set({ImGuiCol_ScrollbarGrab, ImGuiCol_ScrollbarGrabHovered, ImGuiCol_ScrollbarGrabActive},
+        pick(COL_CARD, COL_TRACK));
+    set({ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive, ImGuiCol_CheckMark, ImGuiCol_NavHighlight}, COL_GREENV);
 }
 }  // namespace
 
@@ -60,74 +106,111 @@ bool aero() { return enabled; }
 
 void init() {
     FILE *file = fopen(path, "rb");
-    apply(file != nullptr);
+    wanted = file != nullptr;
     if (file) fclose(file);
+    apply(wanted);
 }
 
-void select(bool useGlass) {
-    if (useGlass == enabled) return;
-    apply(useGlass);
-    if (!enabled) {
+void select(bool useAero) {
+    if (useAero == wanted) return;
+    wanted = useAero;
+    Frames::within(0);
+    if (!useAero) {
         remove(path);
     } else if (FILE *file = fopen(path, "wb")) {
         fclose(file);
     }
 }
 
-void glass(ImVec2 a, ImVec2 b) {
-    auto *dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled({a.x, a.y + 4}, {b.x, b.y + 4}, IM_COL32(3, 10, 52, 70), 28);
-    dl->AddRectFilled(a, b, IM_COL32(1, 23, 79, 159), 28);
-    dl->AddRect(a, b, IM_COL32(164, 234, 255, 174), 28, ImDrawCornerFlags_All, 1.5f);
-    dl->AddRect({a.x + 2, a.y + 2}, {b.x - 2, b.y - 2}, IM_COL32(93, 197, 255, 97), 26);
-    dl->AddLine({a.x + 28, a.y + 1}, {b.x - 28, a.y + 1}, IM_COL32(255, 255, 255, 182));
+bool settle() {
+    if (wanted == enabled) return false;
+    apply(wanted);
+    // Its pictures did not load: stay with the default.
+    wanted = enabled;
+    return true;
 }
 
-void backdrop(bool player) {
-    if (!enabled) {
-        // A switch made in Settings takes effect after the last draw is submitted.
-        if (wallpaper || material) freeGlass();
-        return;
-    }
+void shutdown() { drop(); }
+
+void backdrop() {
+    if (!enabled) return;
     auto *dl = ImGui::GetWindowDrawList();
     dl->PushClipRectFullScreen();
-    dl->AddImage(Render::tex_id(wallpaper), {0, 0}, {960, 544});
-    // A few suspended droplets, 12 px a second at the fastest.
-    Frames::within(2 * Frames::ANIMATION_MS);
-    const float t = static_cast<float>(ImGui::GetTime());
-    for (int i = 0; i < 7; ++i) {
-        float x = 26 + (i * 193) % 924 + 11 * sinf(t * 0.4f + i);
-        float y = 580 - fmodf(123 * i + t * (6 + i), 624);
-        orb({x, y}, 9 + (i * 7) % 18, 2, 180);
-    }
-    // Keep the waves in view beneath the controls without losing white type.
-    ImU32 shade = IM_COL32(0, 15, 70, 139);
-    dl->AddRectFilledMultiColor({0, 195}, {960, 375}, COL_CLEAR, COL_CLEAR, shade, shade);
-    dl->AddRectFilledMultiColor({0, 375}, {960, 518}, shade, shade, COL_CLEAR, COL_CLEAR);
+    dl->AddImage(Render::tex_id(sky), {0, 0}, {960, 544});
     dl->PopClipRect();
-    if (!player) glass({28, 158}, {932, 502});
 }
 
-void record(ImVec2 center, float radius, const Art &cover, int positionMs) {
+void topBar() { stamp(TOP, {0, 0}, {960, 66}); }
+
+void topTab(ImVec2 a, ImVec2 b, float light) {
+    stretch(TAB, 1, 0, 1, 0, a, b, fade(COL_WHITE, light));
+}
+
+void dock() {
+    stamp(DOCK, {0, 432}, {960, 544});
+    stamp(GLOW, {300, 440}, {660, 544});
+}
+
+void sheet(ImVec2 a, ImVec2 b, float opacity) {
+    if (opacity <= 0) return;
+    stretch(SHEET, 25, 25, 25, 31, {a.x - 15, a.y - 15}, {b.x + 15, b.y + 21}, fade(COL_WHITE, opacity));
+}
+
+void button(ImVec2 a, ImVec2 b, bool primary, bool held) {
+    Piece look = BUTTON;
+    look.x += look.w * ((primary ? 2 : 0) + (held ? 1 : 0));
+    // On whole pixels: the four looks touch each other in the atlas.
+    stretch(look, 6, 4, 6, 4, {roundf(a.x), roundf(a.y)}, {roundf(b.x), roundf(b.y)});
+}
+
+void roundButton(ImVec2 c, bool held) {
+    stamp(held ? ROUND_DOWN : ROUND, {c.x - 23, c.y - 23}, {c.x + 23, c.y + 23});
+}
+
+void rowLight(ImVec2 a, ImVec2 b, bool held) {
     auto *dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled({center.x, center.y + 6}, radius + 1, IM_COL32(0, 8, 41, 136), 80);
-    const float angle = (positionMs % 24000) * (6.2831853f / 24000);
-    const float x = radius * cosf(angle), y = radius * sinf(angle);
-    dl->AddImageQuad(Render::tex_id(material),
-                     {center.x - x + y, center.y - y - x}, {center.x + x + y, center.y + y - x},
-                     {center.x + x - y, center.y + y + x}, {center.x - x - y, center.y - y + x},
-                     {0, 0}, {320.0f / 416, 0}, {320.0f / 416, 1}, {0, 1});
-    float r = radius * 0.717f;
-    drawArt({center.x - r, center.y - r}, 2 * r, cover, nullptr, r);
-    dl->AddCircle(center, r, IM_COL32(210, 253, 255, 200), 80, 2);
+    const ImU32 top = held ? IM_COL32(214, 236, 249, 255) : IM_COL32(244, 251, 255, 255);
+    const ImU32 low = held ? IM_COL32(176, 218, 241, 255) : IM_COL32(207, 233, 248, 255);
+    dl->AddRectFilledMultiColor({a.x + 1, a.y + 1}, {b.x - 1, b.y - 1}, top, top, low, low);
+    dl->AddRect(a, b, IM_COL32(125, 190, 226, 255), 3);
 }
 
-void bubble(ImVec2 c, float r, bool active) {
+void playOrb(ImVec2 c, bool held) {
+    stamp(held ? ORB_DOWN : ORB, {c.x - 54, c.y - 54}, {c.x + 54, c.y + 54});
+}
+
+void pill(ImVec2 a, ImVec2 b) { stretch(PILL, 27, 0, 27, 0, {a.x - 1, a.y - 1}, {b.x + 1, b.y + 2}); }
+
+void seekBar(float x0, float x1, float y, float at, bool held) {
+    stretch(GROOVE, 8, 0, 8, 0, {x0, y - 6}, {x1, y + 7});
+    if (at > x0 + 14) stretch(FILL, 7, 0, 7, 0, {x0 + 1, y - 5}, {at, y + 5});
+    const float grow = held ? 4 : 0;
+    stamp(KNOB, {at - 16 - grow, y - 16 - grow}, {at + 16 + grow, y + 18 + grow});
+}
+
+void jewelCase(ImVec2 at, float k, const Art &cover, ImU32 tint, int positionMs) {
     auto *dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled({c.x, c.y + 3}, r, IM_COL32(0, 21, 88, 123), 48);
-    if (active) dl->AddCircle(c, r + 1, IM_COL32(215, 255, 152, 165), 48, 3);
-    orb(c, r, active ? 1 : 0, 255);
-}
+    const ImTextureID image = Render::tex_id(atlas);
+    const float side = DISC.w * k, r = side / 2, floor = at.y + CASE_BODY.h * k + 1, height = 124 * k;
+    const ImVec2 disc(at.x + 151 * k, at.y + 10 * k), c(disc.x + r, disc.y + r);
+    const ImVec2 discEnd(disc.x + side, disc.y + side), end(at.x + CASE_BODY.w * k, at.y + CASE_BODY.h * k);
+    const ImVec2 art(at.x + CASE_LEFT * k, at.y + CASE_TOP * k);
+    const float artSide = CASE_SIDE * k;
 
-void shutdown() { freeGlass(); }
+    mirror(image, disc, discEnd, uv(DISC.x, DISC.y), uv(DISC.x + DISC.w, DISC.y + DISC.h), floor, height, COL_WHITE);
+    mirror(image, at, end, uv(CASE_BODY.x, CASE_BODY.y), uv(CASE_BODY.x + CASE_BODY.w, CASE_BODY.y + CASE_BODY.h),
+           floor, height, COL_WHITE);
+    if (cover.image) {
+        mirror(cover.image, art, {art.x + artSide, art.y + artSide}, {0, 0}, {1, 1}, floor, height, cover.shade);
+    }
+
+    stamp(DISC, disc, discEnd);
+    const float angle = (positionMs % 12000) * (6.2831853f / 12000);
+    const float x = r * cosf(angle), y = r * sinf(angle);
+    dl->AddImageQuad(image, {c.x - x + y, c.y - y - x}, {c.x + x + y, c.y + y - x}, {c.x + x - y, c.y + y + x},
+                     {c.x - x - y, c.y - y + x}, uv(PRINT.x, PRINT.y), uv(PRINT.x + PRINT.w, PRINT.y),
+                     uv(PRINT.x + PRINT.w, PRINT.y + PRINT.h), uv(PRINT.x, PRINT.y + PRINT.h), fade(tint, 0.62f));
+    drawArt(art, artSide, cover, nullptr, 0);
+    stamp(CASE, {at.x - 12 * k, at.y - 8 * k}, {at.x + (CASE.w - 12) * k, at.y + (CASE.h - 8) * k});
+}
 }  // namespace Theme

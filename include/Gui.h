@@ -30,7 +30,7 @@ class GUI {
     ImFont *font = nullptr;
     ImFont *font_bold = nullptr;
     ImFont *small_icon_font = nullptr;   // 24 px: row art, device icons
-    ImFont *log_font = nullptr;
+    ImFont *log_font = nullptr;          // small text
     Screen *login_screen = nullptr;
     Screen *playback_screen = nullptr;
     // screen is swapped from the cspot worker thread and read every render
@@ -86,8 +86,10 @@ class GUI {
 
  private:
     void buildFonts();
+    void wearFonts();
     void drawToast();
 
+    std::vector<ImFont *> fonts;   // text, small, bold, icons; then the first three of Aero
     std::atomic<Screen*> screen{nullptr};
     std::string toastText;
     uint64_t toastUntilUs = 0;

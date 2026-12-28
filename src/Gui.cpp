@@ -90,21 +90,16 @@ void GUI::init() {
     io.LogFilename = NULL;
 
     const uint64_t before = sceKernelGetProcessTimeWide();
-    const std::vector<ImFont *> saved = FontCache::load();
-    if (saved.size() == 4) {
-        font = saved[0];
-        log_font = saved[1];
-        font_bold = saved[2];
-        small_icon_font = saved[3];
-        Render::upload_fonts();
-    } else {
-        buildFonts();
-    }
+    fonts = FontCache::load();
+    const bool saved = !fonts.empty();
+    if (!saved) buildFonts();
+    Render::upload_fonts();
     CSPOT_LOG(info, "Fonts ready in %u ms%s", static_cast<unsigned>((sceKernelGetProcessTimeWide() - before) / 1000),
-              saved.empty() ? "" : ", from the memory card");
+              saved ? ", from the memory card" : "");
 
     applySpotifyTheme();
     Theme::init();
+    wearFonts();
     Input::init();
 
     net.start("net");
@@ -117,10 +112,8 @@ void GUI::init() {
 void GUI::buildFonts() {
     ImGuiIO &io = ImGui::GetIO();
     io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
-    font = AddTextFont("app0:PlusJakartaSans-Medium.ttf", "app0:Roboto-Regular.ttf", 23.0f);
-    log_font = AddDefaultFont(17);
-
-    font_bold = AddTextFont("app0:PlusJakartaSans-Bold.ttf", "app0:Roboto-Bold.ttf", 30.0f);
+    fonts = {AddTextFont("app0:PlusJakartaSans-Medium.ttf", "app0:Roboto-Regular.ttf", 23.0f), AddDefaultFont(17),
+             AddTextFont("app0:PlusJakartaSans-Bold.ttf", "app0:Roboto-Bold.ttf", 30.0f)};
 
     static const ImWchar small_ranges[] = {
         0xf065, 0xf065,  // expand
@@ -156,11 +149,25 @@ void GUI::buildFonts() {
         0xf519, 0xf519,  // broadcast tower (other)
         0,
     };
-    small_icon_font = io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 24.0f, NULL, small_ranges);
+    fonts.push_back(io.Fonts->AddFontFromFileTTF(FONT_ICON_FILE_NAME_FAS, 24.0f, NULL, small_ranges));
+    // Aero writes in Selawik, which has the measures of Segoe UI.
+    fonts.push_back(AddTextFont("app0:selawk.ttf", nullptr, 26.0f));
+    fonts.push_back(AddTextFont("app0:selawk.ttf", nullptr, 20.0f));
+    fonts.push_back(AddTextFont("app0:selawksb.ttf", nullptr, 34.0f));
     const int glyphs = SystemGlyphs::reserve();
     io.Fonts->Build();
+    // It has no Greek nor Cyrillic: the letters of the other theme serve twice.
+    for (int i = 0; i < 3; ++i) BorrowGlyphs(fonts[4 + i], *fonts[i]);
     net.post([file = FontCache::pack(glyphs)] { FontCache::save(file); });
-    Render::upload_fonts();
+}
+
+void GUI::wearFonts() {
+    const int first = Theme::aero() ? 4 : 0;
+    font = fonts[first];
+    log_font = fonts[first + 1];
+    font_bold = fonts[first + 2];
+    small_icon_font = fonts[3];
+    ImGui::GetIO().FontDefault = font;
 }
 
 void GUI::toast(const std::string &msg) {
@@ -189,7 +196,8 @@ void GUI::drawToast() {
     if (x < 16.0f) x = 16.0f;
     ImVec2 p0(x, 544.0f - size.y - 96.0f);
     dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y),
-                      IM_COL32(48, 48, 48, static_cast<int>(245 * shade)), 10.0f);
+                      fade(Theme::aero() ? IM_COL32(16, 34, 47, 240) : IM_COL32(48, 48, 48, 245), shade),
+                      Theme::aero() ? 4.0f : 10.0f);
     dl->AddText(font, font->FontSize, ImVec2(p0.x + pad.x, p0.y + pad.y),
                 IM_COL32(255, 255, 255, static_cast<int>(255 * shade)), toastText.c_str(), NULL, wrap);
 }
@@ -291,6 +299,7 @@ void GUI::start() {
         clock.update(wake > 0 || net.busy() || images.busy(), now);
         if (wake > 0 || now >= Frames::due()) {
             Frames::begin();
+            if (Theme::settle()) wearFonts();
             // While the IME is up it owns the touch screen and the buttons.
             Input::new_frame(!dialog);
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
@@ -301,7 +310,7 @@ void GUI::start() {
             if (ImGui::Begin("Spotivita", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                                   ImGuiWindowFlags_NoScrollWithMouse |
                                                   ImGuiWindowFlags_NoBringToFrontOnFocus)) {
-                Theme::backdrop(player);
+                Theme::backdrop();
                 if (current) {
                     current->draw();
                 }

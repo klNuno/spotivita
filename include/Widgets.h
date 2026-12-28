@@ -4,19 +4,17 @@
 #include "Frames.h"
 #include <string>
 
-// Spotify's dark palette.
-inline ImU32 COL_TRACK  = IM_COL32(83, 83, 83, 255);     // #535353
 const ImU32 COL_WHITE  = IM_COL32(255, 255, 255, 255);
-inline ImU32 COL_GREENV = IM_COL32(30, 215, 96, 255);    // #1ED760
-inline ImU32 COL_GREY   = IM_COL32(179, 179, 179, 255);  // #B3B3B3
-const ImU32 COL_DIM    = IM_COL32(110, 110, 110, 255);
 const ImU32 COL_CLEAR  = IM_COL32(0, 0, 0, 0);
-inline ImU32 COL_ROW_HI = IM_COL32(40, 40, 40, 255);
-inline ImU32 COL_CARD   = IM_COL32(40, 40, 40, 255);     // #282828
 const ImU32 COL_DARK   = IM_COL32(18, 18, 18, 255);
-const ImU32 COL_BLANK  = IM_COL32(40, 40, 40, 255);      // #282828, no picture
-const ImU32 COL_SIGN   = IM_COL32(127, 127, 127, 255);   // #7F7F7F, its note or disc
 const ImU32 COL_LIKED  = IM_COL32(80, 56, 200, 255);    // Liked Songs art
+
+// Each theme sets these (Theme.cpp).
+inline ImU32 COL_TEXT, COL_GREY, COL_DIM;   // on a page: text, secondary text, a song that cannot play
+inline ImU32 COL_GREENV, COL_ON;            // the accent, and text on it
+inline ImU32 COL_CARD, COL_ROW_HI;          // a button, the row under the finger
+inline ImU32 COL_TRACK;                     // of a scroll bar or a seek bar
+inline ImU32 COL_BLANK, COL_SIGN;           // no picture, and its note or disc
 
 // Height of a list row with a subtitle or art.
 const float LIST_ROW_H = 60.0f;
@@ -30,6 +28,12 @@ std::string fitText(ImFont *font, const std::string &raw, float maxW);
 // Flat icon button with explicit glyph/background colors.
 bool iconButton(const char *label, ImVec2 size, ImU32 fg, ImU32 bg);
 bool pillButton(const char *label, ImVec2 size, ImU32 bg, ImU32 fg);
+// "Try again", under what went wrong. label: with its ImGui id.
+bool retryButton(const char *label);
+// A button of the settings list, the whole width of the page.
+bool wideButton(const char *label, float width);
+// The arrow that leaves a page.
+bool backButton(ImFont *icons);
 // Filter chip: green when on, sized to its text.
 bool chipButton(const char *label, bool on, float height);
 
@@ -42,6 +46,7 @@ enum class Blank { SONG, ALBUM, ARTIST };
 // An icon on a colour instead for the rows that never have a picture.
 struct Art {
     ImTextureID image = nullptr;
+    ImTextureID under = nullptr;  // the picture it takes the place of
     int waitedMs = -1;            // since the picture was asked for, -1: settled
     Blank blank = Blank::SONG;
     const char *icon = nullptr;   // glyph of the small icon font, on bg

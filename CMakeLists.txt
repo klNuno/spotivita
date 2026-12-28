@@ -262,6 +262,7 @@ add_executable(${PROJECT_NAME}
   src/CircularBuffer.cpp
   src/Gui.cpp
   src/Theme.cpp
+  src/AeroLayout.cpp
   src/SystemGlyphs.cpp
   src/Lyrics.cpp
   src/Pairing.cpp
@@ -364,6 +365,8 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
   FILE common_data/Roboto-Regular.ttf Roboto-Regular.ttf
   FILE common_data/Roboto-Bold.ttf Roboto-Bold.ttf
   FILE common_data/cacert.pem cacert.pem
-  FILE common_data/aero.jpg aero.jpg
-  FILE common_data/glass.png glass.png
+  FILE common_data/selawk.ttf selawk.ttf
+  FILE common_data/selawksb.ttf selawksb.ttf
+  FILE common_data/sky.jpg sky.jpg
+  FILE common_data/aero.png aero.png
 )

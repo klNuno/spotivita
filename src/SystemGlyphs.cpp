@@ -31,7 +31,8 @@ NetWorker worker;
 bool started = false;
 bool drawing = false;          // the worker has some: one batch at a time
 FT_Library library = nullptr;
-int firstIndex[3] = {};
+constexpr int ICONS = 3;       // the one font of the atlas without text
+int firstIndex[8] = {};
 
 // VitaSDK FreeType can read PVF outlines but exposes no usable Unicode
 // charmap on these firmware files. Read their OpenType format 4 mapping.
@@ -181,8 +182,9 @@ void place(const std::vector<Sign> &signs) {
             if (row == 0 || row > sign.h) continue;
             memcpy(dst + 1, sign.pixels.data() + (row - 1) * sign.w, sign.w);
         }
-        // Regular, small and bold share the same pixels at their own scale.
-        for (int i = 0; i < 3; ++i) {
+        // Every text font shares the same pixels at its own scale.
+        for (int i = 0; i < std::min<int>(atlas->Fonts.Size, 8); ++i) {
+            if (i == ICONS) continue;
             ImFont *font = atlas->Fonts[i];
             const float scale = font->FontSize / 26.0f;
             ImFontGlyph g{};

@@ -39,11 +39,11 @@ void panelTitle(ImFont *font, const char *title) {
 }
 
 bool primaryButton(const char *label, float width) {
-    return pillButton(label, ImVec2(width, BUTTON_H), COL_GREENV, IM_COL32(0, 0, 0, 255));
+    return pillButton(label, ImVec2(width, BUTTON_H), COL_GREENV, COL_ON);
 }
 
 bool secondaryButton(const char *label, float width) {
-    return pillButton(label, ImVec2(width, BUTTON_H), COL_CARD, COL_WHITE);
+    return pillButton(label, ImVec2(width, BUTTON_H), COL_CARD, COL_TEXT);
 }
 
 // "https://spotify.com/pair" reads better as "spotify.com/pair".
@@ -67,32 +67,35 @@ LoginScreen::~LoginScreen() {
 void LoginScreen::draw() {
     Frames::within(250);   // the login runs on other threads, and a code counts down
     auto *dl = ImGui::GetWindowDrawList();
-    const bool aqua = Theme::aero();
-    if (aqua) {
-        Theme::bubble({402, 49}, 32, true);
-        dl->AddTriangleFilled({394, 35}, {416, 49}, {394, 63}, COL_WHITE);
-        dl->AddLine({480, 187}, {480, 471}, IM_COL32(193, 244, 255, 104));
+    const bool aero = Theme::aero();
+    if (aero) {
+        Theme::topBar();
+        Theme::sheet({40, 146}, {462, 478});
+        Theme::sheet({498, 146}, {920, 478});
+        if (logo) dl->AddImage(Render::tex_id(logo), {10, 1}, {62, 53});
+        dl->AddText(gui->font_bold, gui->font_bold->FontSize, {66, 10}, COL_WHITE, "Spotivita");
     } else {
         if (logo) dl->AddImage(Render::tex_id(logo), {361, 9}, {441, 89});
         dl->AddRectFilled({28, 155}, {471, 492}, COL_DARK, 12);
         dl->AddRectFilled({489, 155}, {932, 492}, COL_DARK, 12);
+        dl->AddText(gui->font_bold, 38, {443, 30}, COL_WHITE, "Spotivita");
     }
-    dl->AddText(gui->font_bold, 38, {443, 30}, COL_WHITE, "Spotivita");
-    ImGui::SetCursorPos({0, 94});
+    ImGui::SetCursorPos({0, aero ? 86.0f : 94.0f});
     ImGui::PushFont(gui->font_bold);
     TextCentered("Log in to Spotify");
     ImGui::PopFont();
 
-    drawCodePanel(60, PANEL_Y, PANEL_W);
-    drawPhonePanel(520, PANEL_Y, PANEL_W);
+    const float top = aero ? 166 : PANEL_Y;
+    drawCodePanel(60, top, PANEL_W);
+    drawPhonePanel(aero ? 518 : 520, top, PANEL_W);
     ImGui::SetCursorPos({0, 508});
     ImGui::PushFont(gui->log_font);
-    ImGui::PushStyleColor(ImGuiCol_Text, aqua ? COL_WHITE : COL_GREY);
+    ImGui::PushStyleColor(ImGuiCol_Text, COL_GREY);
     TextCentered("Spotify Premium required");
     ImGui::PopStyleColor();
-    ImGui::SetCursorPos({802, 26});
-    if (pillButton(aqua ? "OLED black" : "Try Aero", {128, 42}, COL_CARD, COL_WHITE)) {
-        Theme::select(!aqua);
+    ImGui::SetCursorPos(aero ? ImVec2(812, 7) : ImVec2(802, 26));
+    if (pillButton(aero ? "OLED black" : "Try Aero", {128, aero ? 38.0f : 42.0f}, COL_CARD, COL_TEXT)) {
+        Theme::select(!aero);
     }
     ImGui::PopFont();
 

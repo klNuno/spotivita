@@ -161,12 +161,22 @@ class PlaybackScreen: public Screen {
     long lyricsStatus = 0;
 
     void drawExpanded(const PlayerModel::Snapshot& snap);
-    void drawSave(const PlayerModel::Snapshot& snap, ImVec2 center);
+    void pressHeart(const PlayerModel::Snapshot& snap);
     void drawDesktop(const PlayerModel::Snapshot& snap);
     void drawAero(const PlayerModel::Snapshot& snap);
+    void drawAeroSong(const PlayerModel::Snapshot& snap, float open);
+    void drawAeroNote(const std::string &note, ImVec2 at, float width);
+    void drawDock(const PlayerModel::Snapshot& snap);
     void drawSong(const PlayerModel::Snapshot& snap);
     void drawSeek(const PlayerModel::Snapshot& snap);
-    void drawTimer(ImVec2 center);
+    // Follows a finger along a seek bar, and seeks where it lifts. Returns the
+    // position to show.
+    int scrub(const PlayerModel::Snapshot& snap, float x, float w, float y, float height, bool *held);
+    enum class Control { SHUFFLE, PREVIOUS, PLAY, NEXT, REPEAT };
+    void press(Control control, const PlayerModel::Snapshot& snap);
+    void focusPlay();
+    std::string timerLeft() const;
+    void drawTimer(ImVec2 center, ImU32 icon = COL_GREENV, ImU32 text = COL_WHITE);
     void navigate(Tab next);
     void drawTransport(const PlayerModel::Snapshot& snap);
     void drawBrowse(const PlayerModel::Snapshot& snap);
@@ -291,7 +301,6 @@ class PlaybackScreen: public Screen {
     static CoverImages coverImages(const std::string &file);
     static Cover upload(const CoverImages &images);
     static void release(Cover *old);
-    void dropCover();
     // The cover of the track shown, at one of its sizes.
     Art coverArt(const PlayerModel::Snapshot &snap, vita2d_texture *Cover::*size) const;
     // The song shown may have a cover this console does not know yet.
@@ -308,6 +317,8 @@ class PlaybackScreen: public Screen {
     // Colour at the top of the page shown, COL_DARK for none.
     ImU32 headerTint(const PlayerModel::Snapshot &snap);
     Cover cover;
+    Cover oldCover;   // of the song before, until the next one has faded in over it
+    static constexpr int COVER_HOLD_MS = 400;
     bool coverLoaded = false;
     std::string coverUrl;          // url of the cover shown or being fetched
     std::string coverOf;           // uri of its track

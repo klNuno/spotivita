@@ -1,6 +1,7 @@
 #include "Widgets.h"
 #include "Font.h"
 #include "Frames.h"
+#include "Theme.h"
 #include "SystemGlyphs.h"
 #include <imgui_vita2d/imgui_internal.h>
 #include <algorithm>
@@ -71,8 +72,34 @@ std::string fitText(ImFont *font, const std::string &raw, float maxW) {
     return text;
 }
 
+namespace {
+// ImGui's own button, for its layout, label and pad handling, over the glossy
+// one of Aero.
+bool glossyButton(const char *label, ImVec2 size, bool primary, ImU32 fg) {
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ImGuiID id = ImGui::GetID(label);
+    if (size.x <= 0) {
+        size.x = ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2 + 16;
+    }
+    if (ImGui::IsRectVisible(size)) {
+        const bool held = ImGui::GetCurrentContext()->ActiveId == id;
+        Theme::button(p, {p.x + size.x, p.y + size.y}, primary, held);
+    }
+    for (auto role : {ImGuiCol_Button, ImGuiCol_ButtonHovered, ImGuiCol_ButtonActive}) {
+        ImGui::PushStyleColor(role, COL_CLEAR);
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, fg);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+    const bool hit = ImGui::Button(label, size);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(4);
+    return hit;
+}
+}  // namespace
+
 // Flat icon button with explicit glyph/background colors.
 bool iconButton(const char* label, ImVec2 size, ImU32 fg, ImU32 bg) {
+    if (Theme::aero() && bg != COL_CLEAR) return glossyButton(label, size, bg == COL_GREENV, fg);
     ImGui::PushStyleColor(ImGuiCol_Button, bg);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, bg);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, bg);
@@ -144,6 +171,10 @@ void drawArt(ImVec2 p, float side, const Art &art, ImFont *iconFont, float round
     const ImVec2 end(p.x + side, p.y + side), c(p.x + side * 0.5f, p.y + side * 0.5f);
     const bool disc = art.blank == Blank::ARTIST || rounding >= side * 0.5f;
     if (art.image != nullptr) {
+        if (art.shade != COL_WHITE) {   // fading in
+            if (art.under != nullptr) dl->AddImageRounded(art.under, p, end, {0, 0}, {1, 1}, COL_WHITE, rounding);
+            else if (!disc) dl->AddRectFilled(p, end, COL_BLANK, rounding);
+        }
         if (disc) imageDisc(dl, art.image, p, side, art.shade);
         else dl->AddImageRounded(art.image, p, end, {0, 0}, {1, 1}, art.shade, rounding);
         return;
@@ -183,7 +214,8 @@ bool listRow(const char *id, const std::string &title, const std::string &subtit
     bool focused = ImGui::IsItemFocused();
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (held || focused) {
-        dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), COL_ROW_HI, 6.0f);
+        if (Theme::aero()) Theme::rowLight(p, ImVec2(p.x + width, p.y + h), held);
+        else dl->AddRectFilled(p, ImVec2(p.x + width, p.y + h), COL_ROW_HI, 6.0f);
     }
     float tx = p.x + 8.0f;
     if (art != nullptr) {
@@ -211,6 +243,7 @@ bool listRow(const char *id, const std::string &title, const std::string &subtit
 }
 
 bool pillButton(const char *label, ImVec2 size, ImU32 bg, ImU32 fg) {
+    if (Theme::aero()) return glossyButton(label, size, bg == COL_GREENV, fg);
     // This ImGui version draws large rounded corners with just three edges.
     // Keep Button's layout, label and gamepad handling over two smooth caps.
     if (size.x > size.y) {
@@ -232,6 +265,30 @@ bool pillButton(const char *label, ImVec2 size, ImU32 bg, ImU32 fg) {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(3);
     return r;
+}
+
+bool retryButton(const char *label) {
+    const bool aero = Theme::aero();
+    return pillButton(label, {160, 44}, aero ? COL_GREENV : COL_WHITE, aero ? COL_ON : COL_DARK);
+}
+
+bool wideButton(const char *label, float width) {
+    if (Theme::aero()) return glossyButton(label, {width, 46}, false, COL_TEXT);
+    return ImGui::Button(label, {width, 48});
+}
+
+bool backButton(ImFont *icons) {
+    ImGui::PushFont(icons);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 22);
+    const char *label = ICON_FA_ARROW_LEFT "##back";
+    if (Theme::aero()) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        Theme::roundButton({p.x + 22, p.y + 22}, ImGui::GetCurrentContext()->ActiveId == ImGui::GetID(label));
+    }
+    const bool hit = iconButton(label, {44, 44}, COL_WHITE, Theme::aero() ? COL_CLEAR : IM_COL32(0, 0, 0, 105));
+    ImGui::PopStyleVar();
+    ImGui::PopFont();
+    return hit;
 }
 
 ImU32 fade(ImU32 color, float alpha) {
@@ -301,5 +358,5 @@ bool chipButton(const char *label, bool on, float height) {
     const char *end = strstr(label, "##");
     if (end == nullptr) end = label + strlen(label);
     float w = font->CalcTextSizeA(font->FontSize, FLT_MAX, 0.0f, label, end).x + 32.0f;
-    return pillButton(label, ImVec2(w, height), on ? COL_GREENV : COL_CARD, on ? COL_DARK : COL_WHITE);
+    return pillButton(label, ImVec2(w, height), on ? COL_GREENV : COL_CARD, on ? COL_ON : COL_TEXT);
 }
