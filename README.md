@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="common_data/sce_sys/icon0.png" width="96" alt="">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img src="docs/logo-light.svg" width="150" alt="">
+</picture>
 
 # Spotivita
 
@@ -16,13 +19,6 @@ Your playlists, search, synced lyrics and Spotify Connect, streamed on the conso
 ![A tour of Spotivita: a playlist, the player, synced lyrics and the Aero theme](docs/demo.webp)
 
 </div>
-
-<!-- next-version -->
-> [!NOTE]
-> This page describes the next version, 0.2.0. The download is still 0.1.1: it
-> has the earlier interface, and you sign in from the device picker of the
-> Spotify app.
-<!-- /next-version -->
 
 ## What you need
 
@@ -190,9 +186,8 @@ square and SELECT together to turn the display off.
 
 The Linux tests run the VPK in Vita3K with a local profile, sample songs and
 no Spotify account. They check the interface, pairing flow, persistence, TLS
-and simulated failures. Playback on a live
-account, gapless transitions, physical display power, Wi-Fi recovery and
-Spotify Connect handover still need a console test on this version.
+and simulated failures. Sound, Wi-Fi recovery and Spotify Connect are checked
+by hand on a console.
 
 Each CI run on `master` also attaches a build as the `spotivita-vpk` artifact
 (Actions tab, GitHub login needed).

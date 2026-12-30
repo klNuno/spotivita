@@ -11,7 +11,6 @@
 #include "Input.h"
 #include "Pairing.h"
 #include "PlayerParts.h"
-#include "Theme.h"
 #include "Utils.h"
 #include "Widgets.h"
 #include "third_party/qrcodegen/qrcodegen.h"
@@ -61,30 +60,37 @@ std::string shortUri(const std::string &uri) {
 }  // namespace
 
 LoginScreen::LoginScreen(GUI *gui) : Screen(gui) {
-    LoadTextureFromFile("app0:icon_alpha.png", &logo, &logoW, &logoH);
+    for (int i = 0; i < Theme::LOOKS; i++) {
+        const std::string file = std::string("app0:logo-") + Theme::key(static_cast<Theme::Look>(i)) + ".png";
+        LoadTextureFromFile(file.c_str(), &logos[i].texture, &logos[i].w, &logos[i].h);
+    }
 }
 
 LoginScreen::~LoginScreen() {
-    Render::free_texture(logo);
+    for (Logo &logo : logos) Render::free_texture(logo.texture);
 }
 
 void LoginScreen::draw() {
     Frames::within(250);   // the login runs on other threads, and a code counts down
     auto *dl = ImGui::GetWindowDrawList();
     const bool aero = Theme::aero();
+    const Logo &logo = logos[static_cast<int>(Theme::look())];
+    auto drawLogo = [&](float x, float y) {
+        if (logo.texture) dl->AddImage(Render::tex_id(logo.texture), {x, y}, {x + logo.w, y + logo.h});
+    };
     if (aero) {
         dl->PushClipRectFullScreen();
         Theme::topBar();
         dl->PopClipRect();
         Theme::sheet({40, 146}, {462, 478});
         Theme::sheet({498, 146}, {920, 478});
-        if (logo) dl->AddImage(Render::tex_id(logo), {10, 1}, {62, 53});
-        dl->AddText(gui->font_bold, gui->font_bold->FontSize, {66, 10}, COL_WHITE, "Spotivita");
+        drawLogo(10, 2);
+        dl->AddText(gui->font_bold, gui->font_bold->FontSize, {99, 10}, COL_WHITE, "Spotivita");
     } else {
-        if (logo) dl->AddImage(Render::tex_id(logo), {361, 9}, {441, 89});
+        drawLogo(350, 14);
         dl->AddRectFilled({28, 155}, {471, 492}, COL_PANEL, 12);
         dl->AddRectFilled({489, 155}, {932, 492}, COL_PANEL, 12);
-        dl->AddText(gui->font_bold, 38, {443, 30}, COL_TEXT, "Spotivita");
+        dl->AddText(gui->font_bold, 38, {474, 30}, COL_TEXT, "Spotivita");
     }
     ImGui::SetCursorPos({16, aero ? 86.0f : 94.0f});
     ImGui::PushFont(gui->font_bold);

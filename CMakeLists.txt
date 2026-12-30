@@ -4,7 +4,7 @@ set(VITA_APP_NAME "Spotivita")
 # Own TITLEID so Spotivita installs alongside the old CSpot (CSPOT0021), not over it.
 set(VITA_TITLEID  "SPOTIVITA")
 # param.sfo APP_VER, XX.YY: 00.11 is release 0.1.1.
-set(VITA_VERSION  "00.11")
+set(VITA_VERSION  "00.20")
 
 if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VITASDK})
   set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake")
@@ -399,7 +399,9 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
   FILE common_data/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
   FILE common_data/sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
   FILE common_data/fa-solid-900.ttf fa-solid-900.ttf
-  FILE common_data/icon_alpha.png icon_alpha.png
+  FILE common_data/logo-oled.png logo-oled.png
+  FILE common_data/logo-light.png logo-light.png
+  FILE common_data/logo-aero.png logo-aero.png
   FILE common_data/PlusJakartaSans-Regular.ttf PlusJakartaSans-Regular.ttf
   FILE common_data/PlusJakartaSans-Medium.ttf PlusJakartaSans-Medium.ttf
   FILE common_data/PlusJakartaSans-Bold.ttf PlusJakartaSans-Bold.ttf

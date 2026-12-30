@@ -6,6 +6,7 @@
 #include "GuiUtils.h"
 #include "Render.h"
 #include "Screen.h"
+#include "Theme.h"
 
 // Shown until a Spotify login works. Two ways in: pick "Spotivita" in a
 // phone's Spotify Connect list (Zeroconf, started by main.cpp), or scan or type
@@ -25,9 +26,11 @@ class LoginScreen : public Screen {
     void drawCodePanel(float x, float y, float width);
     void drawQr(const std::string &link);
 
-    vita2d_texture *logo = nullptr;
-    int logoW = 0;
-    int logoH = 0;
+    struct Logo {
+        vita2d_texture *texture = nullptr;
+        int w = 0, h = 0;
+    };
+    Logo logos[Theme::LOOKS];   // white on dark, black on light, each at its size on screen
     std::string qrLink;
     std::vector<uint8_t> qr;
 };
