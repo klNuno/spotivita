@@ -1,4 +1,4 @@
-// Test double for bell's Crypto: the same calls and sizes, none of the secrecy.
+// Test double for support/Crypto.h: the same calls and sizes, none of the secrecy.
 // Base64 is hexadecimal here, and AES in blocks changes nothing.
 #pragma once
 #include <cstddef>

@@ -25,7 +25,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
-#include <JSONObject.h>
+#include <cJSON.h>
 #include <Logger.h>
 #include <algorithm>
 #include <cctype>

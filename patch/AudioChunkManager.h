@@ -15,9 +15,9 @@
 #define DATA_SIZE_FOOTER 2
 
 // Hands the audio packets of the access point to the chunk that asked for them.
-class AudioChunkManager : public bell::Task {
+class AudioChunkManager : public Task {
     std::vector<std::shared_ptr<AudioChunk>> chunks;   // guarded by chunkMutex
-    bell::Queue<std::pair<std::vector<uint8_t>, bool>> audioChunkDataQueue;
+    Queue<std::pair<std::vector<uint8_t>, bool>> audioChunkDataQueue;
     WrappedSemaphore finished;   // given once runTask is over
     void runTask();
 public:

@@ -30,9 +30,9 @@ int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(
 }
 }
 
-class Probe : public bell::Task {
+class Probe : public Task {
  public:
-    Probe() : bell::Task("probe", 4 * 1024, 0, 0) {}
+    Probe() : Task("probe") {}
     std::atomic<bool> ran{false};
 
  protected:

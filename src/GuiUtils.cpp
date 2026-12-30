@@ -53,7 +53,7 @@ static void appendLocked(const char *fmt, va_list args) {
     }
 }
 
-// printf-style sink for cspot/bell logs (see MenuLogger in main.cpp).
+// Where the log lines go (write_log in main.cpp).
 int print_to_menu(const char* fmt, ...) {
     std::lock_guard<std::mutex> guard(log_mutex);
     va_list args;

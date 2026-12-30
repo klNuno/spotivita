@@ -1,3 +1,12 @@
 [submodule "cspot"]
 	path = cspot
 	url = https://github.com/michal4132/cspot
+[submodule "third_party/cJSON"]
+	path = third_party/cJSON
+	url = https://github.com/DaveGamble/cJSON.git
+[submodule "third_party/nanopb"]
+	path = third_party/nanopb
+	url = https://github.com/nanopb/nanopb.git
+[submodule "third_party/tremor"]
+	path = third_party/tremor
+	url = https://github.com/anszom/jl-tremor.git

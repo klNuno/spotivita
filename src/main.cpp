@@ -11,6 +11,8 @@
 #include <psp2/net/netctl.h>
 #include <psp2/power.h>
 
+#include <netinet/in.h>
+
 #include <curl/curl.h>
 
 #include <atomic>
@@ -30,8 +32,7 @@
 
 #include <ConfigJSON.h>
 #include <cJSON.h>
-#include <HTTPServer.h>
-#include <JSONObject.h>
+#include <HttpServer.h>
 #include <Logger.h>
 #include <MercuryManagerSupport.h>
 #include <Packet.h>
@@ -66,8 +67,6 @@ std::shared_ptr<MercuryManager> mercuryManager;
 std::shared_ptr<SpircController> spircController;
 // Credentials of the login in progress or done (cspot thread once started).
 std::shared_ptr<LoginBlob> blob;
-std::shared_ptr<bell::HTTPServer> httpServer;
-std::shared_ptr<ZeroconfAuthenticator> zeroconfAuth;
 
 // One login at a time: Zeroconf and the pairing code can both hand over
 // credentials, and the Zeroconf server keeps answering after a login.
@@ -231,13 +230,14 @@ bool begin_login(GUI *gui, std::shared_ptr<LoginBlob> credentials, bool fromCode
 // picks "Spotivita" posts an encrypted blob of stored credentials (authType
 // STORED_SPOTIFY_CREDENTIALS, still accepted by the access point).
 void *zeroconf_main(void *arg) {
+    constexpr uint16_t PORT = 2137;
     Threads::enter("zeroconf");
     GUI *gui = static_cast<GUI *>(arg);
-    httpServer = std::make_shared<bell::HTTPServer>(2137);
-    zeroconfAuth = std::make_shared<ZeroconfAuthenticator>(
-        [gui](std::shared_ptr<LoginBlob> b) { return begin_login(gui, std::move(b), false); }, httpServer);
-    zeroconfAuth->registerHandlers();
-    httpServer->listen();  // blocks, serving HTTP until the process exits
+    ZeroconfAuthenticator phone([gui](std::shared_ptr<LoginBlob> b) { return begin_login(gui, std::move(b), false); });
+    // The harness plays the phone (tools/vita3k/access_point.py): nobody else sees it.
+    if (!loopback_mode()) phone.announce(PORT);
+    run_http_server(loopback_mode() ? INADDR_LOOPBACK : INADDR_ANY, PORT,
+                    [&phone](HttpRequest &request) { return phone.answer(request); });
     return nullptr;
 }
 
@@ -563,6 +563,8 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
 
 void *cspot_main(void *arg) {
     Threads::enter("cspot");
+    // Each thread has a seed of its own. This one shuffles for the other devices.
+    srand(static_cast<unsigned>(sceKernelGetProcessTimeWide()));
     GUI *gui = static_cast<GUI *>(arg);
     CSPOT_LOG(info, "Creating player");
 
@@ -581,9 +583,7 @@ void *cspot_main(void *arg) {
         if (fromCode) {
             pairing::controller().fail("Spotify refused this login. Get a new code.");
         }
-        if (!loopback_mode()) {
-            start_zeroconf_thread(gui);
-        }
+        start_zeroconf_thread(gui);
     }
     return nullptr;
 }
@@ -696,36 +696,21 @@ std::shared_ptr<LoginBlob> load_saved_login() {
     return saved;
 }
 
-// Routes cspot/bell logs to the on-screen log view and the log file. The pinned
-// bell hardcodes printf and has no output-redirect hooks, so instead of patching
-// it we install our own logger (CSPOT_LOG/BELL_LOG go through bellGlobalLogger).
-class MenuLogger : public bell::AbstractLogger {
-    void emit(char level, const std::string &filename, int line, const char *format, va_list args) {
-        const char *base = filename.c_str();
-        const char *slash = strrchr(base, '/');
-        if (slash) {
-            base = slash + 1;
-        }
-        // One call per line: three separate calls interleaved between threads.
-        char msg[768];
-        vsnprintf(msg, sizeof(msg), format, args);
-        const unsigned ms = static_cast<unsigned>(sceKernelGetProcessTimeWide() / 1000);
-        print_to_menu("%c %u.%03u %s:%d: %s\n", level, ms / 1000, ms % 1000, base, line, msg);
-    }
-
- public:
-    void debug(std::string f, int l, std::string, const char *fmt, ...) override {
-        va_list a; va_start(a, fmt); emit('D', f, l, fmt, a); va_end(a);
-    }
-    void error(std::string f, int l, std::string, const char *fmt, ...) override {
-        va_list a; va_start(a, fmt); emit('E', f, l, fmt, a); va_end(a);
-    }
-    void info(std::string f, int l, std::string, const char *fmt, ...) override {
-        va_list a; va_start(a, fmt); emit('I', f, l, fmt, a); va_end(a);
-    }
-};
-
 }  // namespace
+
+// CSPOT_LOG (patch/Logger.h): a line of the on-screen log and of the log file.
+void write_log(char level, const char *file, int line, const char *format, ...) {
+    const char *folder = strrchr(file, '/');
+    const char *name = folder ? folder + 1 : file;
+    char msg[768];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(msg, sizeof(msg), format, args);
+    va_end(args);
+    const unsigned ms = static_cast<unsigned>(sceKernelGetProcessTimeWide() / 1000);
+    // One call per line: three separate calls interleaved between threads.
+    print_to_menu("%c %u.%03u %s:%d: %s\n", toupper(level), ms / 1000, ms % 1000, name, line, msg);
+}
 
 // patch/ApResolve.cpp asks this on every connection to the access point. In
 // devkit builds ux0:data/cspot/ap_override names one ("host:port"): a name
@@ -764,7 +749,6 @@ int main(void) {
     sceIoRemove("ux0:data/cspot/stage.txt");   // left by versions up to 0.1.1
 
     init_logger();
-    bell::bellGlobalLogger = std::make_shared<MenuLogger>();
     // Before any thread that talks to Spotify: cspot reads it from then on.
     device_id_init();
     CSPOT_LOG(info, "boot: started");
@@ -798,11 +782,7 @@ int main(void) {
         // The login screen: Zeroconf from a phone, or a spotify.com/pair code.
         blob = std::make_shared<LoginBlob>();
         gui.set_screen(gui.login_screen);
-        if (loopback_mode()) {
-            CSPOT_LOG(info, "loopback mode: Zeroconf not started, code login offline");
-        } else {
-            start_zeroconf_thread(&gui);
-        }
+        start_zeroconf_thread(&gui);
     }
     gui.start();  // returns when the watchdog sets isRunning=false (quit/logout)
 

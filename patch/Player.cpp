@@ -30,7 +30,7 @@ bool preloadReady(SpotifyTrack &track)
 
 }  // namespace
 
-Player::Player(std::shared_ptr<MercuryManager> manager, std::shared_ptr<AudioSink> audioSink): bell::Task("player", 10 * 1024, -2, 1)
+Player::Player(std::shared_ptr<MercuryManager> manager, std::shared_ptr<AudioSink> audioSink): Task("player")
 {
     this->audioSink = audioSink;
     this->manager = manager;

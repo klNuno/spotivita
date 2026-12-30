@@ -9,20 +9,11 @@
 #include "ZeroconfAuthenticator.h"
 
 std::shared_ptr<ConfigJSON> configMan = std::make_shared<ConfigJSON>();
-extern char deviceId[];
+char deviceId[] = "142137fd329622137a14901634264e6f332e2411";
 
 namespace {
 
 using Bytes = std::vector<uint8_t>;
-
-struct Server : bell::BaseHTTPServer {
-    std::map<bell::RequestType, bell::httpHandler> handlers;
-    std::string body;
-    void registerHandler(bell::RequestType type, const std::string &, bell::httpHandler handler) override {
-        handlers[type] = handler;
-    }
-    void respond(const bell::HTTPResponse &response) override { body = response.body; }
-};
 
 const Bytes phoneKey(96, 5);
 
@@ -55,26 +46,27 @@ Bytes login(uint8_t skipped, uint8_t size) {
 }
 
 struct Console {
-    std::shared_ptr<Server> server = std::make_shared<Server>();
     std::shared_ptr<LoginBlob> got;
     bool busy = false;
     ZeroconfAuthenticator zeroconf{[this](std::shared_ptr<LoginBlob> blob) {
         got = blob;
         return !busy;
-    }, server};
+    }};
 
-    Console() { zeroconf.registerHandlers(); }
+    std::string ask(const std::string &method, const std::string &path) {
+        HttpRequest request{method, path, {}};
+        return zeroconf.answer(request);
+    }
     // Whether the phone hears that its login was taken.
     bool post(const Bytes &blob, const std::string &user = "someone") {
         Crypto crypto;
-        bell::HTTPRequest request{};
-        request.queryParams = {{"userName", user}, {"clientKey", crypto.base64Encode(phoneKey)}, {"deviceName", "phone"}};
-        if (!blob.empty()) request.queryParams["blob"] = crypto.base64Encode(blob);
+        HttpRequest request{"POST", "/spotify_info", {{"userName", user}, {"clientKey", crypto.base64Encode(phoneKey)}, {"deviceName", "phone"}}};
+        if (!blob.empty()) request.fields["blob"] = crypto.base64Encode(blob);
         got = nullptr;
-        server->handlers[bell::RequestType::POST](request);
-        const bool ok = server->body.find("ERROR-OK") != std::string::npos;
-        CHECK(ok || server->body.find("ERROR-LOGIN-FAILED") != std::string::npos);
-        CHECK_EQ(server->body.find("101") != std::string::npos, ok);
+        const std::string body = zeroconf.answer(request);
+        const bool ok = body.find("ERROR-OK") != std::string::npos;
+        CHECK(ok || body.find("ERROR-LOGIN-FAILED") != std::string::npos);
+        CHECK_EQ(body.find("101") != std::string::npos, ok);
         return ok;
     }
 };
@@ -83,6 +75,10 @@ struct Console {
 
 int main() {
     Console console;
+    const std::string info = console.ask("GET", "/spotify_info");
+    CHECK(info.find(deviceId) != std::string::npos && info.find("\"publicKey\":\t\"010203\"") != std::string::npos);
+    CHECK(console.ask("GET", "/").empty() && console.ask("OPTIONS", "/spotify_info").empty());
+
     CHECK(console.post(seal(login(3, 20))));
     CHECK(console.got != nullptr && console.got->username == "someone" && console.got->authType == 1);
     CHECK(console.got != nullptr && console.got->authData.size() == 20 && console.got->authData[19] == 119);

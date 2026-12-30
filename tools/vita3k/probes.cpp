@@ -29,9 +29,9 @@ void dbg_mark(const char *s) {
 // Opens and plays a Vorbis file on the kind of thread cspot plays on, then says
 // what stack that thread had and what the decoder used of it. Vita3K does not
 // stop a thread that runs past its stack; the console does.
-class DecodeProbe : public bell::Task {
+class DecodeProbe : public Task {
  public:
-    DecodeProbe() : bell::Task("probe", 10 * 1024, 0, 0) {}
+    DecodeProbe() : Task("probe") {}
     std::atomic<bool> done{false};
     std::string report = "no thread info";
 

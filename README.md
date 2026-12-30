@@ -290,8 +290,7 @@ Results from other consoles, bug reports and fixes are all welcome:
 - [VitaSpotify contributors](https://github.com/ohquebacan/vitaspotify) for
   the pairing reference (MIT).
 - Font Awesome Free 5.15.4 (SIL OFL 1.1) and FreeType.
-- [feelfreelinux](https://github.com/feelfreelinux) and contributors for cspot
-  and bell.
+- [feelfreelinux](https://github.com/feelfreelinux) and contributors for cspot.
 - [go-librespot](https://github.com/devgianlu/go-librespot) by devgianlu and
   contributors, for the proof of work of the sign-in (GPL-3.0), and
   [librespot](https://github.com/librespot-org/librespot) (MIT).

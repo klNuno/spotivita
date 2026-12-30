@@ -23,8 +23,8 @@ project(spotivita C CXX)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11")
-# GCC >= 13 stopped pulling <cstdint> in transitively; the pinned cspot/bell
-# sources rely on it, so force it instead of patching every submodule file.
+# GCC >= 13 stopped pulling <cstdint> in transitively; the pinned cspot sources
+# rely on it, so force it instead of patching every submodule file.
 # The same for <stdexcept>, which they had from <iostream> (see below).
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-rtti -std=c++20 -include cstdint -include stdexcept")
 set(CMAKE_CXX_STANDARD 20)
@@ -64,7 +64,7 @@ endforeach()
 # in newer versions). vitasdk's linker script adds __sce_headroom bytes there.
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--defsym=__sce_headroom=0x2000")
 
-# --- Patch the pinned cspot/bell submodule for the Vita toolchain ---------
+# --- Patch the pinned cspot submodule for the Vita toolchain ---------
 # The cspot submodule is pinned at an old commit; these overrides are applied
 # in-place at configure time so the checkout itself stays otherwise clean.
 
@@ -88,8 +88,11 @@ function(replace_in destination)
         endforeach()
     endforeach()
 endfunction()
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
-           Queue.h)
+# Its log lines go to the app. Upstream they went to a logger of bell.
+replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
+           Logger.h)
+# The server that phones talk to is ours (support/HttpServer.h), and so is what
+# announces it: vitasdk has no dns_sd.
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
            ZeroconfAuthenticator.cpp)
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
@@ -102,23 +105,6 @@ replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
            LoginBlob.cpp)
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
            LoginBlob.h)
-# TCPSocket.h includes <sys/ioctl.h> (absent on Vita); guarded copy.
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
-           TCPSocket.h)
-# NanoPBHelper with the HTTPClient/TLS helpers stripped (unused, OpenSSL-only).
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
-           NanoPBHelper.h)
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src
-           NanoPBHelper.cpp)
-# Forked bell CMakeLists: selects the mbedtls crypto backend and drops the HTTP
-# client stack on Vita (vitasdk OpenSSL is 1.0.2, too old for CryptoOpenSSL.cpp).
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell
-           bell/CMakeLists.txt)
-# bell's HTTPServer::listen() is select-based; vitasdk's select() never reports
-# the sceNet listen socket readable, so it never accept()ed and every Zeroconf
-# request hung with 0 bytes. This replacement uses a blocking accept() loop.
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src
-           bell/HTTPServer.cpp)
 # Shannon MAC mismatch = desynced stream cipher. Upstream logged and kept
 # reading garbage in a tight loop (starved the GUI mid-GPU-frame and wedged the
 # whole console). The patch throws so MercuryManager's existing reconnection
@@ -215,35 +201,14 @@ replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/src
 replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/include
            AudioChunk.h
            AudioChunkManager.h)
-# Timed semaphore waits that end on time, and task threads that free their stack.
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/src/platform/linux
-           bell/WrappedSemaphore.cpp)
-# ov_open_known(): a song opens without the end of its file, which was one more
-# answer to wait for. Damaged headers no longer write outside the tables.
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell
-           bell/tremor)
-replace_in(${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/bell/include
-           bell/Task.h)
-
-# Surgical edit to the pinned cspot CMakeLists (bell is replaced wholesale above).
-#  1) CMake >= 3.27 hard-errors on cmake_minimum_required < 3.5.
-#  2) cspot links Apple Bonjour 'dns_sd' on the UNIX-but-not-Apple branch;
-#     vitasdk ships no such lib (mDNS is done by hand in ZeroconfAuthenticator).
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/CMakeLists.txt" _c)
-string(REGEX REPLACE "cmake_minimum_required\\(VERSION[^)]*\\)"
-                     "cmake_minimum_required(VERSION 3.10)" _c "${_c}")
-string(REGEX REPLACE "[^\n]*list\\(APPEND EXTRA_LIBS dns_sd\\)[^\n]*\n" "" _c "${_c}")
-file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/CMakeLists.txt" "${_c}")
-
 # One <iostream> anywhere links every C++ stream and its locales, 400 KB that
-# start with the app. Nothing here needs them: the includes go, and the two
-# places that did (an unused regex, bytes to hexadecimal) do without.
+# start with the app. Nothing here needs them: the includes go, and the one
+# place that did (bytes to hexadecimal) does without.
 foreach(_file include/ConfigJSON.h include/FileHelper.h include/LoginBlob.h include/TrackReference.h
-              include/Utils.h src/Utils.cpp bell/include/BinaryReader.h bell/include/HTTPServer.h)
+              include/Utils.h src/Utils.cpp)
   set(_file "${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot/${_file}")
   file(READ "${_file}" _before)
   string(REGEX REPLACE "#include <(iostream|sstream|fstream|iomanip|regex)>\r?\n" "" _c "${_before}")
-  string(REGEX REPLACE "[^\n]*std::regex routerPattern[^\n]*\n" "" _c "${_c}")
   string(REPLACE "std::stringstream ss;" "static const char digits[] = \"0123456789abcdef\";\n    std::string ss;" _c "${_c}")
   string(REPLACE "    ss << std::hex << std::setfill('0');\n" "" _c "${_c}")
   string(REPLACE "ss << std::setw(2) << static_cast<unsigned>(*it);" "ss += digits[*it >> 4];\n        ss += digits[*it & 15];" _c "${_c}")
@@ -257,36 +222,53 @@ foreach(_file include/ConfigJSON.h include/FileHelper.h include/LoginBlob.h incl
   endif()
 endforeach()
 
-# add CSpot sources
-# cspot and curl share one mbed TLS (tools/network.cmake).
-add_compile_definitions(BELL_USE_MBEDTLS)
-add_compile_definitions(VITA)
-# Both parse Spotify's answers, and bell's own versions have memory faults.
-file(STRINGS cspot/cspot/bell/cJSON/cJSON.h cjson REGEX "CJSON_VERSION_PATCH 19$")
-file(STRINGS cspot/cspot/bell/nanopb/pb.h nanopb REGEX "nanopb-0\\.4\\.9\\.3")
-if(NOT cjson OR NOT nanopb)
-  message(FATAL_ERROR "Old cJSON or nanopb: run tools/submodules.sh")
+if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tremor/info.c)
+  message(FATAL_ERROR "Libraries missing: run tools/submodules.sh")
 endif()
+# mbed TLS and curl.
 include(tools/network.cmake)
-# Spotify streams OGG Vorbis (decoded by tremor); the bundled libhelix MP3/AAC
-# codecs have no Vita assembly path (assembly.h: "Unsupported platform").
-set(BELL_DISABLE_CODECS ON CACHE BOOL "no libhelix MP3/AAC on Vita" FORCE)
-add_subdirectory("cspot/cspot" ${CMAKE_CURRENT_BINARY_DIR}/cspot)
-# The Vorbis decoder, the ciphers' glue and cJSON.
-target_compile_options(bell PRIVATE -O3)
-set_source_files_properties(cspot/cspot/src/Shannon.cpp cspot/cspot/src/AudioChunk.cpp
-  TARGET_DIRECTORY cspot PROPERTIES COMPILE_OPTIONS -O3)
+
+# --- The engine: cspot, what it needs around it (support/) and its libraries ---
+# Not with cspot's own CMakeLists, which builds the library bell too: bell has no
+# licence, and nothing of it is here (patch/README.md).
+set(_engine ${CMAKE_CURRENT_SOURCE_DIR}/cspot/cspot)
+
+# Tremor decodes Ogg Vorbis. Its files, but for those of patch/tremor: a song
+# opens without the end of its file, which was one more answer to wait for, and
+# damaged headers no longer write outside the tables. They include each other by
+# name, so they share a folder.
+set(_tremor ${CMAKE_CURRENT_BINARY_DIR}/tremor)
+foreach(_folder patch/tremor third_party/tremor)
+  file(GLOB _files RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/${_folder} ${_folder}/*.c ${_folder}/*.h)
+  list(REMOVE_ITEM _files ivorbisfile_example.c ${_tremor_files})
+  foreach(_file IN LISTS _files)
+    configure_file(${_folder}/${_file} ${_tremor}/${_file} COPYONLY)
+  endforeach()
+  list(APPEND _tremor_files ${_files})
+endforeach()
+list(FILTER _tremor_files INCLUDE REGEX "\\.c$")
+list(TRANSFORM _tremor_files PREPEND ${_tremor}/)
+
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nanopb/extra)
+find_package(Nanopb REQUIRED)
+set(NANOPB_OPTIONS "-I${_engine}")
+file(GLOB _protos ${_engine}/protobuf/*.proto)
+nanopb_generate_cpp(_proto_sources _proto_headers RELPATH ${_engine} ${_protos})
+
+file(GLOB _engine_sources ${_engine}/src/*.cpp support/*.cpp support/platform/*.cpp)
+add_library(cspot STATIC ${_engine_sources} ${_proto_sources} ${_proto_headers}
+  third_party/cJSON/cJSON.c ${_tremor_files})
+target_include_directories(cspot PUBLIC ${_engine}/include support third_party/cJSON
+  ${NANOPB_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR} ${_tremor})
+target_compile_definitions(cspot PUBLIC VITA PB_ENABLE_MALLOC PB_FIELD_32BIT)
+target_link_libraries(cspot PUBLIC mbedcrypto)
+set_target_properties(cspot PROPERTIES CXX_STANDARD 17)   # the one it was written for
+# The Vorbis decoder, the ciphers and cJSON.
+set_source_files_properties(${_tremor_files} third_party/cJSON/cJSON.c support/Crypto.cpp
+  ${_engine}/src/Shannon.cpp ${_engine}/src/AudioChunk.cpp PROPERTIES COMPILE_OPTIONS -O3)
 # Pictures and drawing.
 set_source_files_properties(src/Utils.cpp src/Picture.cpp src/Render.cpp src/DrawClip.cpp src/SystemGlyphs.cpp
   src/CircularBuffer.cpp PROPERTIES COMPILE_OPTIONS -O3)
-
-include_directories(
-  ${CMAKE_SOURCE_DIR}
-  ${CMAKE_SOURCE_DIR}/include
-  ${VITASDK}/arm-vita-eabi/include/freetype2
-  ${CMAKE_SOURCE_DIR}/cspot/cspot/include
-  ${CMAKE_SOURCE_DIR}/cspot/cspot/bell/include
-)
 
 add_executable(${PROJECT_NAME}
   src/main.cpp
@@ -331,6 +313,8 @@ add_executable(${PROJECT_NAME}
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE SPOTIVITA_VERSION="${VITA_VERSION}")
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_SOURCE_DIR} include
+  ${VITASDK}/arm-vita-eabi/include/freetype2)
 
 # Remote-control test server (see include/DevKit.h). It reads and writes files
 # over the LAN, so it is off unless a dev build asks for it.

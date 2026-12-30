@@ -64,7 +64,7 @@ enum class MercuryType : uint8_t
 
 extern std::map<MercuryType, std::string> MercuryTypeMap;
 
-class MercuryManager : public bell::Task
+class MercuryManager : public Task
 {
 private:
   Header tempMercuryHeader;

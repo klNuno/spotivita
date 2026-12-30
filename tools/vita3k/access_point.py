@@ -1,9 +1,11 @@
 """Log in to a local stand-in for Spotify's access point, inside Vita3K.
 
-The app starts with the credentials a phone handed over. One access point sends
-it to another, which is no refusal of the credentials. It must log in, keep
-the reusable ones of the welcome packet instead, and log in with those after a
-lost link. Run after tools/linux-build.sh dev. Nothing leaves this machine.
+A phone hands credentials over on the console's own server. A spoiled login must
+be refused, and a good one must reach the access point as the phone sent it.
+Then the app starts with such credentials. One access point sends it to another,
+which is no refusal of the credentials. It must log in, keep the reusable ones
+of the welcome packet instead, and log in with those after a lost link. Run
+after tools/linux-build.sh dev. Nothing leaves this machine.
 """
 import base64
 import hashlib
@@ -13,7 +15,11 @@ import re
 import secrets
 import socket
 import struct
+import subprocess
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from linux import DATA, ROOT, boot, command, shot, state, wait_for
 from player import fresh_install
@@ -21,6 +27,7 @@ from player import fresh_install
 M32 = 0xFFFFFFFF
 LOGIN, WELCOME, DECLINED = 0xAB, 0xAC, 0xAD
 TRY_ANOTHER_AP = 2
+PHONE_PORT = 2137   # src/main.cpp
 
 
 def rotl(x, n):
@@ -143,8 +150,8 @@ def parse(data):
 
 
 def dh_prime():
-    text = (ROOT / "cspot/cspot/bell/include/CryptoMbedTLS.h").read_text()
-    body = re.search(r"DHPrime\[\] = \{(.*?)\};", text, re.S).group(1)
+    text = (ROOT / "support/Crypto.cpp").read_text()
+    body = re.search(r"DhPrime\[DhSize\] = \{(.*?)\};", text, re.S).group(1)
     return int.from_bytes(bytes(int(b, 16) for b in re.findall(r"0x([0-9a-f]{2})", body)), "big")
 
 
@@ -153,7 +160,7 @@ class AccessPoint(threading.Thread):
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.prime = dh_prime()   # here: run() would hide a missing cspot
+        self.prime = dh_prime()   # here: run() would hide a missing file
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
         self.logins, self.link, self.error = [], None, None
@@ -212,6 +219,79 @@ class AccessPoint(threading.Thread):
             link.sendall(send.crypt(struct.pack(">BH", WELCOME, len(welcome)) + welcome, False) + send.finish())
 
 
+def openssl(cipher, key, data, iv=None):
+    command_line = ["openssl", "enc", "-e", "-nopad", f"-{cipher}", "-K", key.hex()] + (["-iv", iv.hex()] if iv else [])
+    return subprocess.run(command_line, input=data, stdout=subprocess.PIPE, check=True).stdout
+
+
+def sha1(data):
+    return hashlib.sha1(data).digest()
+
+
+class Phone:
+    """What Spotify does on a phone that picks the console in its list."""
+
+    def ask(self, form=None, path="/spotify_info?action=getInfo"):
+        data = urllib.parse.urlencode(form).encode() if form else None
+        with urllib.request.urlopen(f"http://127.0.0.1:{PHONE_PORT}{path}", data, timeout=5) as reply:
+            return json.load(reply)
+
+    def found(self):
+        try:
+            return self.ask()
+        except OSError:
+            return None
+
+    def login(self, info, user, kind, secret, spoil=False):
+        prime, private = dh_prime(), secrets.randbits(700)
+        shared = pow(int.from_bytes(base64.b64decode(info["publicKey"]), "big"), private, prime).to_bytes(96, "big")
+        # The credentials, sealed for the device, then for this conversation.
+        plain = b"I" + varint(len(user)) + user + b"P" + varint(kind) + b"Q" + varint(len(secret)) + secret
+        plain += bytes(-len(plain) % 16)
+        chained = bytearray(plain)
+        for i in range(16, len(chained)):
+            chained[i] ^= chained[i - 16]
+        device = sha1(hashlib.pbkdf2_hmac("sha1", sha1(info["deviceID"].encode()), user, 256, 20)) + b"\0\0\0\x14"
+        text = base64.b64encode(openssl("aes-192-ecb", device, bytes(chained)))
+        base, iv = sha1(shared)[:16], secrets.token_bytes(16)
+        sealed = openssl("aes-128-ctr", hmac.new(base, b"encryption", hashlib.sha1).digest()[:16], text, iv)
+        tag = hmac.new(hmac.new(base, b"checksum", hashlib.sha1).digest(), sealed, hashlib.sha1).digest()
+        if spoil:
+            sealed = bytes([sealed[0] ^ 1]) + sealed[1:]
+        return self.ask({"action": "addUser", "userName": user.decode(), "deviceName": "phone",
+                         "clientKey": base64.b64encode(pow(2, private, prime).to_bytes(96, "big")).decode(),
+                         "blob": base64.b64encode(iv + sealed + tag).decode()}, "/spotify_info")
+
+
+def check_phone():
+    ap, phone, secret = AccessPoint(), Phone(), secrets.token_bytes(130)
+    ap.busy = 0
+    ap.start()
+    with fresh_install():
+        DATA.mkdir(parents=True)
+        (DATA / "ap_override").write_text(f"127.0.0.1:{ap.port}\n")
+        with boot(ROOT / "build/dev/spotivita.vpk", "phone-login"):
+            info = wait_for(phone.found, 10)
+            try:
+                phone.ask(path="/")
+                raise AssertionError("The console has a page of its own")
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+            if phone.login(info, b"phone-name", 1, secret, spoil=True)["statusString"] != "ERROR-LOGIN-FAILED":
+                raise AssertionError("A spoiled login was taken")
+            if state()["screen"] != "login":
+                raise AssertionError("A spoiled login left the login screen")
+            if phone.login(info, b"phone-name", 1, secret)["statusString"] != "ERROR-OK":
+                raise AssertionError("The phone's login was refused")
+            wait_for(lambda: ap.error or state()["cspot"], 20)
+            if ap.error:
+                raise ap.error
+            if ap.logins != [("phone-name", 1, secret)]:
+                raise AssertionError(f"Unexpected login: {ap.logins}")
+            print("PASS a phone signs the console in, and a spoiled login is refused", flush=True)
+
+
 def check():
     ap = AccessPoint()
     ap.start()
@@ -243,4 +323,5 @@ def check():
 
 
 if __name__ == "__main__":
+    check_phone()
     check()

@@ -75,7 +75,7 @@ bool ConfigJSON::load()
 
 bool ConfigJSON::save()
 {
-    bell::JSONObject obj;
+    JSONObject obj;
 
     obj["volume"] = this->volume;
     obj["deviceName"] = this->deviceName;

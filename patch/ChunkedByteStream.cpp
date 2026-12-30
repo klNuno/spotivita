@@ -1,6 +1,7 @@
 #include "ChunkedByteStream.h"
 #include <unistd.h>
 #include <algorithm>
+#include "Logger.h"
 #include "PlayerSupport.h"
 
 // Requests per range before giving up on it, and link losses: a weak Wi-Fi that
@@ -114,7 +115,7 @@ void ChunkedByteStream::advanceOpen() {
     const size_t announced = header->headerFileSize;
     if (!header->isFailed && announced != AudioChunk::kSizeUnknown) {
         if (announced == 0) {
-            BELL_LOG(error, "cspot", "Empty audio file");
+            CSPOT_LOG(error, "Empty audio file");
             state = State::Failed;
             return;
         }
@@ -140,13 +141,13 @@ void ChunkedByteStream::advanceOpen() {
     if (headerLost || header->isFailed || stalled()) {
         // A reconnect fails the header chunk too: ask again on the new link.
         if (!headerLost && !headerAttempts.again(*header)) {
-            BELL_LOG(error, "cspot", "Header chunk kept failing, no file size");
+            CSPOT_LOG(error, "Header chunk kept failing, no file size");
             state = State::Failed;
             return;
         }
         headerLost = headerAttempts.mustWait();
         if (headerLost) return;
-        BELL_LOG(error, "cspot", "Header chunk failed or timed out, retrying");
+        CSPOT_LOG(error, "Header chunk failed or timed out, retrying");
         askHeader();
     }
 }
@@ -276,7 +277,7 @@ void ChunkedByteStream::loadAhead(size_t count) {
         auto chunk = getChunkForPosition(next * AUDIO_CHUNK_SIZE);
         if (chunk == nullptr) break;
         if (overtaken(chunk)) {
-            BELL_LOG(info, "cspot", "Range %d was overtaken, requesting it again", static_cast<int>(next));
+            CSPOT_LOG(info, "Range %d was overtaken, requesting it again", static_cast<int>(next));
             drop(chunk);
             chunk = requestChunk(next);
         }
@@ -314,12 +315,12 @@ size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
         auto chunk = getChunkForPosition(pos);
         if (chunk == nullptr) {
             if (!waitForLink()) break;
-            BELL_LOG(info, "cspot", "Chunk not found, requesting %d", static_cast<int>(pos / AUDIO_CHUNK_SIZE));
+            CSPOT_LOG(info, "Chunk not found, requesting %d", static_cast<int>(pos / AUDIO_CHUNK_SIZE));
             chunk = this->requestChunk(pos / AUDIO_CHUNK_SIZE);
         }
         if (!waitForChunk(chunk) || chunk->isFailed || chunk->startPosition > pos || chunk->endPosition <= pos) {
             if (aborted) return 0;
-            BELL_LOG(error, "cspot", "Chunk at %d failed or timed out, requesting it again", static_cast<int>(pos));
+            CSPOT_LOG(error, "Chunk at %d failed or timed out, requesting it again", static_cast<int>(pos));
             drop(chunk);
             if (!attempts.again(*chunk)) break;
             while (!aborted && attempts.mustWait()) usleep(CHUNK_WAIT_SLICE_MS * 1000);
@@ -338,7 +339,7 @@ size_t ChunkedByteStream::read(uint8_t *buf, size_t nbytes) {
         return count;
     }
     if (!aborted) {
-        BELL_LOG(error, "cspot", "Chunk at %d kept failing, giving up", static_cast<int>(pos));
+        CSPOT_LOG(error, "Chunk at %d kept failing, giving up", static_cast<int>(pos));
         lostChunk = true;
     }
     return 0;
