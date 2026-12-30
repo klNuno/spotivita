@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)
 
 set(VITA_APP_NAME "Spotivita")
 # Own TITLEID so Spotivita installs alongside the old CSpot (CSPOT0021), not over it.
