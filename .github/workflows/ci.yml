@@ -10,7 +10,7 @@ jobs:
         fail-fast: false
     runs-on:  ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Install cpplint
       # ubuntu-24.04 refuses a system-wide pip install (PEP 668).
@@ -30,33 +30,21 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
-    container: vitasdk/vitasdk:latest
     steps:
-    - uses: actions/checkout@v4
-    - name: Install build dependencies
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends git protobuf-compiler python3-protobuf python3-setuptools
+    - uses: actions/checkout@v7
 
-    - name: Fetch pinned sources
-      run: |
-        git config --global --add safe.directory "$GITHUB_WORKSPACE"
-        tools/submodules.sh
-
+    # The pinned SDK and libraries of a local build, so that a release is made
+    # of what the emulator tests ran. The script also refuses weak pthread
+    # symbols (see the --undefined loop in CMakeLists.txt).
     - name: Build VPK
       run: |
-        mkdir build && cd build
-        cmake .. && make -j$(nproc)
+        pipx install uv
+        JOBS=$(nproc) tools/linux-build.sh release
 
-    # A weak pthread symbol means std::mutex or std::condition_variable is a
-    # no-op or jumps to 0 at runtime (see the --undefined loop in CMakeLists.txt).
-    - name: No weak pthread symbols
-      run: "! arm-vita-eabi-nm build/spotivita | grep ' w pthread'"
-
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: spotivita-vpk
-        path: build/spotivita.vpk
+        path: build/release/spotivita.vpk
 
   # A v* tag publishes a release with the VPK built above. The notes list the
   # commits since the previous v* tag (tools/release_notes.py).
@@ -67,7 +55,7 @@ jobs:
     permissions:
       contents: write
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 0
 
@@ -84,7 +72,7 @@ jobs:
     - name: List commits since the previous release
       run: python3 tools/release_notes.py | tee notes.md
 
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         name: spotivita-vpk
 

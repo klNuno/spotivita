@@ -242,10 +242,10 @@ tools/linux-build.sh release
 ```
 
 With your own [VitaSDK](https://vitasdk.org), install vita2d, imgui-vita2d,
-FreeType, bzip2, PNG, libjpeg-turbo, Ogg, mbed TLS, zlib, zstd and taiHEN. The host needs
-CMake, protoc and Python with protobuf and setuptools. Run
-`tools/submodules.sh`, then `cmake -S . -B build && cmake --build build`.
-CMake downloads the pinned curl source and links it with mbed TLS. The VPK
+FreeType, bzip2, PNG, libjpeg-turbo, zlib and taiHEN. The host needs CMake,
+protoc and Python with protobuf and setuptools. Run `tools/submodules.sh`,
+then `cmake -S . -B build && cmake --build build`. CMake downloads the pinned
+sources of curl and mbed TLS. The VPK
 includes the [GPLv3 license](LICENSE) and [third-party notices](notices).
 
 ## Testing without the console in your hands

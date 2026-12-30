@@ -12,8 +12,11 @@ esac
 host="$PWD/build/host"
 export VITASDK="$host/vitasdk"
 mkdir -p "$host"
-sdk=vitasdk-x86_64-linux-gnu-2026-12-07_12-54-11.tar.bz2
+# VitaSDK 2026.08, its supported series, as https://vitasdk.org/channels/2026.08.json
+# stood on 2026-12-28: the compiler, then the libraries of tools/vita3k/sdk.sha256.
 base=https://github.com/vitasdk
+sdk=$base/autobuilds/releases/download/sdk-snapshot-20260825.611.1/vitasdk-x86_64-linux-gnu-2026-08-25_12-51-16.tar.bz2
+packages=$base/vitasdk-autobuild/releases/download/packages-2026.08-snapshot-20261228.108.1
 download() {
     local file="$host/$1" hash=$2 url=$3
     if ! echo "$hash  $file" | sha256sum --check --status; then
@@ -23,15 +26,16 @@ download() {
     fi
 }
 
-if [[ ! -f "$VITASDK/.spotivita-sdk" || tools/vita3k/sdk.sha256 -nt "$VITASDK/.spotivita-sdk" ]]; then
-    download sdk.tbz e560c4ef996fd5bb2cee2e388c3434dc03e22133c51c61d59936a3956c93c1ff \
-        "$base/autobuilds/releases/download/sdk-snapshot-20261207.996.1/$sdk"
+pins="$sdk $(sha256sum < tools/vita3k/sdk.sha256)"
+if [[ "$(cat "$VITASDK/.spotivita-sdk" 2> /dev/null)" != "$pins" ]]; then
+    download sdk.tbz ff0e1aa1d968222a98836fcb90ed2cd3e6f5b53074e94d69f8057c718b607a06 "$sdk"
+    rm -rf "$VITASDK"
     python3 -m tarfile -e "$host/sdk.tbz" "$host"
     while read -r hash file; do
-        download "$file" "$hash" "$base/packages/releases/download/master/$file"
-        tar -xf "$host/$file" -C "$VITASDK/arm-vita-eabi"
+        download "$file" "$hash" "$packages/$file"
+        tar -xf "$host/$file" -C "$VITASDK" --exclude='.[A-Z]*'
     done < tools/vita3k/sdk.sha256
-    touch "$VITASDK/.spotivita-sdk"
+    echo "$pins" > "$VITASDK/.spotivita-sdk"
 fi
 if [[ ! -x "$host/python/bin/python" ]]; then
     uv venv --clear --python 3.12 "$host/python"
