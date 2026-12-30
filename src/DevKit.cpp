@@ -50,6 +50,10 @@ const int PORT = 2138;
 // Idle time before a silent client is dropped (a 3 MB eboot upload never
 // stalls this long between packets).
 const int CLIENT_TIMEOUT_S = 20;
+// The client that is a file: a test without a network.
+const int SCRIPT = -2;
+const char SCRIPT_FILE[] = "ux0:data/cspot/script.txt";
+const char SCRIPT_ANSWERS[] = "ux0:data/cspot/script.out";
 
 // A request that must run on the GUI thread; the server thread waits for it.
 struct GuiCall {
@@ -62,6 +66,7 @@ std::mutex g_mutex;
 std::condition_variable g_cv;
 std::deque<std::shared_ptr<GuiCall>> g_calls;
 GUI *g_gui = nullptr;
+std::deque<std::string> g_script;   // the lines to come, for its own thread
 
 std::string callOnGui(std::function<std::string()> fn) {
     auto call = std::make_shared<GuiCall>();
@@ -75,7 +80,16 @@ std::string callOnGui(std::function<std::string()> fn) {
     return call->result;
 }
 
+bool writeFile(const char *path, int how, const void *data, size_t len) {
+    const SceUID fd = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | how, 0666);
+    if (fd < 0) return false;
+    const bool ok = sceIoWrite(fd, data, len) == static_cast<int>(len);
+    sceIoClose(fd);
+    return ok;
+}
+
 bool sendAll(int fd, const void *data, size_t len) {
+    if (fd == SCRIPT) return writeFile(SCRIPT_ANSWERS, SCE_O_APPEND, data, len);
     const char *p = static_cast<const char *>(data);
     while (len > 0) {
         int n = send(fd, p, len, 0);
@@ -95,7 +109,19 @@ bool sendBlob(int fd, const std::string &blob) {
     return sendText(fd, head) && sendAll(fd, blob.data(), blob.size());
 }
 
+// The next command of the script, after its waits. The answers name it.
+bool scriptLine(std::string *line) {
+    while (!g_script.empty()) {
+        *line = g_script.front();
+        g_script.pop_front();
+        if (line->compare(0, 5, "wait ") != 0) return sendText(SCRIPT, "> " + *line + "\n");
+        sceKernelDelayThread(atoi(line->c_str() + 5) * 1000);
+    }
+    return false;
+}
+
 bool recvLine(int fd, std::string *line) {
+    if (fd == SCRIPT) return scriptLine(line);
     line->clear();
     char c;
     while (true) {
@@ -431,6 +457,12 @@ void serve(int fd) {
             sendBlob(fd, blob);
         } else if (cmd == "quit") {
             sendText(fd, "OK\n");
+            if (fd == SCRIPT && !g_script.empty()) {   // the next launch goes on with it
+                std::string rest;
+                for (const auto &next : g_script) rest += next + "\n";
+                writeFile(SCRIPT_FILE, SCE_O_TRUNC, rest.data(), rest.size());
+                g_script.clear();
+            }
             g_gui->isRunning = false;
         } else if (!cmd.empty()) {
             sendText(fd, "ERR unknown command\n");
@@ -485,10 +517,28 @@ void *serverMain(void *) {
     return nullptr;
 }
 
+void *scriptMain(void *) {
+    Threads::enter("script");
+    std::string text, line;
+    if (!readFile(SCRIPT_FILE, &text)) return nullptr;
+    sceIoRemove(SCRIPT_FILE);   // a crash must not come back at each launch
+    std::stringstream lines(text);
+    while (std::getline(lines, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) g_script.push_back(line);
+    }
+    CSPOT_LOG(info, "devkit: %u lines of script", static_cast<unsigned>(g_script.size()));
+    serve(SCRIPT);
+    CSPOT_LOG(info, "devkit: end of the script");
+    return nullptr;
+}
+
 }  // namespace
 
 void start(GUI *gui) {
     g_gui = gui;
+    SceIoStat st;
+    if (sceIoGetstat(SCRIPT_FILE, &st) >= 0) start_pthread(scriptMain, nullptr, 0x10000);
     // A pthread: its callOnGui waits on a std::condition_variable.
     start_pthread(serverMain, nullptr, 0x10000);
 }
