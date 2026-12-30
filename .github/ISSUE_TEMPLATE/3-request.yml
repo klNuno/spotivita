@@ -1,0 +1,21 @@
+name: Request
+description: Something Spotivita should do, or do better.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The moment you missed it, before the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today?
+      description: In Spotify's own app, or with another player on the PS Vita.
+  - type: input
+    id: console
+    attributes:
+      label: Console, if it matters here
+      placeholder: PS TV

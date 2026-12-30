@@ -1,0 +1,60 @@
+name: It works, or it does not, on my PS Vita
+description: Two minutes to say how it went. Good news helps as much as bad news.
+title: "My PS Vita: "
+body:
+  - type: dropdown
+    id: result
+    attributes:
+      label: How far did it go?
+      options:
+        - Songs play
+        - Songs play, with cuts or noise
+        - Signed in, but songs do not play
+        - Sign-in fails
+        - It does not start, or it crashes
+    validations:
+      required: true
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options:
+        - PS Vita 1000 (OLED)
+        - PS Vita 2000 (Slim)
+        - PS TV
+        - Emulator
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      placeholder: 3.65 Enso, 3.74 HENlo
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Spotivita version
+      description: At the top of Settings.
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: account
+    attributes:
+      label: When was the Spotify account created?
+      description: Spotify refuses newer accounts in players like this one. This tells us which ones.
+      options:
+        - Before 2020
+        - 2020 to 2022
+        - "2023"
+        - "2024"
+        - "2025"
+        - "2026"
+        - I do not know
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: What you liked, what got in the way, how long you listened.

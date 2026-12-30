@@ -20,16 +20,26 @@ Your playlists, search, synced lyrics and Spotify Connect, streamed on the conso
 
 </div>
 
+> [!WARNING]
+> Spotivita is experimental, and it needs Spotify Premium.
+>
+> Even with Premium, your songs may not play. Spotify is closing players like
+> this one to [newer accounts](https://github.com/librespot-org/librespot/issues/1649),
+> and nobody has found a way around it. You would still sign in and browse, then
+> Spotivita says that Spotify refuses the songs.
+>
+> Spotify has not approved this program: use it at your own risk.
+
+Tried it? [Tell us how it went](https://github.com/klNuno/spotivita/issues/new/choose),
+even when everything worked. It was made on one PS Vita, so every other console,
+router and account teaches us something.
+
 ## What you need
 
 - A PS Vita with [HENkaku or Enso](https://vita.hacks.guide) and VitaShell,
   and "Enable Unsafe Homebrew" turned on in HENkaku Settings.
-- Spotify Premium.
+- Spotify Premium, and rather an old account: see the warning above.
 - Wi-Fi. Songs are streamed, nothing is kept for offline listening.
-
-Spotivita uses [cspot](https://github.com/feelfreelinux/cspot) to play music.
-Spotify can refuse it the key of a song even on Premium, especially on newer
-accounts, so a successful sign-in does not guarantee playback.
 
 ## Install
 
@@ -182,6 +192,19 @@ square and SELECT together to turn the display off.
 - Settings shows the version, and tells when a newer one is out here. The
   question is asked when you open Settings, never at launch.
 
+## When something goes wrong
+
+- "Spotify refuses audio keys to this account": it is not Premium, or Spotify
+  refuses it in this kind of player. Another program built on librespot would
+  get the same answer.
+- The phone does not list Spotivita: a guest network hides devices from each
+  other. Use the main one, or sign in with a code.
+- Anything else: `ux0:data/cspot/log.txt` tells what happened. Each start erases
+  the one before, so copy it with VitaShell before you open Spotivita again, and
+  attach it to a [bug report](https://github.com/klNuno/spotivita/issues/new?template=2-bug.yml).
+  It holds the titles played and the names of your Spotify devices, never your
+  account. Never send `authBlob.json` or a crash dump: they open your account.
+
 ## Status
 
 The Linux tests run the VPK in Vita3K with a local profile, sample songs and
@@ -253,6 +276,12 @@ VITA_HOST=<vita-ip> python tools/vitactl.py "state; tap 660 492; shot s.png"
   without a phone. Details are in [tools/vita3k/README.md](tools/vita3k/README.md).
 - `vitactl netdrop` cuts the link to Spotify's access point the way a Wi-Fi
   loss does, and `netdrop write` makes the next send fail.
+
+## Contributing
+
+Results from other consoles, bug reports and fixes are all welcome:
+[CONTRIBUTING.md](.github/CONTRIBUTING.md) says how. For a security problem, see
+[SECURITY.md](.github/SECURITY.md).
 
 ## Credits
 
