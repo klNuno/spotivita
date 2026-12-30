@@ -15,6 +15,7 @@ DATA = Path(__file__).parents[1] / "common_data"
 SYSTEM = DATA / "sce_sys"
 OUT = SYSTEM / "livearea/contents"
 GREEN = (30, 215, 96)
+WHITE = (255, 255, 255)
 FINE = 3   # drawn larger, then reduced
 
 
@@ -74,23 +75,23 @@ def main():
     page = Image.new("RGB", (840 * FINE, 500 * FINE), (0, 0, 0))
     draw = ImageDraw.Draw(page)
     record(draw, 690, 400, 330)
-    draw.text((48 * FINE, 40 * FINE), "Spotivita", (255, 255, 255), font("Bold", 58))
+    draw.text((48 * FINE, 40 * FINE), "Spotivita", WHITE, font("Bold", 58))
     draw.text((51 * FINE, 116 * FINE), "Your Spotify library, on the Vita", (179, 179, 179), font("Medium", 25))
     save(page, (840, 500), OUT / "bg0.png")
 
     # The console writes "Start" under the logo, and cuts the icon to a disc.
     fine = 8
-    gate = Image.new("RGB", (280 * fine, 158 * fine), GREEN)
+    gate = Image.new("RGB", (280 * fine, 158 * fine), WHITE)
     logo(ImageDraw.Draw(gate), 140, 64, 160, fine)
     save(gate, (280, 158), OUT / "startup.png")
 
-    icon = Image.new("RGB", (128 * fine, 128 * fine), GREEN)
+    icon = Image.new("RGB", (128 * fine, 128 * fine), WHITE)
     logo(ImageDraw.Draw(icon), 64, 64, 110, fine)
     save(icon, (128, 128), SYSTEM / "icon0.png")
 
-    disc = Image.new("RGBA", (200 * fine, 200 * fine), (*GREEN, 0))
+    disc = Image.new("RGBA", (200 * fine, 200 * fine), (*WHITE, 0))
     draw = ImageDraw.Draw(disc)
-    draw.ellipse((0, 0, 200 * fine - 1, 200 * fine - 1), GREEN)
+    draw.ellipse((0, 0, 200 * fine - 1, 200 * fine - 1), WHITE)
     logo(draw, 100, 100, 172, fine)
     disc.resize((200, 200), Image.LANCZOS).save(DATA / "icon_alpha.png", optimize=True)
 
