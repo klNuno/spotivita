@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="common_data/sce_sys/icon0.png" width="96" alt="">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img src="docs/logo-light.svg" width="150" alt="">
+</picture>
 
 # Spotivita
 
