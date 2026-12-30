@@ -245,8 +245,8 @@ With your own [VitaSDK](https://vitasdk.org), install vita2d, imgui-vita2d,
 FreeType, bzip2, PNG, libjpeg-turbo, zlib and taiHEN. The host needs CMake,
 protoc and Python with protobuf and setuptools. Run `tools/submodules.sh`,
 then `cmake -S . -B build && cmake --build build`. CMake downloads the pinned
-sources of curl and mbed TLS. The VPK
-includes the [GPLv3 license](LICENSE) and [third-party notices](notices).
+sources of curl and mbed TLS. The VPK includes the [GPLv3 license](LICENSE) and
+[third-party notices](notices).
 
 ## Testing without the console in your hands
 
@@ -292,6 +292,9 @@ Results from other consoles, bug reports and fixes are all welcome:
 - Font Awesome Free 5.15.4 (SIL OFL 1.1) and FreeType.
 - [feelfreelinux](https://github.com/feelfreelinux) and contributors for cspot
   and bell.
+- [go-librespot](https://github.com/devgianlu/go-librespot) by devgianlu and
+  contributors, for the proof of work of the sign-in (GPL-3.0), and
+  [librespot](https://github.com/librespot-org/librespot) (MIT).
 - The vitasdk, vita2d, Dear ImGui and vitacompanion projects.
 - [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) (OFL) and
   [Roboto](https://github.com/googlefonts/roboto) (Apache License 2.0, see
@@ -302,3 +305,7 @@ Results from other consoles, bug reports and fixes are all welcome:
 Using this code to connect to Spotify's API may be prohibited by their terms of
 service. Use at your own risk. The developers are not responsible for any
 negative consequences, including account closure.
+
+Spotivita is an unofficial project. It is not affiliated with, endorsed or
+sponsored by Spotify AB or Sony Interactive Entertainment. Spotify, PlayStation
+and PS Vita are trademarks of their respective owners.
