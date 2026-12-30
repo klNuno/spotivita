@@ -1,18 +1,52 @@
-Spotivita is distributed under GNU GPL version 3.
+Spotivita, Copyright (C) 2026 klNuno and contributors.
+Distributed under GNU GPL version 3, without any warranty.
 Source and build instructions: https://github.com/klNuno/spotivita
+The tag of a release holds its exact source, with the versions and addresses of
+the libraries it is built with.
 
-cspot, Copyright 2020 feelfreelinux and alufers, GPL-3.0-or-later.
-The Vita patches replace connection, discovery, queue and playback code in cspot
-and bell. See the patch directory of the corresponding source revision.
+Spotivita is an unofficial project. It is not affiliated with, endorsed or
+sponsored by Spotify AB or Sony Interactive Entertainment. Spotify, PlayStation
+and PS Vita are trademarks of their respective owners.
 
-FreeType is copyright (C) 1996-2025 The FreeType Project (www.freetype.org).
+Spotivita started from cspot_vita by Michał Bogdziewicz.
+https://github.com/michal4132/cspot_vita
+
+cspot, Copyright (C) 2020 feelfreelinux and alufers, GPL-3.0-or-later.
+https://github.com/feelfreelinux/cspot
+bell, by feelfreelinux and contributors, split from cspot in November 2021. Its
+repository carries no licence file. It is used here as part of cspot.
+https://github.com/feelfreelinux/bell
+Spotivita is a modified version of both. The files of its patch directory
+replace theirs, and CMakeLists.txt edits others when it configures the build.
+Changed from June to December 2026: dates and authors are in the Git history.
+
+The login5 hashcash solver is ported from go-librespot by devgianlu and
+contributors, GPL-3.0. https://github.com/devgianlu/go-librespot
+Protocol definitions partly from librespot, Copyright (c) 2015 Paul Lietar, MIT.
+The Shannon stream cipher is by QUALCOMM Incorporated.
+
+FreeType is copyright (C) 1996-2026 The FreeType Project (www.freetype.org).
 All rights reserved.
-Roboto, Copyright 2011 Google Inc., Apache-2.0.
 This software is based in part on the work of the Independent JPEG Group
 (libjpeg-turbo, https://libjpeg-turbo.org).
 Mbed TLS is used under Apache-2.0. See https://github.com/Mbed-TLS/mbedtls.
+libpng and zlib, https://www.libpng.org and https://zlib.net.
+stb_image by Sean Barrett, public domain.
+
+This program uses pthread-embedded, which is covered by the GNU Lesser General
+Public License. Copyright (C) 1998 John E. Bossom, Copyright (C) 1999, 2005
+Pthreads-win32 contributors, Copyright (C) 2008 Jason Schmidlapp. Its Vita parts
+are Copyright (c) 2016 Davee, MIT. https://github.com/vitasdk/pthread-embedded
+newlib, several copyright holders, see their notices below.
+https://github.com/vitasdk/newlib
+vita-headers, Copyright 2017 vitasdk, MIT.
+taiHEN, Copyright (c) 2016 Yifan Lu, MIT.
+Dear ImGui, Copyright (c) 2014-2020 Omar Cornut, MIT, and its vita2d port,
+Copyright (c) 2020 cy33hc, MIT.
+
+Roboto, Copyright 2011 Google Inc., Apache-2.0.
 Font Awesome Free 5.15.4, Copyright (c) Font Awesome, SIL OFL 1.1.
 Plus Jakarta Sans, Copyright 2020 The Plus Jakarta Sans Project Authors, SIL OFL 1.1.
 Selawik, Copyright 2015 Microsoft Corporation, SIL OFL 1.1.
-The Mozilla root certificates are covered by MPL 2.0.
+The Mozilla root certificates are covered by MPL 2.0, https://mozilla.org/MPL/2.0/.
 Source: https://curl.se/docs/caextract.html

@@ -10,7 +10,6 @@
 #include <utility>
 #include "Utf16.h"
 
-// Based off of libkdbvita by usineur -> https://github.com/usineur/libkbdvita/blob/master/kbdvita.c
 namespace Keyboard {
 
 static bool running = false;

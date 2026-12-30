@@ -133,7 +133,8 @@ bool httpPost(const std::string &url, const std::string &body, const Headers &he
     return status && *status != 0;
 }
 
-// Hashcash proof of work (matches go-librespot / librespot)
+// Hashcash proof of work. Ported to C++ from go-librespot, login5/hashcash.go
+// (https://github.com/devgianlu/go-librespot, GPL-3.0), changed in 2026.
 // ----------------------------------------------------------------------------
 
 int trailingZeros8(uint8_t b) {
