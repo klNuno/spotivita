@@ -34,6 +34,7 @@ On a real console, `tools/vitactl.py deploy` replaces the program over Wi-Fi.
 | --- | --- |
 | `src`, `include` | The program: screens, network, touch, sound output |
 | `patch` | Files that replace those of cspot, the Spotify protocol and the player |
+| `support` | What cspot needs around it: cryptography, the server phones talk to, threads |
 | `cspot` | cspot itself, a submodule. Never commit a change there, use `patch` |
 | `tests` | Tests that run on your computer |
 | `tools` | Build, emulator checks, remote control of a console, pictures |

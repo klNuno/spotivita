@@ -118,7 +118,7 @@ pwsh -File tools/vita3k/vita3k.ps1 smoke build/spotivita.vpk out/screen.png
 
 ## Networking
 
-Guest BSD sockets (`sceNetSocket`, `sceNetBind`, `sceNetListen`, `sceNetAccept`) map one to one onto host WinSock sockets (`vita3k/net/src/posixsocket.cpp`); addresses and ports are copied without translation. A guest server bound to `INADDR_ANY:2138` listens on the host's `0.0.0.0:2138`, so `127.0.0.1:2138` on the host reaches it. On Windows a first listen on a non-loopback address by a new executable can raise the Windows Defender Firewall prompt on the user's desktop, so the app has a loopback mode: with `ux0:data/cspot/loopback` present (create it under `portable/fs/ux0/data/cspot/`), the devkit server binds `127.0.0.1` and Zeroconf is not started.
+Guest BSD sockets (`sceNetSocket`, `sceNetBind`, `sceNetListen`, `sceNetAccept`) map one to one onto host WinSock sockets (`vita3k/net/src/posixsocket.cpp`); addresses and ports are copied without translation. A guest server bound to `INADDR_ANY:2138` listens on the host's `0.0.0.0:2138`, so `127.0.0.1:2138` on the host reaches it. On Windows a first listen on a non-loopback address by a new executable can raise the Windows Defender Firewall prompt on the user's desktop, so the app has a loopback mode: with `ux0:data/cspot/loopback` present (create it under `portable/fs/ux0/data/cspot/`), the devkit server and the one that phones sign in with (port 2137) bind `127.0.0.1`, and nothing announces the console on the network.
 
 Vita3K's `sceNetAccept` writes the peer address unconditionally: `accept(fd, NULL, NULL)` crashed the emulator itself (host write at 0x0) on the first connection. Pass real out-parameters.
 

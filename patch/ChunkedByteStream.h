@@ -1,8 +1,6 @@
 #ifndef CSPOT_CHUNKEDBYTESTREAM_H
 #define CSPOT_CHUNKEDBYTESTREAM_H
 
-#include "ByteStream.h"
-#include "BellLogger.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -15,7 +13,7 @@
 // Threads: open() and poll() run on the cspot thread, everything else on the
 // player thread, abort() anywhere. No wait is unbounded: a range that stays
 // unanswered is asked again, and abort() ends every wait.
-class ChunkedByteStream : public bell::ByteStream {
+class ChunkedByteStream {
 private:
     enum class State : uint8_t { Pending, Ready, Failed };
 
@@ -132,7 +130,7 @@ public:
     // all there is.
     bool hasAhead(size_t count);
 
-    // ---- ByteStream methods ----
+    // ---- What the decoder asks ----
     // Bytes read, fewer than asked at the end of a chunk; 0 at the end of the
     // file, after abort() or once lost().
     size_t read(uint8_t *buf, size_t nbytes);

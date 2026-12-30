@@ -1,4 +1,4 @@
-// Test double for bell's Crypto: a keystream that depends on the key, the
+// Test double for support/Crypto.h: a keystream that depends on the key, the
 // block counter and the byte index, like AES-CTR, without mbed TLS.
 #pragma once
 

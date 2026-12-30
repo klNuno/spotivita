@@ -25,7 +25,7 @@
 // is about is still the newest, so spirc never sees a stale event. Tracks are
 // deleted outside currentTrackMutex and the slot lock: a SpotifyTrack
 // destructor waits for its callbacks on the cspot thread, which take them.
-class Player : public bell::Task {
+class Player : public Task {
 private:
     std::shared_ptr<MercuryManager> manager;
     SpotifyTrack *currentTrack = nullptr;   // guarded by currentTrackMutex

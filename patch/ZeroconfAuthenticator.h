@@ -1,61 +1,39 @@
 #ifndef ZEROCONFAUTHENTICATOR_H
 #define ZEROCONFAUTHENTICATOR_H
 
-#include <vector>
-#include <unistd.h>
-#include <string>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
-#include <BaseHTTPServer.h>
-#include <cstdlib>
-#include "Utils.h"
-#include "LoginBlob.h"
+#include <string>
 #include "Crypto.h"
-#include "Task.h"
-#include "ConstantParameters.h"
-
-
-#ifdef ESP_PLATFORM
-#include "mdns.h"
-#elif defined(VITA)
-// Spotivita: vitasdk has no dns_sd, the Vita answers mDNS itself
-// (ZeroconfAuthenticator.cpp).
-#else
-#include "dns_sd.h"
-#include <unistd.h>
-#endif
-
-#ifndef SOCK_NONBLOCK
-#define SOCK_NONBLOCK O_NONBLOCK
-#endif
-
-#define SERVER_PORT_MAX 65535 // Max usable tcp port
-#define SERVER_PORT_MIN 1024 // 0-1024 services ports
+#include "HttpServer.h"
+#include "LoginBlob.h"
 
 // Spotivita: false when this login is not taken, and the phone is told.
 typedef std::function<bool(std::shared_ptr<LoginBlob>)> authCallback;
 
 #ifdef VITA
-// Shows or hides the console in the phones' device list. On from
-// registerHandlers; the app turns it off once a login starts.
+// Shows or hides the console in the phones' device list, once announce() said
+// where it is. The app turns it off when a login starts.
 void spotivita_advertise(bool on);
 #endif
 
 class ZeroconfAuthenticator {
 private:
-    int serverPort;
-    bool authorized = false;
-    std::unique_ptr<Crypto> crypto;
-    std::shared_ptr<bell::BaseHTTPServer> server;
+    Crypto crypto;
     authCallback gotBlobCallback;
-    void startServer();
     std::string buildJsonInfo();
-    bool handleAddUser(std::map<std::string, std::string>& queryMap);
-    void registerZeroconf();
-    std::string getParameterFromUrlEncoded(std::string data, std::string param);
+    bool handleAddUser(std::map<std::string, std::string>& queryData);
 public:
-    ZeroconfAuthenticator(authCallback callback, std::shared_ptr<bell::BaseHTTPServer> httpServer);
-    void registerHandlers();
+    explicit ZeroconfAuthenticator(authCallback callback);
+    // What a phone asks of /spotify_info, and the login it sends there. The
+    // login ends in the callback.
+    std::string answer(HttpRequest &request);
+#ifdef VITA
+    // Tells the phones around of the server on that port.
+    void announce(uint16_t port);
+#endif
 };
 
 #endif

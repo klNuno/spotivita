@@ -7,8 +7,8 @@ foreach(document notices/components.txt LICENSE notices/Pairing-MIT.txt notices/
                  notices/FreeType.txt notices/FreeType-bdf-pcf.txt
                  notices/Bzip2.txt notices/Librespot-MIT.txt notices/PthreadEmbedded.txt notices/LGPL-2.1.txt
                  notices/VitaHeaders-MIT.txt notices/TaiHEN-MIT.txt notices/Newlib.txt
-                 cspot/cspot/bell/cJSON/LICENSE cspot/cspot/bell/nanopb/LICENSE.txt
-                 cspot/cspot/bell/tremor/COPYING "${curl_SOURCE_DIR}/COPYING" notices/CurlInet-ISC.txt)
+                 third_party/cJSON/LICENSE third_party/nanopb/LICENSE.txt
+                 third_party/tremor/COPYING "${curl_SOURCE_DIR}/COPYING" notices/CurlInet-ISC.txt)
   get_filename_component(path "${document}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
   file(READ "${path}" text)

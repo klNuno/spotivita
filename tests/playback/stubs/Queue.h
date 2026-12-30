@@ -1,4 +1,4 @@
-// Test double for patch/Queue.h, which waits on Vita kernel objects.
+// Test double for support/Queue.h, which waits on Vita kernel objects.
 #pragma once
 
 #include <chrono>              // NOLINT
@@ -7,7 +7,6 @@
 #include <mutex>               // NOLINT
 #include <utility>
 
-namespace bell {
 template <class T>
 class Queue {
  public:
@@ -40,4 +39,3 @@ class Queue {
     std::deque<T> items_;
     bool closed_ = false;
 };
-}  // namespace bell

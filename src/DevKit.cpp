@@ -492,7 +492,7 @@ void *serverMain(void *) {
     }
     CSPOT_LOG(info, "devkit: listening on port %d", PORT);
     // Blocking accept loop: vitasdk's select() never reports a listening
-    // socket readable (same trap as bell's HTTPServer, see patch/bell).
+    // socket readable (the same in support/HttpServer.cpp).
     while (true) {
         // Real out-parameters: Vita3K's accept() writes them unconditionally
         // and a NULL here crashed the whole emulator on the first connection.

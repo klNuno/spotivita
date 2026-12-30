@@ -8,9 +8,9 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cxx=${CXX:-g++}
 cc=${CC:-gcc}
-flags=(-std=c++20 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -Iinclude -Icspot/cspot/bell/cJSON)
+flags=(-std=c++20 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -Iinclude -Ithird_party/cJSON)
 
-"$cc" -c -O1 -g -fsanitize=address,undefined cspot/cspot/bell/cJSON/cJSON.c -o "$out/cJSON.o"
+"$cc" -c -O1 -g -fsanitize=address,undefined third_party/cJSON/cJSON.c -o "$out/cJSON.o"
 
 # name, then what it links with.
 check() {
@@ -40,18 +40,20 @@ check release_test src/Release.cpp & jobs+=($!)
 check utf16_test & jobs+=($!)
 check mdns_test -Ipatch & jobs+=($!)
 check http_retry_test & jobs+=($!)
-check config_test patch/ConfigJSON.cpp cspot/cspot/bell/src/JSONObject.cpp "$out/cJSON.o" -Ipatch -isystem tests/playback/track \
-    -isystem tests/playback/stubs -isystem cspot/cspot/include -isystem cspot/cspot/bell/include & jobs+=($!)
-check cli_file_test src/CliFile.cpp -Icspot/cspot/include -Icspot/cspot/bell/include -Wl,--wrap=rename -pthread & jobs+=($!)
+check log_test src/Log.cpp & jobs+=($!)
+check http_server_test support/HttpServer.cpp -Isupport -isystem tests/playback/stubs -pthread & jobs+=($!)
+check config_test patch/ConfigJSON.cpp support/JSONObject.cpp "$out/cJSON.o" -Ipatch -isystem tests/playback/track \
+    -isystem tests/playback/stubs -isystem cspot/cspot/include -isystem support & jobs+=($!)
+check cli_file_test src/CliFile.cpp -Icspot/cspot/include -Wl,--wrap=rename -pthread & jobs+=($!)
 # Our replacements first, the rest of the decoder from the submodule. The limits are close to the
 # console's; VORBIS_SERIES picks other damage, the same on every machine.
 vorbis() {
-    local tremor=cspot/cspot/bell/tremor sources=(patch/bell/tremor/*.c) file
+    local tremor=third_party/tremor sources=(patch/tremor/*.c) file
     for file in "$tremor"/*.c; do
-        [[ $file == *example* || $file == *framing* || -e patch/bell/tremor/${file##*/} ]] || sources+=("$file")
+        [[ $file == *example* || $file == *framing* || -e patch/tremor/${file##*/} ]] || sources+=("$file")
     done
     "$cc" -g -O2 -w -fsanitize=address,undefined -fno-sanitize-recover=all -fno-sanitize=shift,signed-integer-overflow \
-        -Ipatch/bell/tremor -I"$tremor" tests/vorbis_test.c "${sources[@]}" -lm -Wl,--wrap=malloc,--wrap=calloc -o "$out/vorbis_test"
+        -Ipatch/tremor -I"$tremor" tests/vorbis_test.c "${sources[@]}" -lm -Wl,--wrap=malloc,--wrap=calloc -o "$out/vorbis_test"
     export ASAN_OPTIONS=allocator_may_return_null=1:max_allocation_size_mb=16
     ulimit -s 256
     local series runs=() bad=0

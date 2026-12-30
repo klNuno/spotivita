@@ -5,7 +5,7 @@
 #include "MercuryManager.h"
 
 AudioChunkManager::AudioChunkManager()
-    : bell::Task("AudioChunkManager", 4 * 1024, 0, 1) {
+    : Task("AudioChunkManager") {
     startTask();
 }
 
