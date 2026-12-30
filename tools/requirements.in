@@ -4,6 +4,6 @@ cmake==3.31.10
 ninja==1.13.2
 protobuf==4.25.8
 protoc-wheel-0==25.3
-setuptools==80.10.2
+setuptools==84.1.0
 cpplint==2.0.2
 pillow==13.0.0

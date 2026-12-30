@@ -20,11 +20,11 @@ cmake==3.31.10 \
     --hash=sha256:e135d5f1e59f1dc1c80eea87321977d6c0eff86cb601c28e0965a1dd457ea587 \
     --hash=sha256:ec3d14a0e72e401b3665034dc37901df17f0b4e9c5b163be6cfedfb93470ac0f \
     --hash=sha256:f1ea1fe826355560e8976c3d5794d9357444209bc0e0d56676c71e6a571fd474
-    # via -r tools/requirements.in
+    # via -r requirements.in
 cpplint==2.0.2 \
     --hash=sha256:7ec188b5a08e604294ae7e7f88ec3ece2699de857f0533b305620c8cf237cad5 \
     --hash=sha256:8a5971e4b5490133e425284f0c566c7ade0b959e61018d2c9af3ff7f357ddc57
-    # via -r tools/requirements.in
+    # via -r requirements.in
 ninja==1.13.2 \
     --hash=sha256:09de9ab04f7352f51570c73fd4913acb1e6c24be0a72cd8b80243d4d3ed04925 \
     --hash=sha256:0e083700470c02ca154a855ae6d692d03564f5064cae52e113896f9ccc078418 \
@@ -45,7 +45,7 @@ ninja==1.13.2 \
     --hash=sha256:d775a5e43e9088f507a6250d57fcf5678eb31268c545feb5064ffeee33735622 \
     --hash=sha256:f90f84affc441e219f15fe52532806c1c9dbd22fb66c3addddce88a3deaabab7 \
     --hash=sha256:fd82e26c0706ad4ab88e5fdd26f3fab0a987a90f810160f6c322e752c6af298b
-    # via -r tools/requirements.in
+    # via -r requirements.in
 pillow==13.0.0 \
     --hash=sha256:02464da86f561f410e13b061ec37c3068a9cb557a095494157742d07b3c24a27 \
     --hash=sha256:04a63720f79e22fd54d897c233a68314c50ca0603360f54ce2bd5db8f0f43782 \
@@ -130,7 +130,7 @@ pillow==13.0.0 \
     --hash=sha256:fc481f742ccda20e9ed760b8f978dff50f2a4e9bc253ac167fb0a05b0783ef52 \
     --hash=sha256:ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b \
     --hash=sha256:ffea6b2986a797c84b6d1d27d4f43e0b83c73fc16281a930891cd237cf0d08fe
-    # via -r tools/requirements.in
+    # via -r requirements.in
 protobuf==4.25.8 \
     --hash=sha256:077ff8badf2acf8bc474406706ad890466274191a48d0abd3bd6987107c9cde5 \
     --hash=sha256:15a0af558aa3b13efef102ae6e4f3efac06f1eea11afb3a57db2901447d9fb59 \
@@ -143,7 +143,7 @@ protobuf==4.25.8 \
     --hash=sha256:ca809b42f4444f144f2115c4c1a747b9a404d590f18f37e9402422033e464e0f \
     --hash=sha256:d552c53d0415449c8d17ced5c341caba0d89dbf433698e1436c8fa0aae7808a3 \
     --hash=sha256:f4510b93a3bec6eba8fd8f1093e9d7fb0d4a24d1a81377c10c0e5bbfe9e4ed24
-    # via -r tools/requirements.in
+    # via -r requirements.in
 protoc-wheel-0==25.3 \
     --hash=sha256:10e22bd0757f1231c14afff5b1e699748a9e28a06cd2855d0ea36fa1938160c0 \
     --hash=sha256:25ce60ce9dbec6d041e955a5543e3970472b5e8f2158cab8dd75b37067cb3402 \
@@ -151,8 +151,4 @@ protoc-wheel-0==25.3 \
     --hash=sha256:2f4fce45dcc60b65f0991cf991e427003696124800a71c8f0bc972f3849ee493 \
     --hash=sha256:51589627c0b89427d05996b0a86d017789d1ee112fe3449eb555e33092e9dd18 \
     --hash=sha256:a51d71fb103797950647fa31f3c0d8b9b0c88a19ef76c3c37b8c436c40005374
-    # via -r tools/requirements.in
-setuptools==80.10.2 \
-    --hash=sha256:8b0e9d10c784bf7d262c4e5ec5d4ec94127ce206e8738f29a437945fbc219b70 \
-    --hash=sha256:95b30ddfb717250edb492926c92b5221f7ef3fbcc2b07579bcd4a27da21d0173
-    # via -r tools/requirements.in
+    # via -r requirements.in
