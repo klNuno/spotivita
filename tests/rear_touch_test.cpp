@@ -147,9 +147,17 @@ void anotherGripDoesNothing() {
     // All that held it slide at once.
     CHECK(nothing(follow({{{0, 700, 500}, {2000, 700, 500}, {2250, 760, 700}, {4000, 760, 700}},
                           {{0, 1100, 500}, {2000, 1100, 500}, {2250, 1060, 690}, {4000, 1060, 690}}})));
-    // And then one of them scrolls.
-    CHECK(follow({{{0, 700, 500}, {2000, 700, 500}, {2250, 760, 300}, {4000, 760, 300}, {4300, 760, 700}},
+    // And then one of them scrolls, soon after.
+    CHECK(follow({{{0, 700, 500}, {2000, 700, 500}, {2250, 760, 300}, {2650, 760, 300}, {2950, 760, 700}},
                   {{0, 1100, 500}, {2000, 1100, 500}, {2250, 1060, 290}, {5000, 1060, 290}}}).scroll > 80.0f);
+    // Four land, the last one settles; four pat it twice.
+    CHECK(nothing(play({{700, 300, 700, 300, 0, 900}, {900, 300, 900, 300, 20, 900}, {1100, 300, 1100, 300, 40, 900},
+                        {1300, 300, 1300, 420, 60, 300}})));
+    std::vector<Stroke> pats;
+    for (const uint64_t from : {0, 300}) {
+        for (int i = 0; i < 4; i++) pats.push_back({700.0f + 200 * i, 300, 700.0f + 200 * i, 300, from + 20 * i, 120});
+    }
+    CHECK(nothing(play(pats)));
 }
 
 void aStrokeScrolls() {
@@ -202,6 +210,13 @@ void swipes() {
     CHECK(only(play({{800, 500, 1150, 650, 0, 250}}), RearGesture::SwipeRight));
     // Told as it goes, once: the finger comes back without lifting.
     CHECK(only(follow({{{0, 1300, 500}, {200, 700, 500}, {700, 1300, 500}, {1000, 1300, 500}}}), RearGesture::SwipeLeft));
+    // It stays there, and another finger scrolls half a second later.
+    const Seen after = follow({{{0, 1300, 400}, {200, 700, 400}, {2000, 700, 400}},
+                               {{700, 1000, 300}, {1000, 1000, 700}, {1008, 1000, 700}}});
+    CHECK(after.gestures.size() == 1 && after.scroll > 100.0f);
+    // Two songs on.
+    CHECK_EQ(play({{1300, 500, 700, 500, 0, 180}, {1300, 500, 700, 500, 330, 180}}).gestures.size(), 2u);
+    CHECK(only(follow({{{0, 900, 400}, {5000, 900, 400}, {5250, 1270, 420}, {5400, 1270, 420}}}), RearGesture::SwipeRight));
     CHECK(nothing(play({{1300, 500, 1080, 500, 0, 200}})));   // short
     CHECK(nothing(play({{1300, 500, 600, 500, 0, 1800}})));   // slow
     CHECK(nothing(play({{1300, 250, 700, 750, 0, 200}})));    // aslant
@@ -242,8 +257,9 @@ void aThumbOnTheFrontStopsIt() {
     uint64_t t = BOOT;
     for (; t < BOOT + 200; t += 8, finger.y += 12) rear.sample(t, &finger, 1);
     CHECK(rear.scrolling());
+    CHECK(rear.pending());
     rear.block();
-    rear.takeScroll();
+    CHECK(!rear.pending());
     for (; t < BOOT + 300; t += 8, finger.y += 12) rear.sample(t, &finger, 1);
     CHECK_EQ(rear.takeScroll(), 0.0f);
     // The one that lands as the thumb leaves neither, the next one does.
@@ -251,6 +267,18 @@ void aThumbOnTheFrontStopsIt() {
     for (; t < BOOT + 500; t += 8, finger.y += 12) rear.sample(t, &finger, 1);
     CHECK_EQ(rear.takeScroll(), 0.0f);
     CHECK(play(&rear, {SCROLL}, t).scroll > 150.0f);
+    // It stayed there while the thumb tapped, and goes on.
+    rear.reset();
+    finger = {1, 1000, 200};
+    for (t = BOOT; t < BOOT + 280; t += 8, finger.y += 12) rear.sample(t, &finger, 1);
+    CHECK(rear.scrolling());
+    for (; t < BOOT + 400; t += 8) {
+        rear.sample(t, &finger, 1);
+        rear.block();
+    }
+    for (; t < BOOT + 800; t += 8) rear.sample(t, &finger, 1);
+    for (; t < BOOT + 1000; t += 8, finger.y -= 12) rear.sample(t, &finger, 1);
+    CHECK(rear.takeScroll() < -50.0f);
 }
 
 void offIsOff() {
