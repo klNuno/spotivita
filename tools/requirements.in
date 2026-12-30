@@ -1,0 +1,9 @@
+# What the build runs of Python. After a change, from the root:
+# uv pip compile --python-version 3.12 --python-platform x86_64-manylinux_2_28 --generate-hashes tools/requirements.in -o tools/requirements.txt
+cmake==3.31.10
+ninja==1.13.2
+protobuf==4.25.8
+protoc-wheel-0==25.3
+setuptools==80.10.2
+cpplint==2.0.2
+pillow==13.0.0

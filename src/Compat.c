@@ -3,11 +3,14 @@
 #include <psp2/kernel/error.h>
 #include <psp2/kernel/threadmgr.h>
 #include <errno.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/platform_time.h>
 #include <reent.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
-// getentropy() (used by libstdc++'s std::random_device and mbedtls) lands on
+// getentropy() (used by libstdc++'s std::random_device) lands on
 // _getentropy_r, which newlib expects the platform to provide. Back it with the
 // Vita's hardware RNG, which returns at most 64 bytes per call.
 int _getentropy_r(struct _reent *r, void *buf, size_t len) {
@@ -22,6 +25,22 @@ int _getentropy_r(struct _reent *r, void *buf, size_t len) {
         len -= n;
     }
     return 0;
+}
+
+// The two things mbed TLS asks of a system it does not know (tools/mbedtls_config.h).
+int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen);
+int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen) {
+    (void) data;
+    *olen = 0;
+    if (_getentropy_r(_REENT, output, len) != 0) return MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
+    *olen = len;
+    return 0;
+}
+
+mbedtls_ms_time_t mbedtls_ms_time(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return (mbedtls_ms_time_t) time(NULL) * 1000;
+    return (mbedtls_ms_time_t) now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 // Every std::condition_variable, sem_wait and sem_timedwait ends in this

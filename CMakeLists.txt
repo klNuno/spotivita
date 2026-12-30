@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.18)
 
 set(VITA_APP_NAME "Spotivita")
 # Own TITLEID so Spotivita installs alongside the old CSpot (CSPOT0021), not over it.
@@ -258,9 +258,16 @@ foreach(_file include/ConfigJSON.h include/FileHelper.h include/LoginBlob.h incl
 endforeach()
 
 # add CSpot sources
-# cspot and libcurl share the SDK mbed TLS libraries.
+# cspot and curl share one mbed TLS (tools/network.cmake).
 add_compile_definitions(BELL_USE_MBEDTLS)
 add_compile_definitions(VITA)
+# Both parse Spotify's answers, and bell's own versions have memory faults.
+file(STRINGS cspot/cspot/bell/cJSON/cJSON.h cjson REGEX "CJSON_VERSION_PATCH 19$")
+file(STRINGS cspot/cspot/bell/nanopb/pb.h nanopb REGEX "nanopb-0\\.4\\.9\\.3")
+if(NOT cjson OR NOT nanopb)
+  message(FATAL_ERROR "Old cJSON or nanopb: run tools/submodules.sh")
+endif()
+include(tools/network.cmake)
 # Spotify streams OGG Vorbis (decoded by tremor); the bundled libhelix MP3/AAC
 # codecs have no Vita assembly path (assembly.h: "Unsupported platform").
 set(BELL_DISABLE_CODECS ON CACHE BOOL "no libhelix MP3/AAC on Vita" FORCE)
@@ -272,8 +279,6 @@ set_source_files_properties(cspot/cspot/src/Shannon.cpp cspot/cspot/src/AudioChu
 # Pictures and drawing.
 set_source_files_properties(src/Utils.cpp src/Picture.cpp src/Render.cpp src/DrawClip.cpp src/SystemGlyphs.cpp
   src/CircularBuffer.cpp PROPERTIES COMPILE_OPTIONS -O3)
-
-include(tools/curl.cmake)
 
 include_directories(
   ${CMAKE_SOURCE_DIR}
