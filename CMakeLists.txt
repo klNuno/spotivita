@@ -250,6 +250,14 @@ list(FILTER _tremor_files INCLUDE REGEX "\\.c$")
 list(TRANSFORM _tremor_files PREPEND ${_tremor}/)
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nanopb/extra)
+# A build folder remembers where nanopb was: inside bell, until December 2026.
+if(NOT "${NANOPB_INCLUDE_DIRS}" STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nanopb")
+  get_cmake_property(_remembered CACHE_VARIABLES)
+  list(FILTER _remembered INCLUDE REGEX "__nano_pb_file$|^NANOPB_(INCLUDE_DIRS|GENERATOR_SOURCE_DIR)$")
+  foreach(_name ${_remembered})
+    unset(${_name} CACHE)
+  endforeach()
+endif()
 find_package(Nanopb REQUIRED)
 set(NANOPB_OPTIONS "-I${_engine}")
 file(GLOB _protos ${_engine}/protobuf/*.proto)
@@ -291,6 +299,7 @@ add_executable(${PROJECT_NAME}
   src/PlayerLayout.cpp
   src/LoginScreen.cpp
   src/GuiUtils.cpp
+  src/Log.cpp
   src/Input.cpp
   src/Release.cpp
   src/Render.cpp

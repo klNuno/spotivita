@@ -54,7 +54,6 @@
 #include "Utils.h"
 #include "VitaAudioSink.h"
 
-int print_to_menu(const char *fmt, ...);  // GuiUtils.cpp
 void spotivita_ap_accepted();             // ApResolve.cpp
 
 // cspot and the patches read the settings through this (ConfigJSON.h).

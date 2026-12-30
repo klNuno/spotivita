@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,6 +20,7 @@ namespace {
 HttpRequest seen;
 std::string page(HttpRequest &request) {
     seen = request;
+    if (request.path == "/full") throw std::bad_alloc();
     return request.path == "/spotify_info" ? "{\"status\":101}" : "";
 }
 
@@ -138,13 +140,14 @@ void whole_server() {
     close(probe);
 
     std::thread([port] { run_http_server(INADDR_LOOPBACK, port, page); }).detach();
-    for (int i = 0; i < 3; i++) {   // one that hangs up, then two questions
+    // One that hangs up, one that finds no memory left, and the server still answers.
+    for (const std::string page : {"", "/full", "/spotify_info", "/spotify_info"}) {
         const int link = open_link(port);
         CHECK(link >= 0);
-        if (i > 0) {
-            const std::string text = "GET /spotify_info HTTP/1.1\r\n\r\n";
+        if (!page.empty()) {
+            const std::string text = "GET " + page + " HTTP/1.1\r\n\r\n";
             CHECK_EQ(send(link, text.data(), text.size(), 0), static_cast<ssize_t>(text.size()));
-            CHECK_EQ(read_all(link), OK);
+            CHECK_EQ(read_all(link), page == "/full" ? "" : OK);
         }
         close(link);
     }

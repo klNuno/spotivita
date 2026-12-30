@@ -40,6 +40,7 @@ check release_test src/Release.cpp & jobs+=($!)
 check utf16_test & jobs+=($!)
 check mdns_test -Ipatch & jobs+=($!)
 check http_retry_test & jobs+=($!)
+check log_test src/Log.cpp & jobs+=($!)
 check http_server_test support/HttpServer.cpp -Isupport -isystem tests/playback/stubs -pthread & jobs+=($!)
 check config_test patch/ConfigJSON.cpp support/JSONObject.cpp "$out/cJSON.o" -Ipatch -isystem tests/playback/track \
     -isystem tests/playback/stubs -isystem cspot/cspot/include -isystem support & jobs+=($!)

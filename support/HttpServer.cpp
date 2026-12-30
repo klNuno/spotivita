@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <exception>
 #include "Logger.h"
 
 namespace {
@@ -149,9 +150,11 @@ void serve_http(int socket, const HttpAnswer &answer) {
 }
 
 void run_http_server(uint32_t address, uint16_t port, const HttpAnswer &answer) {
+    bool heard = true;
     while (true) {
         const int listener = open_listener(address, port);
-        if (listener < 0) CSPOT_LOG(error, "cannot listen on port %d", port);
+        if (listener < 0 && heard) CSPOT_LOG(error, "cannot listen on port %d", port);   // once, not each second
+        heard = listener >= 0;
         // Not with select(): on the Vita it never says that a phone is there.
         while (listener >= 0) {
             // Vita3K writes in both without a look at them.
@@ -159,7 +162,11 @@ void run_http_server(uint32_t address, uint16_t port, const HttpAnswer &answer) 
             socklen_t size = sizeof from;
             const int phone = accept(listener, reinterpret_cast<sockaddr *>(&from), &size);
             if (phone < 0) break;
-            serve_http(phone, answer);
+            try {
+                serve_http(phone, answer);
+            } catch (const std::exception &e) {   // no memory left, say: this phone goes, the app stays
+                CSPOT_LOG(error, "a phone got no answer: %s", e.what());
+            }
             close(phone);
         }
         // The network went, with this socket: another one, once it is back.
