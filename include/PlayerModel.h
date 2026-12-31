@@ -110,6 +110,12 @@ class PlayerModel {
         return !paused_;
     }
 
+    // How long a song should have been heard and was not.
+    int waitedMs() {
+        std::lock_guard<std::mutex> g(mutex_);
+        return waitedLocked();
+    }
+
     struct Snapshot {
         std::string name, album, artist, imageUrl, issue;
         std::string uri;          // spotify:track:<id>, "" for an episode

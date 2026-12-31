@@ -25,7 +25,8 @@ Your playlists, search, synced lyrics and Spotify Connect, streamed on the conso
 >
 > Even with Premium, your songs may not play. Spotify is closing players like
 > this one to [newer accounts](https://github.com/librespot-org/librespot/issues/1649),
-> and nobody has found a way around it. You would still sign in and browse, then
+> and to some older ones too ([one from 2020](https://github.com/klNuno/spotiPSP/issues/7)).
+> Nobody has found a way around it. You would still sign in and browse, then
 > Spotivita says that Spotify refuses the songs.
 >
 > Spotify has not approved this program: use it at your own risk.

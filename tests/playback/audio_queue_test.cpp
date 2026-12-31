@@ -160,6 +160,53 @@ void queueCountsCuts() {
     consumer.join();
 }
 
+// On a console a song began with one block, then a hole of 60 ms: the output
+// takes two blocks at once, the decoder gives them one by one.
+void aSongStartsWithAReserve() {
+    AudioOutputQueue q(256, 16);
+    std::atomic<int> popped{0};
+    std::thread consumer([&] {
+        uint8_t block[16];
+        while (q.popBlock(block)) popped++;
+    });
+    const auto a = pattern(64, 0);
+    for (int song = 0; song < 2; song++) {
+        const int before = popped.load();
+        for (int i = 0; i < 3; i++) {
+            q.push(a.data(), 16);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            CHECK_EQ(popped.load(), before);
+        }
+        const auto pushed = std::chrono::steady_clock::now();
+        q.push(a.data(), 16);
+        for (int i = 0; i < 400 && popped.load() < before + 4; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK_EQ(popped.load(), before + 4);
+        CHECK(std::chrono::steady_clock::now() - pushed < std::chrono::milliseconds(300));
+        q.flush();
+    }
+    q.close();
+    consumer.join();
+}
+
+// The last 0.3 s of a queue: the pause that follows does not wait 500 ms.
+void theEndOfAQueueIsHeard() {
+    AudioOutputQueue q(256, 16);
+    std::atomic<int> popped{0};
+    std::thread consumer([&] {
+        uint8_t block[16];
+        while (q.popBlock(block)) popped++;
+    });
+    const auto a = pattern(48, 0);
+    q.push(a.data(), a.size());
+    const auto told = std::chrono::steady_clock::now();
+    q.finish();
+    for (int i = 0; i < 400 && popped.load() < 3; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK_EQ(popped.load(), 3);
+    CHECK(std::chrono::steady_clock::now() - told < std::chrono::milliseconds(300));
+    q.close();
+    consumer.join();
+}
+
 // After a cut the sound waits for half the ring, or for all there is; a flush
 // ends that wait.
 void queueStartsAgainWithAReserve() {
@@ -177,7 +224,7 @@ void queueStartsAgainWithAReserve() {
     };
     const auto since = [](std::chrono::steady_clock::time_point from) { return std::chrono::steady_clock::now() - from; };
     q.push(a.data(), 16);
-    CHECK(reaches(1));   // the start waits for nothing
+    CHECK(reaches(1));   // all there is, so it starts
     // Dry now. Three blocks one by one are not enough, the fourth is.
     for (int i = 0; i < 3; i++) {
         q.push(a.data(), 16);
@@ -191,22 +238,22 @@ void queueStartsAgainWithAReserve() {
     // The last block of a song comes out without more behind it.
     q.push(a.data(), 16);
     CHECK(reaches(6));
-    // A skip meanwhile: the next song starts at once.
+    // A skip meanwhile: the next song starts with a quarter of the ring.
     q.push(a.data(), 16);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     q.flush();
     pushed = std::chrono::steady_clock::now();
-    q.push(a.data(), 16);
-    CHECK(reaches(7));
+    q.push(a.data(), 32);
+    CHECK(reaches(8));
     CHECK(since(pushed) < std::chrono::milliseconds(300));
     // A thumb on pause does not put off the end of the song.
     q.push(a.data(), 16);
     pushed = std::chrono::steady_clock::now();
-    for (bool paused = true; popped.load() < 8 && since(pushed) < std::chrono::seconds(2); paused = !paused) {
+    for (bool paused = true; popped.load() < 9 && since(pushed) < std::chrono::seconds(2); paused = !paused) {
         q.setPaused(paused);
         std::this_thread::sleep_for(std::chrono::milliseconds(3));
     }
-    CHECK_EQ(popped.load(), 8);
+    CHECK_EQ(popped.load(), 9);
     q.close();
     consumer.join();
 }
@@ -407,6 +454,8 @@ int main() {
     queueBlocks();
     queuePauseHolds();
     queueCountsCuts();
+    aSongStartsWithAReserve();
+    theEndOfAQueueIsHeard();
     queueStartsAgainWithAReserve();
     queueFlushFreesPush();
     queueCloseEndsBoth();
@@ -414,5 +463,5 @@ int main() {
     pauseFallsAndResumeRises();
     aFlushFallsUnderWhatComesNext();
     songsThatFollowDoNotFade();
-    return check_report("audio_queue", 13);
+    return check_report("audio_queue", 15);
 }

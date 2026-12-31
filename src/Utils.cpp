@@ -12,6 +12,7 @@
 #include <psp2/io/fcntl.h>
 #include <pthread.h>
 #include <algorithm>
+#include <atomic>
 #include <csetjmp>
 #include <cstdlib>
 #include <memory>
@@ -136,6 +137,15 @@ CURLSH *sharedTls() {
     return share;
 }
 }  // namespace
+
+// A state the console never reported is not trusted: the emulator has none.
+bool network_up() {
+    static std::atomic<bool> seen{false};
+    int state = SCE_NETCTL_STATE_DISCONNECTED;
+    const bool up = sceNetCtlInetGetState(&state) >= 0 && state == SCE_NETCTL_STATE_CONNECTED;
+    if (up) seen = true;
+    return up || !seen;
+}
 
 void curl_apply_tls(void *handle) {
     CURL *h = static_cast<CURL *>(handle);

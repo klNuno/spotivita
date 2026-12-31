@@ -25,6 +25,8 @@ class VitaAudioSink : public AudioSink {
     void volumeChanged(uint16_t volume) override;
     // Stops or resumes output, with a short fade; the queued audio waits.
     void setPaused(bool paused);
+    // The queue is over: plays the end, too short to start by itself.
+    void finish();
     // Drops the queued PCM (skip, seek, another device taking over).
     void flush();
     // Audio queued ahead of the speaker, in ms: how late a sample pushed now

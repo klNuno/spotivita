@@ -53,6 +53,8 @@ bool loopback_mode();
 // cancellation through the calling thread's pthread record, which a raw
 // sceKernelCreateThread thread does not have (NULL write, then a crash).
 bool start_pthread(void *(*fn)(void *), void *arg, size_t stack_size);
+// False once the console lost the network it had.
+bool network_up();
 // Same user agent and TLS checks as download(), for a curl handle made
 // elsewhere (the dealer websocket).
 void curl_apply_tls(void *curlHandle);
