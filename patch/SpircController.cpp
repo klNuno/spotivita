@@ -212,6 +212,7 @@ void SpircController::clearIssue() {
 
 // Playback stops paused on the current track; play loads it again.
 void SpircController::stopOnFailure(const spotivita::PlaybackIssue &issue) {
+    const bool played = !isPaused();
     loading = false;
     reloadOnPlay = true;
     player->pause();
@@ -219,6 +220,7 @@ void SpircController::stopOnFailure(const spotivita::PlaybackIssue &issue) {
     sendEvent(CSpotEventType::PLAY_PAUSE, true);
     notify();
     showIssue(issue);
+    if (played) queueFinished();
 }
 
 void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
@@ -270,7 +272,6 @@ void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
                 s.playing_track_index + 1 >= s.track_count;
     if (isPaused() || last || !advanceQueue()) {
         stopOnFailure(spotivita::stoppedIssue(issue));
-        if (last) queueFinished();
         return;
     }
     notify();
@@ -718,6 +719,9 @@ int SpircController::editQueue(const std::string &uri, int from, int to) {
     // The songs added by hand stay together: one that leaves them or lands
     // among them moves their ends.
     const uint32_t was = from < 0 ? UINT32_MAX : from;
+    const bool one = was >= addedFrom && was < addedEnd;
+    if (was < addedFrom) addedFrom--, addedEnd--;
+    else if (one) addedEnd--;
     TrackRef song = from < 0 ? queuedTrack(uri, gid) : takeTrack(queue, from);
     if (to >= 0) {
         to = std::clamp<int>(to, first, queue.track_count);
@@ -726,11 +730,8 @@ int SpircController::editQueue(const std::string &uri, int from, int to) {
         pb_release(TrackRef_fields, &song);
     }
     const uint32_t at = to < 0 ? UINT32_MAX : to;
-    const bool among = at >= addedFrom && at < addedEnd;
-    if (was < addedFrom) addedFrom--, addedEnd--;
-    else if (was < addedEnd) addedEnd--;
-    if (at < addedFrom || (at == addedFrom && !among)) addedFrom++, addedEnd++;
-    else if (among) addedEnd++;
+    if (at < addedFrom) addedFrom++, addedEnd++;
+    else if (at < addedEnd || (one && at == addedEnd)) addedEnd++;
 
     if (upcomingGid() != next) dropPrepared();
     notify();

@@ -128,6 +128,8 @@ class PlaybackScreen: public Screen {
     // The part of tick() that also runs while the app is in the background:
     // the next part of a long queue, the sleep timer.
     void tickPlayback();
+    // Before the app closes: a heart just pressed gets a moment to reach Spotify.
+    void finishLikes();
 
  private:
     enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, SAVED, EQUALIZER };
@@ -160,6 +162,7 @@ class PlaybackScreen: public Screen {
     std::shared_ptr<LikedPages> likedPages;   // on their way, one page after another
     bool likesRead = false;        // from Spotify, in this run
     bool likedLacked = false;      // the file of Liked Songs lacks a heart
+    std::atomic<int> likesLeaving{0};   // requests on their way
     uint64_t likesRetryAtUs = 0;
 #ifdef SPOTIVITA_DEVKIT
     std::atomic<bool> likesAccepted{false};   // as if Spotify had answered yes

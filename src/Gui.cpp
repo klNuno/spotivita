@@ -329,6 +329,7 @@ void GUI::start() {
         }
     }
 
+    static_cast<PlaybackScreen*>(playback_screen)->finishLikes();
     SystemGlyphs::shutdown();
     Theme::shutdown();
     ImGui::DestroyContext();

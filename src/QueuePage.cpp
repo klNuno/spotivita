@@ -58,10 +58,11 @@ void PlaybackScreen::editQueue(int from, int to) {
         gui->net.deliver([this, uri, from, to, wanted, sent, index] {
             carry = {};
             if (sent != queueSent) return;   // another list took its place
-            // A song added meanwhile moved the others.
+            // Songs added or taken out meanwhile moved the others.
             const size_t now = closest(queueUris, uri, from);
             if (index < 0 || now == queueUris.size()) gui->toast("The queue moved on. Try again.");
-            else queueEdited(static_cast<int>(now), wanted < 0 ? to : static_cast<int>(queueFrom) + index);
+            else queueEdited(static_cast<int>(now), std::min(wanted < 0 ? to : static_cast<int>(queueFrom) + index,
+                                                             static_cast<int>(queueUris.size()) - 1));
         });
     });
 }

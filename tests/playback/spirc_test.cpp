@@ -728,8 +728,43 @@ void aListWhoseRestWasTakenOutEnds() {
     }
 }
 
+// The sleep timer waits for the player to stop by itself, whatever the reason.
+void aStopOnAFailureIsAnEndToo() {
+    using spotivita::TrackFailureKind;
+    const auto endsAfter = [](int songs, TrackFailureKind kind, int failures, bool paused) {
+        Vita vita(1);
+        int finished = 0;
+        vita.spirc.queueFinished = [&] { finished++; };
+        vita.choose(songs, 0);
+        if (paused) vita.spirc.playToggle();
+        for (int i = 0; i < failures; i++) vita.player->trackFailed({kind});
+        CHECK(vita.player->paused && vita.screenPaused);
+        return finished;
+    };
+    CHECK_EQ(endsAfter(1, TrackFailureKind::Unavailable, 1, false), 1);
+    CHECK_EQ(endsAfter(5, TrackFailureKind::Unavailable, 3, false), 1);
+    CHECK_EQ(endsAfter(5, TrackFailureKind::KeyRefused, 1, false), 1);
+    CHECK_EQ(endsAfter(5, TrackFailureKind::Unavailable, 1, true), 0);   // the user stopped it
+}
+
 // Songs added by hand keep their order, whatever moves around them.
 void aSongAddedAfterAMoveJoinsTheOthers() {
+    // Where one more goes, once `song` has moved in 0 1 [7 8] 2 3 4.
+    const auto next = [](int song, int from, int to, bool back) {
+        Vita vita(5, 1);
+        vita.spirc.addToQueue(number(7));
+        vita.spirc.addToQueue(number(8));
+        if (back) vita.spirc.prevSong();   // 1 is to come again
+        CHECK_EQ(vita.spirc.editQueue(number(song), from, to), to);
+        return vita.spirc.addToQueue(number(9));
+    };
+    CHECK_EQ(next(7, 2, 3, false), 4);   // [8 7]
+    CHECK_EQ(next(8, 3, 2, false), 4);   // [8 7]
+    CHECK_EQ(next(4, 6, 2, false), 5);   // [4 7 8]
+    CHECK_EQ(next(4, 6, 4, false), 4);   // right behind them
+    CHECK_EQ(next(1, 1, 3, true), 3);    // the same, from the other side
+    CHECK_EQ(next(1, 1, 2, true), 4);    // [7 1 8]
+
     Vita vita(5);
     vita.spirc.addToQueue(number(7));
     vita.spirc.addToQueue(number(8));             // 0 [7 8] 1 2 3 4
@@ -815,7 +850,8 @@ int main() {
                                aSongAddedBehindAnUnplayableOneIsPrepared, aShuffleForgetsWhereSongsWereAdded,
                                aSongAddedBehindItselfPlaysTwice, aSongMovesAmongThoseToCome,
                                aSongLeavesTheQueueOrComesInto, aSongAddedAfterAMoveJoinsTheOthers,
-                               aListWhoseRestWasTakenOutEnds, theSinkIsToldThatTheQueueIsOver};
+                               aListWhoseRestWasTakenOutEnds, aStopOnAFailureIsAnEndToo,
+                               theSinkIsToldThatTheQueueIsOver};
     for (auto test : tests) test();
     return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

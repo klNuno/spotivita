@@ -1012,10 +1012,13 @@ void PlaybackScreen::ensureTracks(int index) {
 
     GUI *g = gui;
     gui->net.post([this, g, gen, uri, known, fresh, external] {
+        uint64_t began = 0;   // Liked Songs were asked for
         // Replaces the GUI copy when it still holds the same list, or when
         // rows is the fresh list from Spotify.
-        auto deliverRows = [this, g, uri](const std::vector<TrackRow> &rows, bool isFresh) {
-            g->net.deliver([this, uri, rows, isFresh] {
+        auto deliverRows = [this, g, uri, &began](const std::vector<TrackRow> &rows, bool isFresh) {
+            const bool liked = isFresh && uri == LIKED_SONGS_URI;
+            std::vector<std::string> uris = liked ? Likes::sorted(rows) : std::vector<std::string>();
+            g->net.deliver([this, uri, rows, isFresh, liked, began, uris = std::move(uris)]() mutable {
                 int i = findPlaylist(playlists, uri);
                 if (i < 0) return;
                 Playlist &p = playlists[i];
@@ -1026,13 +1029,16 @@ void PlaybackScreen::ensureTracks(int index) {
                         // Its first songs may have changed.
                         if (!p.picture.own) p.picture.known = false;
                     }
+                    if (liked) {
+                        likedPages.reset();
+                        likedLacked |= likesArrived(&p.tracks, std::move(uris), began);
+                    }
                     if (i == openIndex) viewDirty = true;
                 }
             });
         };
         std::vector<TrackRow> rows = known;
         bool dirty = false;
-        uint64_t began = 0;   // Liked Songs were asked for
         auto keep = [this, g, uri, external, &rows, &dirty] {
             if (dirty && !external) saveTrackCache(uri, rows);
             if (uri == LIKED_SONGS_URI) g->net.deliver([this] { keepLiked(); });
@@ -1135,12 +1141,6 @@ void PlaybackScreen::ensureTracks(int index) {
                 dirty = !sameRows(merged, rows);
                 rows = std::move(merged);
                 deliverRows(rows, true);
-                if (uri == LIKED_SONGS_URI) {
-                    g->net.deliver([this, began, uris = Likes::sorted(rows)]() mutable {
-                        likedPages.reset();
-                        likedLacked |= likesArrived(&playlists[0].tracks, std::move(uris), began);
-                    });
-                }
             }
         }
 

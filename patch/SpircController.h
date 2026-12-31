@@ -154,7 +154,8 @@ public:
      */
     std::function<void()> externalQueue = []() {};
     std::function<void()> queueEnded = []() {};
-    // The last song was heard to its end and nothing follows it.
+    // The player stopped by itself: the last song was heard to its end and
+    // nothing follows it, or songs failed.
     std::function<void()> queueFinished = []() {};
 
     /**

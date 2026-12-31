@@ -3,6 +3,7 @@
 #include "PlaybackScreen.h"
 
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <Logger.h>
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 
 namespace {
 constexpr uint64_t RETRY_US = 60000000;
+constexpr uint64_t EXIT_US = 2000000;
 // Songs in one request.
 constexpr size_t AT_ONCE = 50;
 }  // namespace
@@ -122,6 +124,7 @@ void PlaybackScreen::pressLikes(const std::vector<TrackRow> &songs, bool on) {
 
 // Not on the thread of the lists: it may be reading thousands of titles.
 void PlaybackScreen::sendLikes(const std::vector<TrackRow> &songs, bool on) {
+    likesLeaving++;
     gui->images.post([this, songs, on] {
         std::vector<ListItem> items;
         for (const auto &song : songs) items.push_back({song.uri, song.addedMs});
@@ -135,8 +138,14 @@ void PlaybackScreen::sendLikes(const std::vector<TrackRow> &songs, bool on) {
             CSPOT_LOG(info, "Liked Songs: %d songs %s, HTTP %ld", static_cast<int>(items.size()), on ? "in" : "out",
                       answer.status);
         }
+        likesLeaving--;
         gui->images.deliver([this, songs, on, ok] { likesAnswered(songs, on, ok); });
     }, true);
+}
+
+void PlaybackScreen::finishLikes() {
+    const uint64_t until = sceKernelGetProcessTimeWide() + EXIT_US;
+    while (likesLeaving > 0 && sceKernelGetProcessTimeWide() < until) sceKernelDelayThread(10000);
 }
 
 void PlaybackScreen::likesAnswered(const std::vector<TrackRow> &songs, bool on, bool ok) {
