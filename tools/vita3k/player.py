@@ -323,7 +323,9 @@ def check_queue():
     expect("popup", True)
     command("tap 370 355")
     command("press circle")
+    expect("popup", False)
     names("Clear Water", "Orbit")
+    time.sleep(0.4)
     command("ui fixture")
     print("PASS a queue put in order and shortened, by handle, by menu and by D-pad")
 
