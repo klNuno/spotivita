@@ -4,7 +4,7 @@ set(VITA_APP_NAME "Spotivita")
 # Own TITLEID so Spotivita installs alongside the old CSpot (CSPOT0021), not over it.
 set(VITA_TITLEID  "SPOTIVITA")
 # param.sfo APP_VER, XX.YY: 00.11 is release 0.1.1.
-set(VITA_VERSION  "00.20")
+set(VITA_VERSION  "00.21")
 
 if(NOT CMAKE_TOOLCHAIN_FILE AND DEFINED ENV{VITASDK})
   set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake")
