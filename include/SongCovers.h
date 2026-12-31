@@ -8,9 +8,9 @@
 class API;
 class NetWorker;
 
-// Covers by song, for the lists that keep only names: the queue and the songs
-// saved on the Vita. The songs drawn in a frame are asked for together, on the
-// network worker. GUI thread only, apart from the job it posts.
+// Covers by song, for the queue, which keeps only names. The songs drawn in a
+// frame are asked for together, on the network worker. GUI thread only, apart
+// from the job it posts.
 class SongCovers {
  public:
     SongCovers(API *api, NetWorker *net) : api_(api), net_(net) {}

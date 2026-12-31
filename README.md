@@ -119,8 +119,8 @@ square and SELECT together to turn the display off.
 
 - Home starts with what your account played last, on any device.
 - The heart adds the song to Liked Songs on your account, or takes it out.
-  Up to version 0.2.0 it kept a list on the Vita instead. That list is still
-  there: "Saved on this Vita" adds it to Liked Songs when you ask.
+  Up to version 0.2.0 it kept a list on the Vita instead: that list is no
+  longer shown and was never sent, so press the heart again on those songs.
 - Your playlists and folders follow the order Spotify shows them. The list
   opens at once from a cache and refreshes in the background at each launch.
 - Playlists load whole. A 3800-song playlist lists every title in about 3

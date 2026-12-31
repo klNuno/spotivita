@@ -18,12 +18,6 @@ class Likes {
     bool known() const { return known_; }
     bool has(const std::string &uri) const { return std::binary_search(uris_.begin(), uris_.end(), uri); }
 
-    // The account has it, and no request about it is on its way.
-    bool settled(const std::string &uri) const {
-        return has(uri) && std::none_of(presses_.begin(), presses_.end(),
-                                        [&uri](const Press &p) { return p.busy && p.song.uri == uri; });
-    }
-
     static std::vector<std::string> sorted(const std::vector<TrackRow> &songs) {
         std::vector<std::string> out;
         out.reserve(songs.size());
