@@ -139,6 +139,10 @@ def stills():
     command("tap 830 498")
     time.sleep(0.8)
     shot("page-queue")
+    command("ui tab equalizer")
+    time.sleep(0.4)
+    command("tap 620 143")   # Loudness
+    shot("page-equalizer")
     command("ui theme light")
     command("ui tab library")
     time.sleep(0.8)
@@ -210,6 +214,7 @@ def film():
     command("ui open 1")
     time.sleep(1.5)
     command("tap 94 36")
+    command("ui release 0.0.1")   # Settings then says Up to date
     play(6)
     time.sleep(1)
     windows = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
@@ -247,7 +252,7 @@ def film():
         time.sleep(3.0)
         touch(907, 490)
         time.sleep(1.0)
-        touch(560, 130)
+        touch(601, 157)
         time.sleep(1.2)
         touch(548, 27)
         time.sleep(2.6)

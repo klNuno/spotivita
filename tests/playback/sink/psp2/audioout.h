@@ -29,7 +29,9 @@ inline int sceAudioOutOutput(int, const void *block) {
     }
     {
         std::lock_guard<std::mutex> guard(Port::mutex);
-        Port::heard.push_back(*static_cast<const int16_t *>(block));
+        const auto *samples = static_cast<const int16_t *>(block);
+        Port::heard.push_back(*samples);
+        for (int i = 0; i < 2048; i += 2) Port::left.push_back(samples[i]);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(23));
     return 0;

@@ -40,9 +40,9 @@ void scroll_area();
 // has nowhere to scroll: its owner then moves by itself.
 float scrolled();
 
-// Stops the finger from scrolling the list it went down in, and any inertia
-// (a control that follows the finger itself, like a fast-scroll thumb).
-void cancel_scroll();
+// The finger that is down moves the control it landed on, like a fast-scroll
+// thumb: until it leaves, the list under it does not scroll.
+void keep_touch();
 
 // Something still needs frames (inertia, injected script in progress).
 bool animating();

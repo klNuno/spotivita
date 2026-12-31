@@ -1,4 +1,5 @@
 """Offline UI and persistence checks on the actual dev VPK in Vita3K."""
+import json
 import math
 import re
 import shutil
@@ -108,7 +109,7 @@ def check_expanded():
 def check_browse():
     command("tap 96 148")
     shot("library")
-    command("tap 82 314")
+    command("tap 82 260")
     playlist = ["list:spotify:playlist:fixture0"]
     expect("pages", playlist)
     command("tap 654 231")
@@ -277,6 +278,205 @@ def check_added():
     print("PASS songs added to the queue, shuffled or not")
 
 
+def names(*expected):
+    expect("queue_names", list(expected))
+
+
+def check_queue():
+    """A song moves in the queue or leaves it, by its handle and by its menu."""
+    command("ui fixture")
+    command("ui tab queue")
+    names("Clear Water", "Daybreak", "Orbit")
+    command("swipe 663 210 663 290 14")
+    names("Clear Water", "Orbit", "Daybreak")
+    expect("carry", -1)
+    command("swipe 663 280 663 60 14")   # never before the song that plays
+    names("Clear Water", "Daybreak", "Orbit")
+    command("tap 620 210")
+    expect("popup", True)
+    shot("queue-menu")
+    command("tap 370 295")   # Move
+    expect("popup", False)
+    expect("carry", 1)
+    time.sleep(0.3)
+    shot("queue-move")
+    command("press circle")
+    expect("carry", -1)
+    expect("tab", "queue")
+    command("tap 620 210")
+    expect("popup", True)
+    command("tap 370 295")
+    expect("carry", 1)
+    command("press down")
+    expect("carry", 2)
+    command("press down")    # the last place
+    expect("carry", 2)
+    command("press cross")
+    expect("carry", -1)
+    names("Clear Water", "Orbit", "Daybreak")
+    command("press triangle")   # the D-pad stayed on the song it moved
+    expect("popup", True)
+    command("tap 370 355")   # Remove from queue
+    names("Clear Water", "Orbit")
+    expect("queue", {"size": 2, "at": 0, "next": 2})
+    command("tap 620 140")   # the song that plays stays where it is
+    expect("popup", True)
+    command("tap 370 355")
+    command("press circle")
+    expect("popup", False)
+    names("Clear Water", "Orbit")
+    time.sleep(0.4)
+    command("ui fixture")
+    # A list of which the player holds the first hundred songs.
+    def sizes(size, held):
+        expect("queue", {"size": size, "at": 0, "next": held})
+
+    command("ui queue 103")
+    sizes(103, 100)
+    for line, size, held in [("102 -1", 102, 100), ("101 50", 102, 101), ("50 101", 102, 100),
+                             ("101 -1", 101, 100), ("100 -1", 100, 100)]:
+        command("ui edit " + line)
+        sizes(size, held)
+    command("ui sleep queue")
+    command("ui ended")   # nothing is left to send
+    expect("sleep", "off")
+    command("ui fixture")
+    print("PASS a queue put in order and shortened, by handle, by menu and by D-pad, past what the player holds too")
+
+
+def check_equalizer():
+    command("ui tab equalizer")
+    expect("bands", [0] * 5)
+    command("tap 387 103")
+    expect("equalizer", "Bass up")
+    shot("equalizer-bass")
+    command("tap 265 103")
+    expect("bands", [0] * 5)
+    command("tap 608 215")
+    expect("bands", [12, 0, 0, 0, 0])
+    command("swipe 452 303 373 303 14")
+    expect("bands", [12, 0, -6, 0, 0])
+    expect("equalizer", "Custom")
+    command("swipe 452 390 452 250 14")   # up the page: the bands stay
+    expect("bands", [12, 0, -6, 0, 0])
+    command("tap 608 215")
+    command("press down")   # shows the D-pad where the finger was, then moves
+    command("press down")
+    command("press right")
+    command("press right")
+    expect("bands", [12, 0, -4, 0, 0])
+    command("press left")
+    expect("bands", [12, 0, -5, 0, 0])
+    shot("equalizer")
+    for theme in ["light", "aero"]:
+        command("ui theme " + theme)
+        shot("equalizer-" + theme)
+    command("ui theme oled")
+    bands = state()["view"]["bands"]
+    time.sleep(1.2)   # written once the finger is gone
+    saved = json.loads((DATA / "config.json").read_text())["equalizer"]
+    assert saved == ",".join(map(str, bands)), saved
+    command("press circle")
+    expect("tab", "settings")
+    print("PASS equalizer by preset, finger and D-pad, saved as " + saved)
+    return bands
+
+
+def check_sleep():
+    command("ui tab settings")
+    command("ui sleep queue")
+    expect("sleep", "queue")
+    command("ui finished")
+    expect("sleep", "off")
+    wait_for(lambda: state()["toast"] == "Sleep timer: paused.")
+    command("ui sleep track")
+    expect("sleep", "track")
+    command("ui sleep off")
+    command("ui finished")   # without a timer, the end of a list says nothing
+    expect("sleep", "off")
+    wait_for(lambda: not state()["toast"])
+    print("PASS sleep timer at the end of the song and of the playlist")
+
+
+def check_home():
+    """What was played last comes first, here and after a restart."""
+    expect("recent", [])
+    command("ui open 1")
+    command("ui play 1")
+    expect("recent", ["spotify:playlist:fixture0 "])
+    command("ui open 4")
+    command("ui play 0")
+    recent = ["spotify:album:fixture Tidal Pool", "spotify:playlist:fixture0 "]
+    expect("recent", recent)
+    command("ui back")
+    command("ui fixture")
+    command("ui tab library")
+    for theme in ["light", "aero", "oled"]:
+        command("ui theme " + theme)
+        shot("home-recent-" + theme)
+    command("tap 320 105")
+    expect("pages", ["list:spotify:album:fixture"])
+    command("press circle")
+    command("tap 570 105")
+    expect("pages", ["list:spotify:playlist:fixture0"])
+    command("press circle")
+    print("PASS Home starts with the lists played last")
+    return recent
+
+
+def check_likes():
+    """The heart, with an account that answers and with one that does not."""
+    expect("liked", False)
+    command("ui likes refused")
+    command("tap 282 499")
+    wait_for(lambda: state()["toast"] == "No answer: this song was not added.")
+    expect("liked", False)
+    command("ui likes accepted")
+    command("tap 282 499")
+    expect("liked", True)
+    expect("liked_songs", 1)
+    time.sleep(0.4)
+    shot("liked")
+    command("tap 282 499")
+    expect("liked", False)
+    expect("liked_songs", 0)
+    command("tap 282 499")
+    expect("liked", True)
+    wait_for(lambda: "0000000001" in (DATA / "tracks/liked.tsv").read_text())
+    print("PASS a song in and out of Liked Songs, and one the account refused")
+
+
+def check_saved():
+    """The list of an earlier version, song by song or whole."""
+    expect("saved", 3)
+    expect("liked_songs", 1)
+    command("ui tab saved")
+    for theme in ["oled", "light", "aero"]:
+        command("ui theme " + theme)
+        shot("saved-" + theme)
+    command("ui theme oled")
+    time.sleep(0.3)
+    command("tap 660 322")   # the cross of the last one
+    expect("saved", 2)
+    expect("liked_songs", 1)
+    command("ui likes unread")   # the account did not say yet what it has
+    command("tap 445 113")
+    wait_for(lambda: state()["toast"].startswith("Your Liked Songs"))
+    expect("saved", 2)
+    command("ui fixture")
+    command("ui likes refused")
+    command("tap 445 113")
+    wait_for(lambda: state()["toast"] == "No answer: this song was not added.")
+    expect("saved", 1)
+    expect("liked_songs", 1)
+    command("ui likes accepted")
+    command("tap 445 113")
+    expect("saved", 0)
+    expect("liked_songs", 2)   # one of the two was there already
+    expect("tab", "library")
+    print("PASS the songs saved on the Vita go to Liked Songs, or away")
+
+
 def check_release():
     command("ui tab library")
     wait_for(lambda: not state()["toast"])
@@ -394,6 +594,10 @@ def check():
         expect("shuffle", False)
         assert state()["view"]["queue"] == {"size": 3, "at": 0, "next": 3}
         check_added()
+        check_queue()
+        bands = check_equalizer()
+        check_sleep()
+        recent = check_home()
         check_release()
         command("ui fixture refused")
         expect("issue", "Spotify refused the audio key (code 2). Press play to try again.")
@@ -406,8 +610,7 @@ def check():
         expect("tab", "lyrics")
         expect("lyric_line", 2)
         check_lyrics()
-        command("tap 282 499")
-        expect("saved", 1)
+        check_likes()
         command("tap 907 490")
         expect("tab", "settings")
         command("tap 601 157")
@@ -426,17 +629,23 @@ def check():
         wait_for(lambda: not state()["toast"])
         shot("aero-lyrics")
         check_remote("aero")
+    (DATA / "saved.tsv").write_text("spotivita-tracks 2\n" + "".join(
+        f"spotify:track:{n:022d}\t{name}\t夜空\tTidal Pool\t200000\t0\t{i}\n"
+        for i, (n, name) in enumerate([(1, "Clear Water"), (9, "Harbour"), (8, "Lantern")])))
     with boot(VPK, "restart", expect_exit=True):
         wait_for(lambda: state()["screen"] == "login")
         assert device == (DATA / "device_id").read_text().strip()
         enter()
         expect("theme", "aero")
-        expect("saved", 1)
-        command("ui tab saved")
-        shot("aero-saved")
+        expect("bands", bands)
+        expect("recent", recent)
         command("ui fixture")
+        expect("liked", True)
+        check_saved()
+        command("ui theme aero")
+        command("ui likes accepted")
         command("tap 294 495")
-        expect("saved", 0)
+        expect("liked", False)
         command("tap 661 27")
         expect("tab", "settings")
         command("tap 473 226")
@@ -445,7 +654,7 @@ def check():
         assert not (DATA / "authBlob.json").exists()
         # Simulate both stages of an interrupted write after startup. No
         # credentials are read from disk on this run.
-        files = [DATA / (name + suffix) for name in ("saved.tsv", "authBlob.json", "playlists.json", "sorts.json")
+        files = [DATA / (name + suffix) for name in ("saved.tsv", "home.tsv", "authBlob.json", "playlists.json", "sorts.json")
                  for suffix in ("", ".old", ".3.tmp")]
         for path in files:
             path.write_text("test")
@@ -456,7 +665,7 @@ def check():
         except (OSError, EOFError):
             pass  # The guest can exit before the devkit replies.
     assert not any(path.exists() for path in files)
-    print("PASS offline pairing, OLED default, queue, shuffle, key refusal, lyrics, saved songs, display shortcut, Aero and device ID on restart, unlink")
+    print("PASS offline pairing, OLED default, queue, shuffle, key refusal, lyrics, display shortcut, Aero and device ID on restart, unlink")
 
 
 if __name__ == "__main__":

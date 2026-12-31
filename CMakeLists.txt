@@ -318,6 +318,11 @@ add_executable(${PROJECT_NAME}
   src/FontCache.cpp
   src/Widgets.cpp
   src/Browse.cpp
+  src/EqualizerPage.cpp
+  src/Home.cpp
+  src/LikedSongs.cpp
+  src/QueuePage.cpp
+  src/TrackLists.cpp
   src/Compat.c
 )
 

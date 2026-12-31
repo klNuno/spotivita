@@ -189,10 +189,11 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
         clearPages(0);
         openPlaylist(0);
     }
-    if (shortcut(1, "Saved on Vita", iconArt(ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_LEAF))) {
+    int slot = 1;
+    if (!saved.empty() &&
+        shortcut(slot++, "Saved on Vita", iconArt(ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_LEAF))) {
         navigate(Tab::SAVED);
     }
-    int slot = 2;
     for (const auto &entry : order) {
         if (slot == 5) break;
         const int i = entry.index;
@@ -225,7 +226,7 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
     swipeSong({13, 462}, {251, 536}, snap);
     auto action = [&](float x, const char *name, const char *icon, Tab next) {
         bool hit = target(name, {x, 499}, 70, 67);
-        bool active = tab == next || (tab == Tab::LOG && next == Tab::SETTINGS);
+        bool active = tab == next || (next == Tab::SETTINGS && inSettings(tab));
         ImU32 color = active ? COL_GREENV : ImGui::IsItemActive() ? COL_TEXT : COL_GREY;
         label(gui->small_icon_font, 25, {x, 487}, color, icon);
         label(gui->log_font, 17, {x, 515}, color, name);
@@ -268,7 +269,7 @@ void PlaybackScreen::drawSong(const PlayerModel::Snapshot &snap) {
     }
     const ImVec2 heart(282, 499);
     if (target("##save", heart, 52, 52)) pressHeart(snap);
-    label(gui->small_icon_font, 24, heart, isSaved(snap.uri) ? COL_GREENV : COL_TEXT, ICON_FA_HEART);
+    label(gui->small_icon_font, 24, heart, likes.has(snap.uri) ? COL_GREENV : COL_TEXT, ICON_FA_HEART);
     if (links) {
         if (target("##album", {773, 415}, 100, 46)) goNowAlbum();
         label(gui->small_icon_font, 21, {735, 415}, COL_GREY, ICON_FA_COMPACT_DISC);
@@ -282,9 +283,11 @@ void PlaybackScreen::drawSong(const PlayerModel::Snapshot &snap) {
 void PlaybackScreen::pressHeart(const PlayerModel::Snapshot &snap) {
     if (snap.uri.empty()) {
         expanded = false;
-        showExtra(Tab::SAVED);
+        tab = Tab::LIBRARY;
+        clearPages(0);
+        openPlaylist(0);
     } else {
-        toggleSaved({snap.name, snap.artist, snap.album, snap.uri, 0, snap.durationMs});
+        like({snap.name, snap.artist, snap.album, snap.uri, 0, snap.durationMs});
     }
 }
 
@@ -329,7 +332,7 @@ void PlaybackScreen::drawExpanded(const PlayerModel::Snapshot &snap) {
     } else {
         const ImVec2 heart(892, 158);
         if (target("##save", heart, 52, 52)) pressHeart(snap);
-        label(gui->small_icon_font, 24, heart, isSaved(snap.uri) ? COL_GREENV : COL_TEXT, ICON_FA_HEART);
+        label(gui->small_icon_font, 24, heart, likes.has(snap.uri) ? COL_GREENV : COL_TEXT, ICON_FA_HEART);
         auto action = [&](float x, const char *name, const char *icon, Tab next) {
             ImGui::SetCursorPos({x, 425});
             if (pillButton(name, {196, 60}, COL_CARD, COL_TEXT)) {
@@ -348,8 +351,8 @@ void PlaybackScreen::drawExpanded(const PlayerModel::Snapshot &snap) {
 }
 
 std::string PlaybackScreen::timerLeft() const {
-    if (!sleepAtUs && !sleepEndOfTrack) return "";
-    if (!sleepAtUs) return "end";
+    if (sleep == Sleep::OFF) return "";
+    if (sleep != Sleep::TIME) return "end";
     const uint64_t now = sceKernelGetProcessTimeWide();
     return std::to_string(sleepAtUs > now ? (sleepAtUs - now + 59999999ULL) / 60000000ULL : 0) + " min";
 }

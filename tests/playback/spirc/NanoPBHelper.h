@@ -12,17 +12,19 @@ struct Wire {
     static inline Frame sent = {};          // the last frame encoded; its pointers belong to PlayerState
 };
 
+inline void pb_release(const void *, TrackRef *song) {
+    free(song->gid);
+    free(song->uri);
+    free(song->context);
+    *song = {};
+}
 inline void pb_release(const void *, Frame *frame) {
     free(frame->ident);
     free(frame->protocol_version);
     free(frame->device_state.sw_version);
     free(frame->device_state.name);
     free(frame->state.context_uri);
-    for (pb_size_t i = 0; i < frame->state.track_count; i++) {
-        free(frame->state.track[i].gid);
-        free(frame->state.track[i].uri);
-        free(frame->state.track[i].context);
-    }
+    for (pb_size_t i = 0; i < frame->state.track_count; i++) pb_release(nullptr, &frame->state.track[i]);
     free(frame->state.track);
     for (pb_size_t i = 0; i < frame->recipient_count; i++) free(frame->recipient[i]);
     free(frame->recipient);

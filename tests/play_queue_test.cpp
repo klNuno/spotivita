@@ -31,10 +31,24 @@ void aSongGoesAfterTheOneThatPlays() {
     CHECK(none == List({"x"}));
 }
 
+void aSongMovesAndTheOthersCloseRanks() {
+    for (int from = 0; from < 5; from++) {
+        for (int to = 0; to < 5; to++) {
+            const List before = {"a", "b", "c", "d", "e"};
+            List after = before;
+            moveSong(&after, from, to);
+            CHECK_EQ(after[to], before[from]);
+            // The page shows it that way while it is carried.
+            for (int place = 0; place < 5; place++) CHECK_EQ(after[place], before[songAt(place, from, to)]);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
     theSongIsFoundWhereItPlays();
     aSongGoesAfterTheOneThatPlays();
-    return check_report("play queue", 2);
+    aSongMovesAndTheOthersCloseRanks();
+    return check_report("play queue", 3);
 }

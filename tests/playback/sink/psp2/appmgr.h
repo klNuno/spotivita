@@ -15,6 +15,7 @@ struct Port {
     static inline std::atomic<int> opened{0}, released{0}, acquired{0}, calls{0}, volume{0};
     static inline std::mutex mutex;
     static inline std::vector<int> heard;   // the first sample of each block taken
+    static inline std::vector<int16_t> left;   // every sample of one side
     static size_t blocks() {
         std::lock_guard<std::mutex> guard(mutex);
         return heard.size();

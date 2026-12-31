@@ -61,6 +61,7 @@ Swipe g_swipe;                 // what the finger down did since it landed
 int g_swiped = 0;              // this frame
 bool g_swipeWanted = false;    // it landed where swiped() looks
 bool g_swipeTaken = false;     // it swiped: no tap, no scroll
+bool g_kept = false;           // it moves what it landed on: no scroll
 float g_stickY = 0.0f;
 float g_stickHold = 0.0f;      // how long the right stick has been held, in frames
 
@@ -181,6 +182,13 @@ void scrollBy(ImGuiID id, float dy) {
     ImGui::SetScrollY(g_exactY);
 }
 
+void stopScroll() {
+    g_owner = 0;
+    g_scrolling = false;
+    g_glide.stop();
+    g_glideOwner = 0;
+}
+
 }  // namespace
 
 void init() {
@@ -281,7 +289,7 @@ void new_frame(bool acceptInput) {
         g_rearGesture = RearGesture::None;
     }
     const bool rearHeld = acceptInput && g_rear.scrolling();
-    if (rearHeld && !g_rearHeld) cancel_scroll();
+    if (rearHeld && !g_rearHeld) stopScroll();
     if (rearHeld || g_rearDy != 0.0f) g_glide.follow(g_rearDy, g_frames);
     g_rearHeld = rearHeld;
 
@@ -299,14 +307,15 @@ void new_frame(bool acceptInput) {
         g_scrolling = false;
         g_owner = 0;
         g_swipe.down(f.x, f.y, now / 1000);
-        g_swipeWanted = g_swipeTaken = false;
+        g_swipeWanted = g_swipeTaken = g_kept = false;
         g_glide.stop();         // a new touch catches a flung list
         g_glideOwner = 0;
     } else if (f.touch) {
         float dy = f.y - g_lastY;
         g_lastY = f.y;
         const bool sideways = g_swipeWanted && fabsf(f.x - g_swipe.x()) > fabsf(f.y - g_startY);
-        if (!g_scrolling && g_owner != 0 && !g_swipeTaken && !sideways && fabsf(f.y - g_startY) > SCROLL_SLOP) {
+        if (!g_scrolling && g_owner != 0 && !g_kept && !g_swipeTaken && !sideways &&
+            fabsf(f.y - g_startY) > SCROLL_SLOP) {
             g_scrolling = true;
             dy = f.y - g_startY;   // no jump: the slop distance scrolls too
         }
@@ -389,11 +398,9 @@ void scroll_area() {
 
 float scrolled() { return g_scrolled; }
 
-void cancel_scroll() {
-    g_owner = 0;
-    g_scrolling = false;
-    g_glide.stop();
-    g_glideOwner = 0;
+void keep_touch() {
+    g_kept = true;
+    stopScroll();
 }
 
 bool animating() {

@@ -1,6 +1,9 @@
 // The real VitaAudioSink on an audio port that fails, is refused and comes back.
 #include <atomic>
+#include <algorithm>
 #include <chrono>  // NOLINT
+#include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <thread>  // NOLINT
 #include <vector>
@@ -120,6 +123,46 @@ void theBackgroundIsAskedAgain() {
     Port::background = true;
 }
 
+// From one curve to another in the middle of a low tone: no step that the tone
+// itself does not have.
+void aCurveThatChangesDoesNotClick() {
+    {
+        std::lock_guard<std::mutex> guard(Port::mutex);
+        Port::heard.clear();
+        Port::left.clear();
+    }
+    auto sink = std::make_unique<VitaAudioSink>();
+    std::vector<int16_t> tone(24 * 2048);
+    for (size_t i = 0; i < tone.size(); i++) {
+        tone[i] = static_cast<int16_t>(8000 * sin(2 * M_PI * 100 * static_cast<double>(i / 2) / 44100));
+    }
+    auto play = [&](size_t until) {
+        CHECK(within(3000, [&] { return Port::blocks() >= until; }));
+        return Port::blocks();
+    };
+    sink->feedPCMFrames(reinterpret_cast<uint8_t *>(tone.data()), tone.size() * 2);
+    sink->finish();
+    const size_t flat = play(5);
+    sink->equalize({12, 6, 0, 0, 0});
+    const size_t loud = play(flat + 6);
+    sink->equalize({});
+    const size_t again = play(loud + 6);
+    CHECK(within(3000, [&] { return Port::blocks() == 24; }));
+    std::lock_guard<std::mutex> guard(Port::mutex);
+    const std::vector<int16_t> &heard = Port::left;
+    auto loudest = [&](size_t from, size_t to) {
+        int most = 0;
+        for (size_t i = from * 1024; i < to * 1024; i++) most = std::max(most, std::abs(heard[i]));
+        return most;
+    };
+    CHECK(loudest(3, flat) > 7900 && loudest(3, flat) <= 8000);
+    CHECK(loudest(loud - 2, loud) > 15000);
+    CHECK(loudest(again - 2, again) > 7900 && loudest(again - 2, again) <= 8000);
+    int step = 0;
+    for (size_t i = 1; i < heard.size(); i++) step = std::max(step, std::abs(heard[i] - heard[i - 1]));
+    CHECK(step < loudest(0, 24) * 2 * M_PI * 100 / 44100 * 1.1);
+}
+
 }  // namespace
 
 int main() {
@@ -127,5 +170,6 @@ int main() {
     aFailingPortKeepsThePace();
     nothingIsLostToAShortFailure();
     theBackgroundIsAskedAgain();
-    return check_report("audio_sink", 4);
+    aCurveThatChangesDoesNotClick();
+    return check_report("audio_sink", 5);
 }

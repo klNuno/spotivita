@@ -93,6 +93,10 @@ class FadingColor {
 // its entrance: see-through at first, and up to `rise` pixels too low.
 void enter(ImDrawList *dl, int first, float t, float rise);
 
+// A press of the D-pad that the item just drawn keeps for itself, when it has
+// the focus: -1, 1, or 0 for none.
+int padStep(ImGuiDir less, ImGuiDir more);
+
 std::string fmtTime(int ms);
 // Spinning arc + label, drawn inline.
 void Spinner(const char *label);

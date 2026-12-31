@@ -114,6 +114,8 @@ void GUI::buildFonts() {
         0xf186, 0xf186,  // moon (sleep timer)
         0xf007, 0xf007,  // user (artist)
         0xf142, 0xf142,  // ellipsis-v (track menu)
+        0xf00d, 0xf00d,  // times (out of the queue)
+        0xf338, 0xf338,  // arrows-alt-v (moves in the queue)
         0xf51f, 0xf51f,  // compact disc (album)
         // Spotify Connect device types
         0xf108, 0xf109,  // desktop, laptop
@@ -327,6 +329,7 @@ void GUI::start() {
         }
     }
 
+    static_cast<PlaybackScreen*>(playback_screen)->finishLikes();
     SystemGlyphs::shutdown();
     Theme::shutdown();
     ImGui::DestroyContext();

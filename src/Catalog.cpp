@@ -2,9 +2,13 @@
 #include "Proto.h"
 #include "SongFiles.h"
 #include <cJSON.h>
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -305,6 +309,55 @@ bool parseAlbumMeta(const std::string &msg, AlbumMeta *out) {
         }
     }
     return true;
+}
+
+// Read by its addresses: "uri":"spotify:playlist:...", then, before the next
+// one, "lastPlayedTime" in milliseconds, as a number or as text.
+std::vector<Played> parseRecentlyPlayed(const std::string &json) {
+    static const char kUri[] = "\"uri\"", kTime[] = "\"lastPlayedTime\"";
+    static const std::string kUser = "spotify:user:", kLiked = ":collection";
+    std::vector<Played> out;
+    for (size_t at = json.find(kUri); at != std::string::npos;) {
+        const size_t next = json.find(kUri, at + 1), from = json.find('"', at + sizeof(kUri) - 1);
+        const size_t to = from == std::string::npos ? from : json.find('"', from + 1);
+        if (to == std::string::npos) break;
+        Played p;
+        p.uri = json.substr(from + 1, to - from - 1);
+        if (p.uri.size() > kLiked.size() && p.uri.compare(0, kUser.size(), kUser) == 0 &&
+            p.uri.compare(p.uri.size() - kLiked.size(), kLiked.size(), kLiked) == 0) {
+            p.uri = "spotify:collection:tracks";
+        }
+        const bool plain = p.uri.size() <= 64 && std::all_of(p.uri.begin(), p.uri.end(), [](unsigned char c) {
+            return isalnum(c) || c == ':';
+        });
+        size_t time = json.find(kTime, to);
+        if (time != std::string::npos && time < next) {
+            time = json.find_first_of("0123456789", time + sizeof(kTime) - 1);
+            if (time != std::string::npos) {
+                p.at = static_cast<uint32_t>(strtoull(json.c_str() + time, nullptr, 10) / 1000);
+            }
+        }
+        for (const char *kind : {"spotify:playlist:", "spotify:album:", "spotify:artist:",
+                                 "spotify:collection:tracks"}) {
+            if (!plain || p.uri.compare(0, strlen(kind), kind) != 0) continue;
+            out.push_back(std::move(p));
+            break;
+        }
+        at = next;
+    }
+    return out;
+}
+
+std::vector<Played> mergePlayed(std::vector<Played> a, const std::vector<Played> &b, size_t most) {
+    a.insert(a.end(), b.begin(), b.end());
+    std::stable_sort(a.begin(), a.end(), [](const Played &x, const Played &y) { return x.at > y.at; });
+    std::vector<Played> out;
+    for (auto &p : a) {
+        if (out.size() >= most) break;
+        const bool there = std::any_of(out.begin(), out.end(), [&p](const Played &o) { return o.uri == p.uri; });
+        if (!there) out.push_back(std::move(p));
+    }
+    return out;
 }
 
 bool parseSearch(SearchKind kind, const std::string &json, ItemList *out) {

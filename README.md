@@ -77,6 +77,10 @@ version is out, and tells you. Settings has a button to ask again.
 | --- | --- |
 | ![Search results with songs, artists, albums and playlists](docs/search.png) | ![Artist page with popular songs](docs/artist.png) |
 
+| Queue | Equalizer |
+| --- | --- |
+| ![The queue, each song to come with a handle to move it](docs/queue.png) | ![Eight presets above five bands](docs/equalizer.png) |
+
 | Aero theme | An artist in Aero |
 | --- | --- |
 | ![A record in its jewel case beside the song, between two bars of black glass](docs/aero.png) | ![An artist page on a white sheet beside the record](docs/aero-library.png) |
@@ -113,8 +117,10 @@ square and SELECT together to turn the display off.
 
 ### Library
 
-- Liked Songs comes from Spotify. The heart saves a separate list on this Vita,
-  without changing your account. Unlinking the account clears this local list.
+- Home starts with what your account played last, on any device.
+- The heart adds the song to Liked Songs on your account, or takes it out.
+  Up to version 0.2.0 it kept a list on the Vita instead. That list is still
+  there: "Saved on this Vita" adds it to Liked Songs when you ask.
 - Your playlists and folders follow the order Spotify shows them. The list
   opens at once from a cache and refreshes in the background at each launch.
 - Playlists load whole. A 3800-song playlist lists every title in about 3
@@ -136,15 +142,17 @@ square and SELECT together to turn the display off.
   "Appears on", playlists and similar artists. Each section has a "See all"
   page, and the artist plays in order or shuffled.
 - Albums and public playlists open like your own playlists, with their cover,
-  sort and filter. Browsing never adds anything to your account.
+  sort and filter. Browsing never adds anything to your account: only the heart does.
 - Every song has a menu (the dots, or triangle on the row) that adds it to the
-  queue, saves it, or goes to its album or one of its artists. On the player,
+  queue or to Liked Songs, or goes to its album or one of its artists. On the player,
   the cover and the title open the album and the artist line opens the artist.
   OLED also has Album and Artist buttons below the cover.
 
 ### Playback
 
-- Queue shows the list started on this Vita. Tap a row to jump to a song.
+- Queue shows the list started on this Vita. Tap a row to jump to a song. Drag
+  the three lines at its right to move it. Its menu moves it with the D-pad, or
+  removes it.
   "Add to queue" in the menu of a song plays it after the current one, behind
   those you added before.
   The player prepares the next track while the current one is playing.
@@ -158,8 +166,9 @@ square and SELECT together to turn the display off.
   Previous restarts the song after its first 3 seconds, like Spotify.
 - The console's volume buttons set the level. The app plays at full until the
   volume is moved from the Spotify app, and says so.
-- A sleep timer stops the music after 15 minutes, 30 minutes, 1 hour or at the
-  end of the song.
+- A sleep timer stops the music after 15 minutes, 30 minutes, 1 hour, at the
+  end of the song or at the end of the playlist.
+- An equalizer in Settings: five bands of 12 dB each way, and eight presets.
 - Audio quality in Settings: Low (96 kb/s), Normal (160 kb/s) or Very high
   (320 kb/s, the default).
 - "Same loudness for every song" in Settings turns the loud ones down, with the

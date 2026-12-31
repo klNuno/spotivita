@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -20,4 +22,19 @@ inline void insertAfter(std::vector<std::string> *list, const std::string &befor
     size_t at = 0;
     while (at < list->size() && (*list)[at++] != before) {}
     list->insert(list->begin() + static_cast<std::ptrdiff_t>(at), uri);
+}
+
+// The song at `from` goes to `to`, the others close ranks.
+inline void moveSong(std::vector<std::string> *list, size_t from, size_t to) {
+    const auto at = [list](size_t i) { return list->begin() + static_cast<std::ptrdiff_t>(i); };
+    if (from < to) std::rotate(at(from), at(from + 1), at(to + 1));
+    else std::rotate(at(to), at(from), at(from + 1));
+}
+
+// Which song that shows at `place` while the one of `from` is on its way to `to`.
+inline int songAt(int place, int from, int to) {
+    if (place == to) return from;
+    if (from < to && place >= from && place < to) return place + 1;
+    if (from > to && place > to && place <= from) return place - 1;
+    return place;
 }

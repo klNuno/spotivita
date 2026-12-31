@@ -9,6 +9,7 @@
 #include "API.h"
 #include "Clock.h"
 #include "ConnectWatch.h"
+#include "Equalizer.h"
 #include "NetWorker.h"
 #include "PlayerModel.h"
 #include "PlayerSupport.h"
@@ -71,8 +72,16 @@ class GUI {
     // thread where it is among the tracks last sent. -1: there is no queue.
     std::function<void(const std::string&, const std::function<void(int)>&)> addToQueueCallback =
         [](const std::string&, const std::function<void(int)>&) {};
+    // Moves a song of the tracks last sent, or takes it out (to is -1), or puts
+    // it in (from is -1), and tells from the cspot thread where it went, -1 when
+    // it cannot. See SpircController::editQueue.
+    std::function<void(const std::string&, int, int, const std::function<void(int)>&)> editQueueCallback =
+        [](const std::string&, int, int, const std::function<void(int)>&) {};
+    // The answer to queueEnded when the list has no more songs.
+    std::function<void()> endOfListCallback = []() {};
     std::atomic<bool> externalQueue{false};
     std::atomic<bool> queueEnded{false};
+    std::atomic<bool> queueFinished{false};
     std::function<void(int)> seekCallback = [](int) {};       // ms
     std::function<void(int)> playFromCallback = [](int) {};   // the same, and plays
     std::function<void(bool)> shuffleCallback = [](bool) {};
@@ -84,6 +93,10 @@ class GUI {
     // The same loudness for every song, saved there too.
     std::atomic<bool> level_loudness{false};
     std::function<void(bool)> loudnessCallback = [](bool) {};
+    // The equalizer, heard at once and saved there too when `keep` is set. GUI
+    // thread.
+    Equalizer::Levels equalizer{};
+    std::function<void(const Equalizer::Levels &, bool)> equalizerCallback = [](const Equalizer::Levels &, bool) {};
 
     Clock clock;
 

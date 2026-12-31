@@ -37,6 +37,7 @@
 #include <ctime>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,12 +80,8 @@ extern "C" int sceAVConfigGetConnectedAudioDevice(int *flags);
 
 namespace {
 
-constexpr char SAVED_FILE[] = "ux0:data/cspot/saved.tsv";
 const char *PLAYLIST_CACHE_PATH = "ux0:data/cspot/playlists.json";
 const char *COVER_CACHE_DIR = "ux0:data/cspot/cache";
-// One file per opened playlist: its rows with titles, so a reopen (even of a
-// 4000-track list) shows at once and only new tracks need metadata.
-const char *TRACK_CACHE_DIR = "ux0:data/cspot/tracks";
 const char *SORT_PREFS_PATH = "ux0:data/cspot/sorts.json";
 // Tracks per extended-metadata request (about 900 bytes of answer each).
 const size_t META_BATCH = 100;
@@ -267,19 +264,6 @@ std::string playlistCache(const std::vector<Folder>& folders, const std::vector<
     return out;
 }
 
-// The picture its owner chose, from ListAttributes (picture_size=13 { size=1,
-// url=2 }, or picture=3, a file id), shared by a playlist and its decorated
-// rootlist entry.
-std::string playlistPicture(const PbField &attributes) {
-    for (const auto &pic : pbLenFields(attributes, 13)) {
-        auto url = pbLenFields(pic, 2);
-        if (!url.empty()) return pbString(url[0]);
-    }
-    auto id = pbLenFields(attributes, 3);
-    if (id.empty() || id[0].second != 20) return {};
-    return "https://i.scdn.co/image/" + bytes_to_hex(pbString(id[0]));
-}
-
 // Rootlist (SelectedListContent, decorated): contents=5 { items=3 { uri=1 },
 // meta_items=4 { attributes=2 { name=1 }, length=3 } }. Playlist names and
 // track counts come from the meta items; a name stays "" when Spotify sent none.
@@ -338,166 +322,6 @@ LibraryBuild parseRootlist(const std::string &body) {
         }
     }
     return b;
-}
-
-// One entry of a track list, before its metadata.
-struct ListItem {
-    std::string uri;
-    int64_t addedMs;
-};
-
-// Liked Songs page (collection PageResponse): items=1 { uri=1, added_at=2
-// (seconds), is_removed=3 }, next_page_token=2. Appends the tracks, returns
-// the next token ("" at the end).
-std::string parseLikedPage(const std::string &body, std::vector<ListItem> *items) {
-    const uint8_t *data = reinterpret_cast<const uint8_t*>(body.data());
-    const uint8_t *end = data + body.size();
-    for (auto &it : pbLenFields(data, end, 1)) {
-        const uint8_t *ip = it.first, *ie = it.first + it.second;
-        auto u = pbLenFields(ip, ie, 1);
-        if (u.empty() || pbVarintField(ip, ie, 3) != 0) continue;
-        std::string uri = pbString(u[0]);
-        if (!startsWith(uri, SPOTIFY_TRACK_HEADER)) continue;
-        items->push_back({uri, static_cast<int64_t>(pbVarintField(ip, ie, 2)) * 1000});
-    }
-    auto next = pbLenFields(data, end, 2);
-    return next.empty() ? std::string() : pbString(next[0]);
-}
-
-// Items of a SelectedListContent (rootlist or playlist), in order: contents=5
-// { items=3 { uri=1, attributes=2 { timestamp=2 (ms) } } }. The whole list
-// comes in one answer (a 3800-track playlist is about 330 KB).
-std::vector<ListItem> parseListItems(const std::string &body, size_t limit) {
-    std::vector<ListItem> out;
-    const uint8_t *data = reinterpret_cast<const uint8_t*>(body.data());
-    auto contents = pbLenFields(data, data + body.size(), 5);
-    if (contents.empty()) return out;
-    auto items = pbLenFields(contents[0].first, contents[0].first + contents[0].second, 3);
-    for (auto &it : items) {
-        if (out.size() >= limit) break;
-        const uint8_t *ip = it.first, *ie = it.first + it.second;
-        auto u = pbLenFields(ip, ie, 1);
-        auto attrs = pbLenFields(ip, ie, 2);
-        int64_t added = attrs.empty() ? 0 : static_cast<int64_t>(
-            pbVarintField(attrs[0].first, attrs[0].first + attrs[0].second, 2));
-        out.push_back({u.empty() ? std::string() : pbString(u[0]), added});
-    }
-    return out;
-}
-
-// Playable rows of a list (local files and episodes are left out), with the
-// titles already known for their URIs.
-std::vector<TrackRow> rowsFromItems(const std::vector<ListItem> &items,
-                                    const std::vector<TrackRow> &known) {
-    std::map<std::string, const TrackRow*> byUri;
-    for (const auto &r : known) byUri[r.uri] = &r;
-    std::vector<TrackRow> rows;
-    rows.reserve(items.size());
-    for (size_t k = 0; k < items.size(); k++) {
-        if (!startsWith(items[k].uri, SPOTIFY_TRACK_HEADER)) continue;
-        TrackRow row;
-        auto it = byUri.find(items[k].uri);
-        if (it != byUri.end()) row = *it->second;
-        row.uri = items[k].uri;
-        row.position = static_cast<uint32_t>(k);
-        row.addedMs = items[k].addedMs;
-        rows.push_back(std::move(row));
-    }
-    return rows;
-}
-
-bool sameRows(const std::vector<TrackRow> &a, const std::vector<TrackRow> &b) {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); i++) {
-        if (a[i].uri != b[i].uri || a[i].addedMs != b[i].addedMs) return false;
-    }
-    return true;
-}
-
-// Header of a playlist opened from the catalog: attributes=3 { name=1,
-// picture=13 { size=1, url=2 } }, owner_username=16.
-struct ListHeader {
-    std::string name, picture, owner;
-};
-
-ListHeader parseListHeader(const std::string &body) {
-    ListHeader h;
-    const uint8_t *data = reinterpret_cast<const uint8_t*>(body.data());
-    const uint8_t *end = data + body.size();
-    auto attrs = pbLenFields(data, end, 3);
-    if (!attrs.empty()) {
-        auto names = pbLenFields(attrs[0], 1);
-        if (!names.empty()) h.name = pbString(names[0]);
-        h.picture = playlistPicture(attrs[0]);
-    }
-    auto owner = pbLenFields(data, end, 16);
-    if (!owner.empty()) h.owner = pbString(owner[0]);
-    return h;
-}
-
-// Track cache: a first line "spotivita-tracks 2", then one row per line,
-// tab-separated: uri, title, artist, album, duration ms, added ms, position.
-std::string trackCachePath(const std::string &uri) {
-    if (uri == SAVED_FILE) return SAVED_FILE;
-    std::string id = uri == LIKED_SONGS_URI ? std::string("liked")
-                                            : idFromUri(uri, SPOTIFY_PLAYLIST_HEADER);
-    return std::string(TRACK_CACHE_DIR) + "/" + id + ".tsv";
-}
-
-std::string cacheField(const std::string &s) {
-    std::string out = s;
-    for (char &c : out) {
-        if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-    }
-    return out;
-}
-
-std::string trackTable(const std::vector<TrackRow> &rows) {
-    std::string out = "spotivita-tracks 2\n";
-    for (const auto &r : rows) {
-        out += r.uri + "\t" + cacheField(r.name) + "\t" + cacheField(r.artist) + "\t" +
-               cacheField(r.album) + "\t" + std::to_string(r.durationMs) + "\t" +
-               std::to_string(r.addedMs) + "\t" + std::to_string(r.position) + "\n";
-    }
-    return out;
-}
-
-void saveTrackCache(const std::string &uri, const std::vector<TrackRow> &rows) {
-    sceIoMkdir(TRACK_CACHE_DIR, 0777);
-    CliFile().writeFile(trackCachePath(uri), trackTable(rows));
-}
-
-std::vector<TrackRow> loadTrackCache(const std::string &uri) {
-    std::vector<TrackRow> rows;
-    std::string buf;
-    if (!read_file(trackCachePath(uri), &buf)) return rows;
-    size_t nl = buf.find('\n');
-    if (nl == std::string::npos || buf.compare(0, nl, "spotivita-tracks 2") != 0) return rows;
-    size_t p = nl + 1;
-    while (p < buf.size()) {
-        size_t e = buf.find('\n', p);
-        if (e == std::string::npos) e = buf.size();
-        std::vector<std::string> f;
-        size_t s = p;
-        while (s <= e && f.size() < 7) {
-            size_t t = buf.find('\t', s);
-            if (t == std::string::npos || t > e) t = e;
-            f.push_back(buf.substr(s, t - s));
-            s = t + 1;
-        }
-        p = e + 1;
-        if (f.size() < 7 || !startsWith(f[0], SPOTIFY_TRACK_HEADER)) continue;
-        TrackRow r;
-        r.uri = f[0];
-        r.name = f[1];
-        r.artist = f[2];
-        r.album = f[3];
-        r.durationMs = atoi(f[4].c_str());
-        r.addedMs = strtoll(f[5].c_str(), nullptr, 10);
-        r.position = static_cast<uint32_t>(strtoul(f[6].c_str(), nullptr, 10));
-        rows.push_back(std::move(r));
-    }
-    return rows;
 }
 
 // Sort choices: {"<playlist uri>": [mode, descending]}.
@@ -604,6 +428,8 @@ PlaybackScreen::PlaybackScreen(GUI *gui)
     // Cached library: it shows at once, and tick() refreshes it once the token
     // exists (a playlist made on the phone since the last run shows up then).
     saved = loadTrackCache(SAVED_FILE);
+    loadLikes();
+    loadHome();
     sortPrefs = loadSortPrefs();
     shuffleSeed = static_cast<unsigned>(sceKernelGetProcessTimeWide());
     LibraryBuild cached = loadPlaylistCache();
@@ -686,6 +512,8 @@ void PlaybackScreen::tick() {
         libraryRefreshed = true;
         loadLibrary();
     }
+    refreshHome();
+    readLikes();
     watchReleases();
     tickPlayback();
 }
@@ -744,25 +572,43 @@ void PlaybackScreen::tickPlayback() {
     }
     tickConnect(snap);
     lookAtHeadphones();
+    keepBands();
     // Only a phone moves this one: without a word, the Vita just seems quiet.
     if (snap.volume != volumeTold) {
         const int percent = (snap.volume * 100 + 32767) / 65535;
         if (volumeTold >= 0) gui->toast("Volume " + std::to_string(percent) + "%, set in Spotify.");
         volumeTold = snap.volume;
     }
-    if (sleepAtUs == 0 && !sleepEndOfTrack) return;
-    bool due = sleepAtUs != 0 && sceKernelGetProcessTimeWide() >= sleepAtUs;
-    // End of track: just before it ends, or once another one took its place
-    // (a skip, or a tick that came too late).
-    if (sleepEndOfTrack) {
-        due |= snap.name != sleepTrack;
-        due |= snap.durationMs > 0 && !snap.paused && snap.positionMs >= snap.durationMs - 400;
+    const bool finished = gui->queueFinished.exchange(false);
+    bool due = false;
+    switch (sleep) {
+        case Sleep::OFF: return;
+        case Sleep::TIME: due = sceKernelGetProcessTimeWide() >= sleepAtUs; break;
+        case Sleep::SONG:
+            // Just before it ends, or once another one took its place (a skip,
+            // or a tick that came too late).
+            due = snap.name != sleepTrack ||
+                  (snap.durationMs > 0 && !snap.paused && snap.positionMs >= snap.durationMs - 400);
+            break;
+        case Sleep::LIST: due = finished; break;   // the player stopped by itself
     }
     if (!due) return;
-    sleepAtUs = 0;
-    sleepEndOfTrack = false;
-    gui->pauseCallback();
+    if (sleep != Sleep::LIST) gui->pauseCallback();
+    sleepWhen(Sleep::OFF);
     gui->toast("Sleep timer: paused.");
+}
+
+// False when nothing plays, for the end of a song or of a list.
+bool PlaybackScreen::sleepWhen(Sleep what, int minutes) {
+    const std::string song = gui->player.snapshot().name;
+    const bool ends = what == Sleep::SONG || what == Sleep::LIST;
+    if (ends && song.empty()) return false;
+    const bool repeats = sleep != Sleep::LIST;
+    sleep = what;
+    sleepTrack = song;
+    sleepAtUs = sceKernelGetProcessTimeWide() + static_cast<uint64_t>(minutes) * 60000000ULL;
+    if (repeats != (sleep != Sleep::LIST)) sendRepeat(repeatMode);
+    return true;
 }
 
 void PlaybackScreen::setLibrary(std::vector<Folder> f, std::vector<Playlist> p,
@@ -1166,10 +1012,13 @@ void PlaybackScreen::ensureTracks(int index) {
 
     GUI *g = gui;
     gui->net.post([this, g, gen, uri, known, fresh, external] {
+        uint64_t began = 0;   // Liked Songs were asked for
         // Replaces the GUI copy when it still holds the same list, or when
         // rows is the fresh list from Spotify.
-        auto deliverRows = [this, g, uri](const std::vector<TrackRow> &rows, bool isFresh) {
-            g->net.deliver([this, uri, rows, isFresh] {
+        auto deliverRows = [this, g, uri, &began](const std::vector<TrackRow> &rows, bool isFresh) {
+            const bool liked = isFresh && uri == LIKED_SONGS_URI;
+            std::vector<std::string> uris = liked ? Likes::sorted(rows) : std::vector<std::string>();
+            g->net.deliver([this, uri, rows, isFresh, liked, began, uris = std::move(uris)]() mutable {
                 int i = findPlaylist(playlists, uri);
                 if (i < 0) return;
                 Playlist &p = playlists[i];
@@ -1180,12 +1029,20 @@ void PlaybackScreen::ensureTracks(int index) {
                         // Its first songs may have changed.
                         if (!p.picture.own) p.picture.known = false;
                     }
+                    if (liked) {
+                        likedPages.reset();
+                        likedLacked |= likesArrived(&p.tracks, std::move(uris), began);
+                    }
                     if (i == openIndex) viewDirty = true;
                 }
             });
         };
         std::vector<TrackRow> rows = known;
         bool dirty = false;
+        auto keep = [this, g, uri, external, &rows, &dirty] {
+            if (dirty && !external) saveTrackCache(uri, rows);
+            if (uri == LIKED_SONGS_URI) g->net.deliver([this] { keepLiked(); });
+        };
 
         // Titles saved by an earlier run.
         bool missing = rows.empty();
@@ -1213,6 +1070,7 @@ void PlaybackScreen::ensureTracks(int index) {
             std::vector<ListItem> items;
             long failed = 0;
             if (uri == LIKED_SONGS_URI) {
+                began = sceKernelGetProcessTimeWide();
                 std::string token;
                 do {
                     ApiResult d = g->api.get_liked_page(token, SPOTIFY_LIKED_PAGE);
@@ -1293,7 +1151,7 @@ void PlaybackScreen::ensureTracks(int index) {
         int failStreak = 0;
         for (size_t b = 0; b < todo.size(); b += META_BATCH) {
             if (gen != tracksGen) {
-                if (dirty && !external) saveTrackCache(uri, rows);
+                keep();
                 return;
             }
             size_t e = std::min(todo.size(), b + META_BATCH);
@@ -1331,16 +1189,20 @@ void PlaybackScreen::ensureTracks(int index) {
             g->net.deliver([this, uri, done] {
                 int i = findPlaylist(playlists, uri);
                 if (i < 0) return;
+                // A heart pressed meanwhile moves the rows of Liked Songs.
                 auto &tracks = playlists[i].tracks;
                 for (const auto &d : done) {
-                    if (d.first < tracks.size() && tracks[d.first].uri == d.second.uri) {
-                        tracks[d.first] = d.second;
-                    }
+                    TrackRow *row = rowNear(&tracks, d.first, d.second.uri);
+                    if (row == nullptr) continue;
+                    row->name = d.second.name;
+                    row->artist = d.second.artist;
+                    row->album = d.second.album;
+                    row->durationMs = d.second.durationMs;
                 }
                 if (i == openIndex) viewDirty = true;
             });
         }
-        if (dirty && !external) saveTrackCache(uri, rows);
+        keep();
         g->net.deliver([this, uri, gen] {
             int i = findPlaylist(playlists, uri);
             if (i >= 0 && gen == tracksGen) playlists[i].tracksState = LoadState::LOADED;
@@ -1466,6 +1328,7 @@ void PlaybackScreen::playUris(std::vector<std::string> uris, size_t row, bool sh
         }
         start = 0;
     }
+    rememberPlayed(context);
     queueContext = context;
     queueUris = std::move(uris);
     shuffleOn = shuffle;
@@ -1493,8 +1356,10 @@ void PlaybackScreen::sendWindow(size_t start, bool reorder) {
 void PlaybackScreen::continueQueue() {
     if (queueNext < queueUris.size()) {
         sendWindow(queueNext);
-    } else if (repeatMode == 1 && !queueUris.empty()) {
+    } else if (repeatMode == 1 && sleep != Sleep::LIST && !queueUris.empty()) {
         sendWindow(0);
+    } else {
+        gui->endOfListCallback();
     }
 }
 
@@ -1563,8 +1428,9 @@ void PlaybackScreen::toggleShuffle(const std::string &uri) {
     }
 }
 
+// A list that has to end for the sleep timer does not start again.
 void PlaybackScreen::sendRepeat(int mode) {
-    gui->repeatCallback(mode);
+    gui->repeatCallback(sleep == Sleep::LIST ? 0 : mode);
 }
 
 // ---------------------------------------------------------------- connect
@@ -1747,7 +1613,7 @@ bool PlaybackScreen::goBack() {
         syncOpen();
         return true;
     }
-    if (tab == Tab::LOG) {
+    if (tab == Tab::LOG || tab == Tab::EQUALIZER) {
         tab = Tab::SETTINGS;
         return true;
     }
@@ -1801,9 +1667,9 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
         Spinner("Updating playlists...");
     }
     int shown = 0;
-    int pick = -1;
+    int openAt = -1, folderAt = -1;
     auto row = [&](const char *id, const std::string &name, const std::string &sub,
-                   Art art, Playlist *list = nullptr) {
+                   Art art, Playlist *list = nullptr, const std::string &image = "") {
         float width = avail;
         if (tiles) {
             width = (avail - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
@@ -1813,9 +1679,38 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
                                                        COL_TILE, 6);
         }
         // Only rows on screen fetch their picture.
-        if (list != nullptr && ImGui::IsRectVisible({width, LIST_ROW_H})) art = listArt(list, 96);
+        const bool visible = ImGui::IsRectVisible({width, LIST_ROW_H});
+        if (visible && list != nullptr) art = listArt(list, 96);
+        if (visible && !image.empty()) art = pictureArt(image, 96, art.blank);
         return listRow(id, name, tiles ? "" : sub, width, COL_TEXT, gui->log_font, &art, gui->small_icon_font);
     };
+    auto listRowOf = [&](const std::string &id, Playlist *p) {
+        const size_t count = p->tracks.empty() ? static_cast<size_t>(p->length) : p->tracks.size();
+        const std::string sub = count > 0 ? "Playlist, " + std::to_string(count) + (count == 1 ? " song" : " songs")
+                                          : std::string("Playlist");
+        return row(id.c_str(), p->name, sub, Art(), p);
+    };
+    // What was played last, then the library.
+    std::set<int> above;
+    const HomeItem *away = nullptr;
+    if (!inFolder && (tiles || Theme::aero())) {
+        for (const auto &item : recent) {
+            const int i = findPlaylist(playlists, item.uri);
+            const std::string id = "##h" + item.uri;
+            if (i >= 0 && !playlists[i].external) {
+                if (listRowOf(id, &playlists[i])) openAt = i;
+                above.insert(i);
+            } else if (!item.name.empty()) {
+                Art art;
+                art.blank = startsWith(item.uri, "spotify:artist:") ? Blank::ARTIST :
+                            startsWith(item.uri, ALBUM_HEADER) ? Blank::ALBUM : Blank::SONG;
+                if (row(id.c_str(), item.name, item.subtitle, art, nullptr, item.imageUrl)) away = &item;
+            } else {
+                continue;
+            }
+            shown++;
+        }
+    }
     for (size_t k = 0; k < order.size(); k++) {
         const LibraryEntry &e = order[k];
         std::string id = "##e" + std::to_string(k);
@@ -1826,29 +1721,25 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
             for (const auto &p : playlists) count += p.folder == e.index ? 1 : 0;
             for (const auto &c : folders) count += c.parent == e.index ? 1 : 0;
             std::string sub = std::to_string(count) + (count == 1 ? " item" : " items");
-            if (row(id.c_str(), f.name, sub, iconArt(ICON_FA_FOLDER, COL_CARD, COL_GREY))) pick = k;
+            if (row(id.c_str(), f.name, sub, iconArt(ICON_FA_FOLDER, COL_CARD, COL_GREY))) folderAt = e.index;
         } else {
-            Playlist &p = playlists[e.index];
-            if (p.folder != openFolder) continue;
-            size_t count = p.tracks.empty() ? static_cast<size_t>(p.length) : p.tracks.size();
-            std::string sub = count > 0 ? "Playlist, " + std::to_string(count) +
-                                              (count == 1 ? " song" : " songs")
-                                        : std::string("Playlist");
-            if (row(id.c_str(), p.name, sub, Art(), &p)) pick = k;
+            if (playlists[e.index].folder != openFolder || above.count(e.index) != 0) continue;
+            if (listRowOf(id, &playlists[e.index])) openAt = e.index;
         }
         shown++;
     }
-    if (pick >= 0) {
-        const LibraryEntry &e = order[pick];
-        if (e.isFolder) openFolder = e.index;
-        else openPlaylist(e.index);
+    if (away != nullptr) {
+        openItem(itemOf(*away));
+        return;
     }
+    if (folderAt >= 0) openFolder = folderAt;
+    if (openAt >= 0) openPlaylist(openAt);
     if (inFolder && shown == 0) {
         greyText("This folder is empty.");
     }
     if (inFolder) return;
-    if (row("##saved", "Saved on this Vita", std::to_string(saved.size()) + " saved",
-            iconArt(ICON_FA_HEART, COL_CARD, COL_GREENV))) {
+    if (!saved.empty() && row("##saved", "Saved on this Vita", std::to_string(saved.size()) + " saved",
+                              iconArt(ICON_FA_HEART, COL_CARD, COL_GREENV))) {
         showExtra(Tab::SAVED);
     }
     if (libraryState == LoadState::LOADING) {
@@ -1973,9 +1864,9 @@ void PlaybackScreen::drawFastScroll(const Playlist &pl, float y0, float step) {
     if (ImGui::IsItemActivated()) {
         bool onThumb = io.MousePos.y >= thumbY && io.MousePos.y <= thumbY + thumbH;
         thumbGrab = onThumb ? io.MousePos.y - thumbY : thumbH * 0.5f;
+        Input::keep_touch();   // the finger drives the thumb, not the list
     }
     if (held) {
-        Input::cancel_scroll();   // the finger drives the thumb, not the list
         frac = (io.MousePos.y - thumbGrab - top) / travel;
         frac = frac < 0.0f ? 0.0f : (frac > 1.0f ? 1.0f : frac);
         ImGui::SetScrollY(frac * maxY);
@@ -2180,6 +2071,11 @@ void PlaybackScreen::drawSettings(float avail) {
     if (choice("On##level", 1, 2, level)) gui->loudnessCallback(true);
     explain(level ? "Loud songs are turned down to the level of the others." : "Each song plays as it was recorded.");
 
+    if (wideButton((std::string("Equalizer: ") + Equalizer::nameOf(gui->equalizer) + "###equalizer").c_str(), avail)) {
+        tab = Tab::EQUALIZER;
+    }
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+
     if (Input::hasRear()) {
         ImGui::TextUnformatted("Rear touch pad");
         const RearMode mode = Input::rearTouch();
@@ -2198,13 +2094,15 @@ void PlaybackScreen::drawSettings(float avail) {
     if (wideButton("Refresh library", avail)) {
         // Playlists fetch their track lists again when next opened.
         for (auto &p : playlists) p.fresh = false;
+        likesRead = false;
         loadLibrary();
     }
     if (wideButton("Show log", avail)) {
         tab = Tab::LOG;
     }
     if (wideButton("Unlink this Spotify account", avail)) {
-        for (const std::string path : {CREDENTIALS_FILE_NAME, SAVED_FILE, PLAYLIST_CACHE_PATH, SORT_PREFS_PATH}) {
+        for (const std::string path : {CREDENTIALS_FILE_NAME, SAVED_FILE, HOME_FILE, PLAYLIST_CACHE_PATH,
+                                       SORT_PREFS_PATH}) {
             const size_t slash = path.rfind('/');
             remove_files(path.substr(0, slash), path.substr(slash + 1));
         }
@@ -2273,43 +2171,32 @@ void PlaybackScreen::findNewest() {
     });
 }
 
-// Pauses after a set time, or at the end of the song playing.
+// Pauses after a set time, or at the end of the song or of the list playing.
 void PlaybackScreen::drawSleepTimer(float avail) {
     ImGui::TextUnformatted("Sleep timer");
-    static const struct { const char *label; int min; } kTimes[] = {
-        {"Off##sl0", 0}, {"15 min##sl15", 15}, {"30 min##sl30", 30}, {"1 hour##sl60", 60},
+    static const struct { const char *label; Sleep what; int min; } kTimes[] = {
+        {"Off##sl0", Sleep::OFF, 0}, {"15 min##sl15", Sleep::TIME, 15}, {"30 min##sl30", Sleep::TIME, 30},
+        {"1 hour##sl60", Sleep::TIME, 60},
+        {"After this song##slend", Sleep::SONG, 0}, {"After the playlist##sllist", Sleep::LIST, 0},
     };
-    float spacing = ImGui::GetStyle().ItemSpacing.x;
-    float pillW = (avail - spacing * 3.0f) / 4.0f;
-    uint64_t now = sceKernelGetProcessTimeWide();
-    bool armed = sleepAtUs != 0 || sleepEndOfTrack;
-    for (int i = 0; i < 4; i++) {
-        if (i > 0) ImGui::SameLine();
-        bool on = kTimes[i].min == 0 && !armed;
-        if (pillButton(kTimes[i].label, ImVec2(pillW, 44.0f), on ? COL_GREENV : COL_CARD,
-                       on ? COL_ON : COL_TEXT)) {
-            sleepEndOfTrack = false;
-            sleepAtUs = kTimes[i].min == 0 ? 0
-                        : now + static_cast<uint64_t>(kTimes[i].min) * 60000000ULL;
-        }
-    }
-    PlayerModel::Snapshot snap = gui->player.snapshot();
-    if (pillButton("At the end of this song##slend", ImVec2(avail, 44.0f),
-                   sleepEndOfTrack ? COL_GREENV : COL_CARD, sleepEndOfTrack ? COL_ON : COL_TEXT)) {
-        if (snap.name.empty()) {
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    for (int i = 0; i < 6; i++) {
+        const auto &time = kTimes[i];
+        const float width = i < 4 ? (avail - gap * 3) / 4 : (avail - gap) / 2;
+        if (i != 0 && i != 4) ImGui::SameLine();
+        const bool on = time.what == sleep && time.what != Sleep::TIME;
+        if (pillButton(time.label, {width, 44}, on ? COL_GREENV : COL_CARD, on ? COL_ON : COL_TEXT) &&
+            !sleepWhen(time.what, time.min)) {
             gui->toast("Nothing is playing.");
-        } else {
-            sleepAtUs = 0;
-            sleepEndOfTrack = true;
-            sleepTrack = snap.name;
         }
     }
     std::string status = "Off.";
-    if (sleepEndOfTrack) {
+    if (sleep == Sleep::SONG) {
         status = "Pauses at the end of " + sleepTrack + ".";
-    } else if (sleepAtUs != 0) {
-        uint64_t min = sleepAtUs > now ? (sleepAtUs - now + 59999999ULL) / 60000000ULL : 0;
-        status = "Pauses in " + std::to_string(min) + " min.";
+    } else if (sleep == Sleep::LIST) {
+        status = "Pauses at the end of the playlist, even on repeat.";
+    } else if (sleep == Sleep::TIME) {
+        status = "Pauses in " + timerLeft() + ".";
     }
     ImGui::PushFont(gui->log_font);
     greyText(fitText(gui->log_font, status, avail));
@@ -2320,25 +2207,6 @@ void PlaybackScreen::showExtra(Tab next) {
     if (tab == Tab::LIBRARY || tab == Tab::SEARCH || tab == Tab::SETTINGS) returnTab = tab;
     tab = next;
     syncOpen();
-}
-
-bool PlaybackScreen::isSaved(const std::string &uri) const {
-    return std::any_of(saved.begin(), saved.end(), [&](const TrackRow &r) { return r.uri == uri; });
-}
-
-void PlaybackScreen::toggleSaved(const TrackRow &row) {
-    if (!startsWith(row.uri, SPOTIFY_TRACK_HEADER)) return;
-    auto next = saved;
-    auto it = std::find_if(next.begin(), next.end(), [&](const TrackRow &r) { return r.uri == row.uri; });
-    bool add = it == next.end();
-    if (add) next.insert(next.begin(), row);
-    else next.erase(it);
-    if (!CliFile().writeFile(SAVED_FILE, trackTable(next))) {
-        gui->toast("Could not save this list. Check the memory card.");
-        return;
-    }
-    saved.swap(next);
-    gui->toast(add ? "Saved on this Vita." : "Removed from this Vita.");
 }
 
 void PlaybackScreen::loadLyrics(const std::string &uri) {
@@ -2359,7 +2227,7 @@ void PlaybackScreen::loadLyrics(const std::string &uri) {
 }
 
 void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) {
-    const char *title = tab == Tab::LYRICS ? "Lyrics" : tab == Tab::QUEUE ? "Queue" : "Saved on this Vita";
+    const char *const title = tab == Tab::LYRICS ? "Lyrics" : tab == Tab::QUEUE ? "Queue" : "Saved on this Vita";
     bool karaoke = tab == Tab::LYRICS && lyricsUri == snap.uri && lyrics.timed &&
                    lyricsState == LoadState::LOADED && Theme::aero();
     if (!karaoke && drawBackHeader(title, width)) {
@@ -2394,62 +2262,11 @@ void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) 
         }
         return;
     }
-    bool local = tab == Tab::SAVED;
-    int count = static_cast<int>(local ? saved.size() : queueUris.size());
-    if (!count) {
-        greyText(local ? "Use the heart on a song to save it here. Your Spotify library stays unchanged."
-                       : "Start a playlist on this Vita to see the queue.");
+    if (tab == Tab::QUEUE) {
+        drawQueue(snap, width);
         return;
     }
-    if (!local) {
-        ImGui::PushFont(gui->log_font);
-        greyText(std::to_string(count) + (count == 1 ? " song" : " songs") + " on this Vita");
-        ImGui::PopFont();
-    }
-    int pick = -1, removeAt = -1;
-    ImGuiListClipper clipper;
-    clipper.Begin(count, LIST_ROW_H + ImGui::GetStyle().ItemSpacing.y);
-    while (clipper.Step()) {
-        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-            const std::string &uri = local ? saved[i].uri : queueUris[i];
-            auto it = queueNames.find(uri);
-            const SongInfo *song = !local && it != queueNames.end() ? &it->second : nullptr;
-            std::string label = local ? saved[i].name : song ? song->name : "";
-            std::string artist = local ? saved[i].artist : song ? song->artist : "";
-            int ms = local ? saved[i].durationMs : song ? song->durationMs : 0;
-            if (label.empty()) label = "Track " + std::to_string(i + 1);
-            if (artist.empty()) artist = " ";
-            const bool current = uri == snap.uri && (local || !inQueue() || i == static_cast<int>(queueAt));
-            const Art art = current && !remoteMode ? coverArt(snap, &Cover::mini)
-                                                   : songArt(uri, song ? song->imageUrl : "");
-            ImGui::PushID(i);
-            if (listRow("##item", label, artist, width - (local ? 60 : 0),
-                        current ? COL_GREENV : COL_TEXT, gui->log_font, &art, gui->small_icon_font,
-                        ms > 0 ? fmtTime(ms) : "")) pick = i;
-            if (local) {
-                ImGui::SameLine();
-                ImGui::PushFont(gui->small_icon_font);
-                if (iconButton(ICON_FA_HEART "##remove", {48, 60}, COL_GREENV, COL_CLEAR)) removeAt = i;
-                ImGui::PopFont();
-            }
-            ImGui::PopID();
-        }
-    }
-    if (removeAt >= 0) {
-        toggleSaved(saved[removeAt]);
-    } else if (pick >= 0 && gui->cspot_started) {
-        if (!local) {
-            sendWindow(pick);
-        } else {
-            std::vector<std::string> uris;
-            queueNames.clear();
-            for (auto &row : saved) {
-                uris.push_back(row.uri);
-                queueNames[row.uri] = {row.name, row.artist, row.durationMs, ""};
-            }
-            playUris(std::move(uris), pick, false, "");
-        }
-    }
+    drawSaved(snap, width);
 }
 
 void PlaybackScreen::drawBrowse(const PlayerModel::Snapshot& snap) {
@@ -2487,6 +2304,9 @@ void PlaybackScreen::drawBrowse(const PlayerModel::Snapshot& snap) {
             break;
         case Tab::SETTINGS:
             drawSettings(avail);
+            break;
+        case Tab::EQUALIZER:
+            drawEqualizer(avail);
             break;
     }
 }
@@ -2530,13 +2350,20 @@ void PlaybackScreen::draw() {
             else navigate(tab == Tab::LIBRARY ? Tab::SEARCH : tab == Tab::SEARCH ? Tab::SETTINGS : Tab::LIBRARY);
         }
         if (Input::back_pressed()) {
-            if (expanded) expanded = false;
-            else goBack();
+            if (expanded) {
+                expanded = false;
+            } else if (carry.from >= 0) {
+                carry = {};   // the song stays where it was
+            } else {
+                goBack();
+            }
         }
     }
     // Triangle: the menu of the track row the gamepad is on (last frame).
     if ((pressed & SCE_CTRL_TRIANGLE) && focusedMenu && !menuWasOpen) focusedMenu();
     focusedMenu = nullptr;
+
+    if (expanded || tab != Tab::QUEUE || topPage() != nullptr) carry = {};
 
     if (viewExpanded != expanded) {
         viewExpanded = expanded;
@@ -2609,14 +2436,22 @@ static std::string coverTintName(ImU32 tint) {
     return name;
 }
 
+// In the order of PlaybackScreen::Tab.
+constexpr int TABS = 8;
+static const char *const kTabs[TABS] = {"library", "search", "log", "settings", "queue", "lyrics", "saved",
+                                        "equalizer"};
+
 std::string PlaybackScreen::debugState() {
-    static const char *kTabs[] = {"library", "search", "log", "settings", "queue", "lyrics", "saved"};
     PlayerModel::Snapshot snap = gui->player.snapshot();
+    std::string bands;
+    for (const int level : gui->equalizer) bands += (bands.empty() ? "" : ",") + std::to_string(level);
     std::string out = "{\"tab\":" + json_quote(kTabs[static_cast<int>(tab)]) +
         ",\"web_api\":" + json_quote(webApi == WebApi::REFUSED ? "refused" : webApi == WebApi::FAILED ? "failed" :
                                      webApi == WebApi::ASKING ? "asking" : "waiting") +
         ",\"expanded\":" + (expanded ? "true" : "false") +
         ",\"saved\":" + std::to_string(saved.size()) +
+        ",\"liked\":" + (likes.has(snap.uri) ? "true" : "false") +
+        ",\"liked_songs\":" + std::to_string(playlists[0].tracks.size()) +
         ",\"artist_text\":" + json_quote(displayable(gui->font, snap.artist)) +
         ",\"issue\":" + json_quote(snap.issue) +
         ",\"lyrics_uri\":" + json_quote(lyricsUri) +
@@ -2627,6 +2462,8 @@ std::string PlaybackScreen::debugState() {
         ",\"release\":" + json_quote(newest) +
         ",\"release_newer\":" + (newerOut ? "true" : "false") +
         ",\"release_state\":" + json_quote(stateName(newestState)) +
+        ",\"equalizer\":" + json_quote(Equalizer::nameOf(gui->equalizer)) +
+        ",\"bands\":[" + bands + "]" +
         ",\"quality\":" + std::to_string(gui->quality_kbps.load()) +
         ",\"loading\":" + (snap.loading ? "true" : "false") +
         ",\"waitedMs\":" + std::to_string(snap.waitedMs) +
@@ -2687,12 +2524,20 @@ std::string PlaybackScreen::debugState() {
         out += "null";
     }
     uint64_t now = sceKernelGetProcessTimeWide();
+    std::string names;
+    for (size_t i = 0; i < queueUris.size() && i < 12; i++) {
+        const auto song = queueNames.find(queueUris[i]);
+        names += (i ? "," : "") + json_quote(song != queueNames.end() ? song->second.name : "");
+    }
     out += ",\"queue\":{\"size\":" + std::to_string(queueUris.size()) +
            ",\"at\":" + std::to_string(queueAt) + ",\"next\":" + std::to_string(queueNext) + "}" +
-           ",\"sleep\":" + (sleepEndOfTrack ? json_quote("track")
-                              : sleepAtUs == 0 ? json_quote("off")
-                              : std::to_string(sleepAtUs > now ? (sleepAtUs - now) / 1000000ULL : 0));
-    out += "," + browseState() + "}";
+           ",\"queue_names\":[" + names + "],\"carry\":" + std::to_string(carry.from < 0 ? -1 : carry.to) +
+           ",\"sleep\":" + (sleep == Sleep::OFF ? json_quote("off") : sleep == Sleep::SONG ? json_quote("track") :
+                            sleep == Sleep::LIST ? json_quote("queue") :
+                            std::to_string(sleepAtUs > now ? (sleepAtUs - now) / 1000000ULL : 0));
+    out += ",\"recent\":[";
+    for (size_t i = 0; i < recent.size(); i++) out += (i ? "," : "") + json_quote(recent[i].uri + " " + recent[i].name);
+    out += "]," + browseState() + "}";
     return out;
 }
 
@@ -2811,6 +2656,7 @@ bool PlaybackScreen::seedShowcase(size_t now) {
         }
         setLibrary({}, std::move(lists), std::move(order));
         playlists[0].tracks = rows(songs);
+        likes.set(Likes::sorted(playlists[0].tracks));
         playlists[0].tracksState = LoadState::LOADED;
         libraryState = LoadState::LOADED;
         const cJSON *who = cJSON_GetObjectItem(root.get(), "artist");
@@ -2868,9 +2714,18 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         gui->player.setPosition(48000);
         gui->player.setPaused(true);
         queueUris = {uri, "spotify:track:0000000000000000000002", "spotify:track:0000000000000000000003"};
+        queueNext = queueUris.size();
+        queueFrom = queueAt = 0;
+        queueSent++;
+        originalOrder.clear();
         queueNames = {{uri, {"Clear Water", "夜空 • 蓝海 • 서울", 185000, ""}},
                       {queueUris[1], {"Daybreak", "朝の光", 232000, ""}},
                       {queueUris[2], {"Orbit", "달빛", 161000, ""}}};
+        gui->editQueueCallback = [](const std::string &, int from, int to, const std::function<void(int)> &done) {
+            done(to < 0 ? from : to);
+        };
+        gui->endOfListCallback = [this] { gui->queueFinished = true; };
+        likesRead = true;
         if (playlists.size() == 1) seedCatalog();
         // "fixture covers": pictures the harness left in both disk caches.
         if (arg == "covers") {
@@ -2893,6 +2748,12 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         for (const auto &song : queueUris) {
             if (!waiting) songCovers.learn(song, "");
         }
+        if (!likes.known()) likes.set({});
+        if (!playlists[0].fresh) {
+            playlists[0].tracks = loadTrackCache(LIKED_SONGS_URI);
+            playlists[0].tracksState = LoadState::LOADED;
+            playlists[0].fresh = true;
+        }
         lyricsUri = uri;
         lyrics = Lyrics::parse(R"({"lyrics":{"syncType":"LINE_SYNCED","lines":[
             {"startTimeMs":"0","words":"Blue on the windowsill"},
@@ -2905,6 +2766,37 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
     // "added N": as if the player had put this song at N of the tracks it holds.
     if (cmd == "added" && loopback_mode() && !gui->api.has_token()) {
         queueTook("spotify:track:0000000000000000000004", {"Ferry", "Tidal Pool", 201000, ""}, atoi(arg.c_str()));
+        return true;
+    }
+    // "finished": as if the player had played its last song.
+    if (cmd == "finished" && loopback_mode() && !gui->api.has_token()) {
+        gui->queueFinished = true;
+        return true;
+    }
+    // "queue N": a list of N songs, longer than what the player holds.
+    if (cmd == "queue" && loopback_mode() && !gui->api.has_token()) {
+        queueUris.clear();
+        for (int i = 0; i < atoi(arg.c_str()); i++) {
+            char id[23];
+            snprintf(id, sizeof(id), "%022d", i + 1);
+            queueUris.push_back(std::string(SPOTIFY_TRACK_HEADER) + id);
+        }
+        sendWindow(0);
+        return true;
+    }
+    if (cmd == "edit") {   // edit FROM TO, as the queue page asks
+        const size_t space = arg.find(' ');
+        if (space == std::string::npos) return false;
+        editQueue(atoi(arg.c_str()), atoi(arg.c_str() + space));
+        return true;
+    }
+    if (cmd == "ended") {   // as if the player had no more songs
+        gui->queueEnded = true;
+        return true;
+    }
+    if (cmd == "likes") {   // likes accepted | refused | unread
+        if (arg == "unread") likesRead = false;
+        likesAccepted = arg == "accepted";
         return true;
     }
     if (cmd == "shuffle" && loopback_mode() && !gui->api.has_token()) {
@@ -2924,8 +2816,7 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         return true;
     }
     if (cmd == "tab") {
-        static const char *kTabs[] = {"library", "search", "log", "settings", "queue", "lyrics", "saved"};
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < TABS; i++) {
             if (arg == kTabs[i]) {
                 tab = static_cast<Tab>(i);
                 return true;
@@ -3009,19 +2900,12 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         return true;
     }
     if (cmd == "sleep") {
-        // sleep off | track | MINUTES
-        sleepEndOfTrack = false;
-        sleepAtUs = 0;
-        if (arg == "off") return true;
-        if (arg == "track") {
-            sleepTrack = gui->player.snapshot().name;
-            sleepEndOfTrack = !sleepTrack.empty();
-            return sleepEndOfTrack;
-        }
-        int min = atoi(arg.c_str());
-        if (min <= 0) return false;
-        sleepAtUs = sceKernelGetProcessTimeWide() + static_cast<uint64_t>(min) * 60000000ULL;
-        return true;
+        // sleep off | track | queue | MINUTES
+        if (arg == "off") return sleepWhen(Sleep::OFF);
+        if (arg == "track") return sleepWhen(Sleep::SONG);
+        if (arg == "queue") return sleepWhen(Sleep::LIST);
+        const int min = atoi(arg.c_str());
+        return min > 0 && sleepWhen(Sleep::TIME, min);
     }
     if (cmd == "quality") {
         int kbps = atoi(arg.c_str());

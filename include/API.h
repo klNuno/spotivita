@@ -6,6 +6,7 @@
 #include <mutex>  // NOLINT
 #include <string>
 #include <vector>
+#include "TrackLists.h"
 
 #define SPOTIFY_PLAYLIST_HEADER            "spotify:playlist:"
 #define SPOTIFY_TRACK_HEADER               "spotify:track:"
@@ -73,6 +74,11 @@ class API {
     ApiResult get_extended(const std::vector<std::string> &uris, int kind);
     // One page of Liked Songs (collection PageResponse protobuf), newest first.
     ApiResult get_liked_page(const std::string &pageToken, int limit);
+    // Adds songs to Liked Songs, each at its time, or takes them out. From any
+    // thread, on a connection of its own.
+    ApiResult set_liked(const std::vector<ListItem> &songs, bool liked);
+    // The playlists, albums and artists played last on any device, JSON.
+    ApiResult get_recently_played();
 
     // pathfinder GraphQL, JSON. kind: 0 tracks, 1 artists, 2 albums,
     // 3 playlists (SearchKind).
@@ -105,6 +111,9 @@ class API {
 
  private:
     std::string bearer(bool forceRefresh);
+    // From any thread, on a connection of its own.
+    ApiResult command(const char *method, const std::string &url, const std::string &body,
+                      const std::vector<std::string> &fields);
     ApiResult spclient(const std::string &url, const char *accept = nullptr,
                        const std::string *body = nullptr, const char *contentType = nullptr);
 

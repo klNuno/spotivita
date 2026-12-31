@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include "Logger.h"
 #include "Threads.h"
@@ -109,16 +110,19 @@ void VitaAudioSink::runOutput() {
     uint32_t cuts = 0;
     uint64_t askedAt = sceKernelGetProcessTimeWide();
     while (queue_.popBlock(blocks[turn])) {
+        const bool cut = queue_.cuts() != cuts;
         const uint32_t waitedMs = static_cast<uint32_t>((sceKernelGetProcessTimeWide() - askedAt) / 1000);
-        if (queue_.cuts() != cuts) {
+        const bool starts = !cut && waitedMs > 2 * kBlockMicros / 1000;
+        if (cut) {
             cuts = queue_.cuts();
             // A shorter wait is covered by the block still playing.
             if (waitedMs >= kBlockMicros / 1000) {
                 CSPOT_LOG(error, "The sound stopped for %u ms: nothing decoded in time", waitedMs);
             }
-        } else if (waitedMs > 2 * kBlockMicros / 1000) {
+        } else if (starts) {
             CSPOT_LOG(info, "Sound starts");
         }
+        shape(blocks[turn], starts);
         if (muted_) memset(blocks[turn], 0, kBlockBytes);
         play(blocks[turn]);
         turn ^= 1;
@@ -128,6 +132,46 @@ void VitaAudioSink::runOutput() {
         sceAudioOutOutput(port_, nullptr);   // waits for the last block to play
     }
     threadRunning_ = false;
+}
+
+void VitaAudioSink::equalize(const Equalizer::Levels &levels) {
+    const Equalizer made(levels);
+    std::lock_guard<std::mutex> guard(tuning_);
+    asked_ = made;
+    retuned_ = true;
+}
+
+// The output thread's own copy of the curve, on a block about to be played.
+// From one curve to another the sound crosses over within the block: at once,
+// it would click. The new one has nothing to give before it has seen what comes.
+void VitaAudioSink::shape(uint8_t *block, bool starts) {
+    static Equalizer next;
+    alignas(4) static uint8_t copy[kBlockBytes];
+    bool turned = false;
+    {
+        std::lock_guard<std::mutex> guard(tuning_);
+        std::swap(turned, retuned_);
+        if (turned) next = asked_;
+    }
+    if (starts) sound_.rest();
+    auto *pcm = reinterpret_cast<int16_t(*)[2]>(block);
+    if (!turned) {
+        sound_.run(pcm, kFramesPerBlock);
+        return;
+    }
+    auto *old = reinterpret_cast<int16_t(*)[2]>(copy);
+    memcpy(copy, block, kBlockBytes);
+    sound_.run(old, kFramesPerBlock);
+    next.run(pcm, kFramesPerBlock);
+    constexpr int kAhead = Equalizer::kAhead;
+    for (int i = 0; i < kFramesPerBlock; i++) {
+        const int share = std::max(0, i - kAhead);
+        for (int c = 0; c < 2; c++) {
+            const int from = old[i][c], to = pcm[i][c];
+            pcm[i][c] = static_cast<int16_t>(from + (to - from) * share / (kFramesPerBlock - kAhead));
+        }
+    }
+    sound_ = next;
 }
 
 // Hands a block to the port, or takes as long as the speaker would: without

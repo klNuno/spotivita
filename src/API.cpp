@@ -190,21 +190,16 @@ ApiResult API::spclient(const std::string &url, const char *accept,
     return r;
 }
 
-ApiResult API::connect_state(const char *method, const std::string &path, const std::string &body,
-                             const std::string &connectionId) {
+ApiResult API::command(const char *method, const std::string &url, const std::string &body,
+                       const std::vector<std::string> &fields) {
     ApiResult r;
     if (!has_token()) {
         return r;
     }
     for (int attempt = 0; attempt < 2; attempt++) {
-        Headers headers = { "Accept: application/json",
-                            "Content-Type: application/json",
-                            "Authorization: Bearer " + bearer(attempt > 0) };
-        if (!connectionId.empty()) {
-            headers.push_back("X-Spotify-Connection-Id: " + connectionId);
-        }
+        Headers headers = fields;
+        headers.push_back("Authorization: Bearer " + bearer(attempt > 0));
         uint8_t *buf = NULL;
-        std::string url = SPCLIENT_BASE "/connect-state/v1/" + path;
         int len = download(url.c_str(), &buf, method, body, headers, &r.status);
         r.body.assign(buf != NULL ? reinterpret_cast<const char *>(buf) : "",
                       (buf != NULL && len > 0) ? static_cast<size_t>(len) : 0);
@@ -213,7 +208,17 @@ ApiResult API::connect_state(const char *method, const std::string &path, const 
             break;
         }
     }
-    if (!r.ok()) {
+    return r;
+}
+
+ApiResult API::connect_state(const char *method, const std::string &path, const std::string &body,
+                             const std::string &connectionId) {
+    Headers fields = {"Accept: application/json", "Content-Type: application/json"};
+    if (!connectionId.empty()) {
+        fields.push_back("X-Spotify-Connection-Id: " + connectionId);
+    }
+    const ApiResult r = command(method, SPCLIENT_BASE "/connect-state/v1/" + path, body, fields);
+    if (!r.ok() && has_token()) {
         CSPOT_LOG(error, "connect-state %s %s -> %ld", method, path.c_str(), r.status);
     }
     return r;
@@ -274,6 +279,45 @@ ApiResult API::get_liked_page(const std::string &pageToken, int limit) {
     pbPutVarint(&body, static_cast<uint64_t>(limit));
     const char *type = "application/vnd.collection-v2.spotify.proto";
     return spclient(SPCLIENT_BASE "/collection/v2/paging", type, &body, type);
+}
+
+// collection2v2 WriteRequest { username=1, set=2, items=3 { uri=1, added_at=2,
+// is_removed=3 } }.
+ApiResult API::set_liked(const std::vector<ListItem> &songs, bool liked) {
+    const std::string u = user();
+    if (u.empty()) {
+        return ApiResult();
+    }
+    std::string body;
+    pbPutString(&body, 1, u);
+    pbPutString(&body, 2, "collection");
+    for (const auto &song : songs) {
+        std::string item;
+        pbPutString(&item, 1, song.uri);
+        pbPutVarint(&item, (2 << 3) | 0);
+        pbPutVarint(&item, static_cast<uint64_t>(song.addedMs / 1000));
+        if (!liked) {
+            pbPutVarint(&item, (3 << 3) | 0);
+            pbPutVarint(&item, 1);
+        }
+        pbPutString(&body, 3, item);
+    }
+    const std::string type = "application/vnd.collection-v2.spotify.proto";
+    ApiResult r;
+    // Twice says the same as once, and the first lookup of a host often fails.
+    for (int attempt = 0; attempt < 2 && r.status == 0; attempt++) {
+        r = command("POST", SPCLIENT_BASE "/collection/v2/write", body, {"Accept: " + type, "Content-Type: " + type});
+    }
+    return r;
+}
+
+ApiResult API::get_recently_played() {
+    const std::string u = user();
+    if (u.empty()) {
+        return ApiResult();
+    }
+    return spclient(SPCLIENT_BASE "/recently-played/v3/user/" + urlencode(u) +
+                    "/recently-played?format=json&offset=0&limit=20&filter=default", "application/json");
 }
 
 // One playlist (protobuf): attributes carry the name, contents the item URIs.

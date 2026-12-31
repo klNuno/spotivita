@@ -1,4 +1,6 @@
 #include "ConfigJSON.h"
+#include <algorithm>
+#include <cstdlib>
 #include "JSONObject.h"
 #include "Logger.h"
 #include "ConstantParameters.h"
@@ -55,6 +57,16 @@ bool ConfigJSON::load()
         {
           this->levelLoudness = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(root, "levelLoudness")) == 1;
         }
+        if(const char *at = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "equalizer")))
+        {
+          for(auto &band : this->equalizer)
+          {
+            char *end = nullptr;
+            band = static_cast<int8_t>(std::clamp<long>(strtol(at, &end, 10), -12, 12));
+            if(*end != ',') break;
+            at = end + 1;
+          }
+        }
         cJSON_Delete(root);
       }
       else
@@ -80,6 +92,9 @@ bool ConfigJSON::save()
     obj["volume"] = this->volume;
     obj["deviceName"] = this->deviceName;
     obj["levelLoudness"] = this->levelLoudness ? 1 : 0;
+    std::string bands;
+    for(int level : this->equalizer) bands += (bands.empty() ? "" : ",") + std::to_string(level);
+    obj["equalizer"] = bands;
     switch(this->format){
         case AudioFormat_OGG_VORBIS_320:
             obj["bitrate"] = 320;

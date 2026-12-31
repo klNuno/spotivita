@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -63,7 +64,9 @@ struct AlbumMeta {
     std::vector<std::string> trackUris;   // disc by disc
 };
 
-// extended-metadata extension kinds.
+// extended-metadata extension kinds. An artist reads as an album: its name and
+// its picture have the same places.
+const int EXT_ARTIST_V4 = 8;
 const int EXT_ALBUM_V4 = 9;
 const int EXT_TRACK_V4 = 10;
 
@@ -79,6 +82,16 @@ bool parseSearch(SearchKind kind, const std::string &json, ItemList *out);
 bool parseArtistOverview(const std::string &json, ArtistInfo *out);
 // One page of an artist's albums, singles, compilations or appearances.
 bool parseReleases(ArtistSection section, const std::string &json, ItemList *out);
+
+// What was played last: playlists, albums, artists and Liked Songs, with the
+// time in seconds since 1970, 0 if unknown.
+struct Played {
+    std::string uri;
+    uint32_t at = 0;
+};
+std::vector<Played> parseRecentlyPlayed(const std::string &json);
+// Both lists as one, the last played first, each address once.
+std::vector<Played> mergePlayed(std::vector<Played> a, const std::vector<Played> &b, size_t most);
 
 // "28,849,673": groups of three digits.
 std::string groupDigits(int64_t n);
