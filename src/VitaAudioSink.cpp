@@ -162,6 +162,10 @@ void VitaAudioSink::setPaused(bool paused) {
     queue_.setPaused(paused);
 }
 
+void VitaAudioSink::finish() {
+    queue_.finish();
+}
+
 void VitaAudioSink::flush() {
     queue_.flush();
 }

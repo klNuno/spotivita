@@ -111,11 +111,13 @@ constexpr SceUInt APP_EVENT_POLL_US = 200 * 1000;
 // Auto suspend starts at one minute at the shortest.
 constexpr uint64_t POWER_TICK_US = 10 * 1000 * 1000;
 constexpr uint64_t LOG_FLUSH_US = 2 * 1000 * 1000;
-// What the power callback says of a console that wakes. The power button's own
-// flag never comes to an ordinary app (SCE_POWER_CB_VALID_MASK_NON_SYSTEM).
-constexpr int POWER_RESUMED = SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_AFTER_SYSTEM_RESUME;
-
-bool network_up();
+// A song that waits this long for a network that is gone no longer keeps the
+// console awake: one stayed up three hours. What is loaded plays to its end.
+constexpr uint64_t OFFLINE_AWAKE_US = 10ULL * 60 * 1000 * 1000;
+// What the power callback says of a console that wakes. With a song in the
+// background, a real one says APP_RESUMING alone.
+constexpr int APP_BACK = SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_APP_RESUMING;
+constexpr int POWER_RESUMED = SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_AFTER_SYSTEM_RESUME | APP_BACK;
 
 struct Power {
     GUI *gui;
@@ -138,7 +140,7 @@ int power_changed(int, int, int flags, void *arg) {
 int app_events_main(SceSize, void *argp) {
     Threads::enter("events");
     GUI *gui = *static_cast<GUI **>(argp);
-    uint64_t tickAt = 0, flushAt = 0;
+    uint64_t tickAt = 0, flushAt = 0, heardAt = 0;
     Power power{gui, false};
     const SceUID callback = sceKernelCreateCallback("power", 0, power_changed, &power);
     if (callback < 0 || scePowerRegisterCallback(callback) < 0) CSPOT_LOG(error, "No power callback");
@@ -170,10 +172,11 @@ int app_events_main(SceSize, void *argp) {
             gui->connect.kick();
         }
         uint64_t now = sceKernelGetProcessTimeWide();
+        if (online || gui->player.waitedMs() == 0) heardAt = now;
 #ifdef SPOTIVITA_DEVKIT
         const bool awake = true;   // a console asleep answers no test
 #else
-        const bool awake = gui->player.playing() || !gui->cspot_started;
+        const bool awake = !gui->cspot_started || (gui->player.playing() && now - heardAt < OFFLINE_AWAKE_US);
 #endif
         if (now >= tickAt && awake) {
             sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
@@ -344,16 +347,6 @@ std::shared_ptr<LoginBlob> login_with_token(Session *session, const LoginBlob &t
     return stored;
 }
 
-// False once the console lost the network it had. A state it never reported is
-// not trusted: the emulator has none.
-bool network_up() {
-    static std::atomic<bool> seen{false};
-    int state = SCE_NETCTL_STATE_DISCONNECTED;
-    const bool up = sceNetCtlInetGetState(&state) >= 0 && state == SCE_NETCTL_STATE_CONNECTED;
-    if (up) seen = true;
-    return up || !seen;
-}
-
 // Connects to an access point and logs in with `blob`. Returns the session
 // once Spotify accepted it; nullptr when it declined or the app quits.
 std::unique_ptr<Session> connect_and_login(GUI *gui) {
@@ -402,6 +395,7 @@ void wire_player_events(GUI *gui, const std::shared_ptr<VitaAudioSink> &audioSin
     // The sink ring holds about 1.5 s of PCM: stop it at once on pause and
     // drop it on skip or seek, or the old audio keeps playing that long.
     spircController->flushAudio = [audioSink]() { audioSink->flush(); };
+    spircController->finishAudio = [audioSink]() { audioSink->finish(); };
     spircController->outputLatencyMs = [audioSink]() { return audioSink->bufferedMs(); };
     spircController->positionDecoded = [gui, audioSink](uint32_t ms) {
         gui->player.syncPosition(static_cast<int>(ms), static_cast<int>(audioSink->bufferedMs()));

@@ -77,6 +77,7 @@ bool SpircController::advanceQueue(bool paused) {
 void SpircController::endQueue() {
     reloadOnPlay = queueOver = true;
     loadPositionMs = 0;
+    finishAudio();
     manager->runLater(outputLatencyMs ? outputLatencyMs() : 0, [this]() {
         if (queueOver) sendEvent(CSpotEventType::PLAY_PAUSE, true);
     }, this);

@@ -106,6 +106,17 @@ void theLastButtonPressedDuringALoadHolds() {
     CHECK(vita.player->paused && vita.screenPaused);
 }
 
+void theSinkIsToldThatTheQueueIsOver() {
+    Vita vita(3, 1);
+    int told = 0;
+    vita.spirc.finishAudio = [&] { told++; };
+    vita.player->finishTrack();
+    vita.player->finishLoad();
+    CHECK_EQ(told, 0);
+    vita.player->finishTrack();
+    CHECK_EQ(told, 1);
+}
+
 void nextOnTheLastSongStops() {
     Vita vita(3, 2);
     vita.spirc.nextSong();
@@ -692,7 +703,7 @@ int main() {
                                aSongAddedAtTheVeryEndComesAfterTheNext, aSongAddedToAQueueThatIsOverStarts,
                                aSongAddedWithoutAQueueIsNotTaken, aLinePickedPlaysFromThere,
                                aSongAddedBehindAnUnplayableOneIsPrepared, aShuffleForgetsWhereSongsWereAdded,
-                               aSongAddedBehindItselfPlaysTwice};
+                               aSongAddedBehindItselfPlaysTwice, theSinkIsToldThatTheQueueIsOver};
     for (auto test : tests) test();
     return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

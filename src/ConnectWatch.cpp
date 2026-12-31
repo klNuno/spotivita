@@ -118,7 +118,8 @@ void ConnectWatch::setStatus(const std::string &s) {
 void ConnectWatch::loop() {
     int failures = 0;
     while (true) {
-        if (!api_->has_token()) {
+        // Offline, each try costs five name lookups and a line in the log.
+        if (!api_->has_token() || !network_up()) {
             sceKernelDelayThread(1000 * 1000);
             continue;
         }

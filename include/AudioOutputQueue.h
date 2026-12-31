@@ -14,12 +14,13 @@
 // the decoder then works in bursts of about 0.4 s and sleeps in between,
 // instead of waking 43 times a second.
 //
-// After a cut, the sound starts again with half a ring: a block at a time, as
-// they came in, was a rattle.
+// A song starts with a quarter of the ring, about 30 ms of decoding: with its
+// first block alone it stopped again at once, for 60 ms. After a cut the sound
+// waits for half a ring: a block at a time, as they came in, was a rattle.
 //
 // A sound cut anywhere in its wave clicks. Pause plays a few more blocks that
 // fall to silence, resume rises, and what a flush drops falls under the start
-// of what comes next, which waits for nothing.
+// of what comes next.
 
 #include <algorithm>
 #include <chrono>              // NOLINT
@@ -36,8 +37,8 @@ class AudioOutputQueue {
     // fadeBlocks: how long a fade lasts, for 16-bit stereo. 0 for none.
     AudioOutputQueue(size_t capacity, size_t blockBytes, int fadeBlocks = 0)
         : ring_(capacity), block_(blockBytes), refill_(std::max(blockBytes, capacity / 4)),
-          resume_(std::max(blockBytes, capacity / 2)), fade_(fadeBlocks), dropped_(fadeBlocks * blockBytes / 2),
-          droppedAt_(dropped_.size()), scratch_(blockBytes / 2) {}
+          resume_(std::max(blockBytes, capacity / 2)), needed_(refill_), fade_(fadeBlocks),
+          dropped_(fadeBlocks * blockBytes / 2), droppedAt_(dropped_.size()), scratch_(blockBytes / 2) {}
 
     // Copies `bytes`, waiting for room. Returns fewer when a flush or close
     // happened meanwhile: the rest belonged to the dropped audio.
@@ -60,32 +61,30 @@ class AudioOutputQueue {
         return done;
     }
 
-    // Fills `out` with one block. Waits while paused or while less than a
-    // block is queued (the last partial block of a stream waits for the next
-    // track, which keeps tracks back to back). False once closed.
+    // Fills `out` with one block. Waits while paused, while too little is queued
+    // to start, or while less than a block is (the last partial block of a
+    // stream waits for the next track, which keeps tracks back to back). False
+    // once closed.
     bool popBlock(uint8_t *out) {
         std::unique_lock<std::mutex> lock(mutex_);
         // Running dry while it plays is a cut in the sound.
         if (flowing_ && !paused_ && ring_.size() < block_) {
             cuts_++;
-            dry_ = true;
+            needed_ = resume_;
         }
         while (true) {
             data_.wait(lock, [&] {
                 return closed_ || falling() || (ring_.size() >= block_ && (!paused_ || level_ > 0));
             });
             if (closed_) return false;
-            if (paused_ || falling()) break;
             // Nothing more for a while: the end of a song, or all there is.
             const auto quiet = pushedAt_ + std::chrono::milliseconds(kQuietMs);
-            if (!dry_ || ring_.size() >= resume_ || Clock::now() >= quiet) {
-                dry_ = false;
-                break;
-            }
+            if (ring_.size() >= block_ && (ring_.size() >= needed_ || Clock::now() >= quiet)) needed_ = 0;
+            if (needed_ == 0 || paused_ || falling()) break;
             data_.wait_until(lock, quiet);
         }
         int16_t *samples = reinterpret_cast<int16_t *>(out);
-        if (ring_.size() >= block_ && !dry_ && (!paused_ || level_ > 0)) {
+        if (ring_.size() >= block_ && needed_ == 0 && (!paused_ || level_ > 0)) {
             const int left = static_cast<int>(ring_.size() / block_);
             ring_.read(out, block_);
             const int from = level_;
@@ -122,9 +121,16 @@ class AudioOutputQueue {
         ring_.emptyBuffer();
         level_ = 0;
         flowing_ = false;
-        dry_ = false;
+        needed_ = refill_;
         epoch_++;
         room_.notify_one();
+        data_.notify_one();
+    }
+
+    // Nothing more comes: what is queued plays, however short.
+    void finish() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        needed_ = 0;
         data_.notify_one();
     }
 
@@ -155,7 +161,7 @@ class AudioOutputQueue {
     static constexpr int kQuietMs = 500;
 
     // Nothing of the ring is heard now.
-    bool silent() const { return !flowing_ || dry_ || ring_.size() < block_; }
+    bool silent() const { return !flowing_ || needed_ > 0 || ring_.size() < block_; }
     // What a flush dropped still plays.
     bool falling() const { return droppedAt_ < dropped_.size(); }
 
@@ -199,8 +205,9 @@ class AudioOutputQueue {
     std::condition_variable data_;
     CircularBuffer ring_;
     const size_t block_;
-    const size_t refill_;   // free bytes that wake a push waiting for room
+    const size_t refill_;   // free bytes that wake a push waiting for room, queued bytes that start a song
     const size_t resume_;   // queued bytes that end a cut
+    size_t needed_;         // queued bytes the sound waits for, 0 while it plays
     const int fade_;
     int level_ = 0;          // how loud the next block starts, fade_ is full
     std::vector<int16_t> dropped_;   // the end of what was flushed, played from droppedAt_
@@ -209,7 +216,6 @@ class AudioOutputQueue {
     bool paused_ = false;
     bool closed_ = false;
     bool flowing_ = false;   // a block left since the last flush
-    bool dry_ = false;       // cut, and not started again yet
     Clock::time_point pushedAt_{};   // when bytes last came in
     uint32_t cuts_ = 0;
     uint64_t epoch_ = 0;   // bumped by flush

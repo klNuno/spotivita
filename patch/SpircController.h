@@ -133,6 +133,8 @@ public:
      * the old audio until the buffer drained.
      */
     std::function<void()> flushAudio = []() {};
+    // The last song ended: what the sink holds plays, however short.
+    std::function<void()> finishAudio = []() {};
 
     /**
      * @brief Position of the last sample decoded, in ms. Runs on the player
