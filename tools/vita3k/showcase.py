@@ -139,6 +139,10 @@ def stills():
     command("tap 830 498")
     time.sleep(0.8)
     shot("page-queue")
+    command("ui tab equalizer")
+    time.sleep(0.4)
+    command("tap 620 143")   # Loudness
+    shot("page-equalizer")
     command("ui theme light")
     command("ui tab library")
     time.sleep(0.8)
