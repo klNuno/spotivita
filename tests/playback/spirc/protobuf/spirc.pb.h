@@ -105,3 +105,4 @@ struct Frame {
     char **recipient;
 };
 #define Frame_fields nullptr
+#define TrackRef_fields nullptr

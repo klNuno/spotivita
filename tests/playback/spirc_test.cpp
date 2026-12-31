@@ -113,8 +113,12 @@ void theSinkIsToldThatTheQueueIsOver() {
     vita.player->finishTrack();
     vita.player->finishLoad();
     CHECK_EQ(told, 0);
+    int finished = 0;
+    vita.spirc.queueFinished = [&] { finished++; };
     vita.player->finishTrack();
     CHECK_EQ(told, 1);
+    vita.link->pass();
+    CHECK_EQ(finished, 1);
 }
 
 void nextOnTheLastSongStops() {
@@ -634,6 +638,77 @@ void aSongAddedWithoutAQueueIsNotTaken() {
     CHECK_EQ(vita.spirc.addToQueue(number(7)), 1);
 }
 
+void aSongMovesAmongThoseToCome() {
+    Vita vita(5);
+    vita.player->preloadCallback();
+    // The last one next: what was prepared goes.
+    CHECK_EQ(vita.spirc.editQueue(number(4), 4, 1), 1);
+    CHECK(vita.player->prepared.empty());
+    CHECK(vita.plays(0));
+    CHECK_EQ(vita.player->loads, 1);
+    vita.link->pass();
+    CHECK(queueSent() == std::vector<int>({0, 4, 1, 2, 3}));
+    vita.player->preloadCallback();
+    CHECK_EQ(vita.player->prepared.back(), 4);
+    // Behind it, nothing has to be prepared again.
+    CHECK_EQ(vita.spirc.editQueue(number(1), 2, 4), 4);
+    CHECK_EQ(vita.player->prepared.back(), 4);
+    vita.link->pass();
+    CHECK(queueSent() == std::vector<int>({0, 4, 2, 3, 1}));
+    // Not before the next one, nor past the last.
+    CHECK_EQ(vita.spirc.editQueue(number(3), 3, 0), 1);
+    CHECK_EQ(vita.spirc.editQueue(number(3), 1, 40), 4);
+    // The screen is late: it is somewhere else, it plays, it is over.
+    CHECK_EQ(vita.spirc.editQueue(number(3), 2, 1), -1);
+    CHECK_EQ(vita.spirc.editQueue(number(0), 0, 2), -1);
+    CHECK_EQ(vita.spirc.editQueue(number(3), 9, 1), -1);
+    vita.player->finishTrack();
+    vita.player->finishLoad();
+    CHECK(vita.plays(4));
+    CHECK_EQ(vita.spirc.editQueue(number(4), 1, 3), -1);
+    vita.link->pass();
+    CHECK(queueSent() == std::vector<int>({0, 4, 2, 1, 3}));
+}
+
+void aSongLeavesTheQueueOrComesInto() {
+    Vita vita(3);
+    vita.player->preloadCallback();
+    CHECK_EQ(vita.spirc.editQueue(number(1), 1, -1), 1);
+    CHECK(vita.player->prepared.empty());
+    vita.link->pass();
+    CHECK(queueSent() == std::vector<int>({0, 2}));
+    // From the part of a long list that the player does not hold.
+    CHECK_EQ(vita.spirc.editQueue(number(7), -1, 1), 1);
+    CHECK_EQ(vita.spirc.editQueue(number(8), -1, 3), 3);
+    vita.link->pass();
+    CHECK(queueSent() == std::vector<int>({0, 7, 2, 8}));
+    CHECK_EQ(vita.spirc.editQueue(number(8), -1, -1), -1);
+    for (int i = 3; i > 0; i--) CHECK_EQ(vita.spirc.editQueue(number(i == 1 ? 7 : i == 2 ? 2 : 8), i, -1), i);
+    vita.player->preloadCallback();
+    CHECK(vita.player->prepared.empty());
+    vita.player->finishTrack();   // nothing follows it any more
+    vita.link->pass();
+    CHECK(vita.screenPaused);
+    CHECK_EQ(vita.spirc.editQueue(number(7), -1, 1), -1);
+    CHECK_EQ(Vita().spirc.editQueue(number(7), -1, 1), -1);
+}
+
+// Songs added by hand keep their order, whatever moves around them.
+void aSongAddedAfterAMoveJoinsTheOthers() {
+    Vita vita(5);
+    vita.spirc.addToQueue(number(7));
+    vita.spirc.addToQueue(number(8));             // 0 [7 8] 1 2 3 4
+    vita.spirc.editQueue(number(7), 1, 6);        // 0 [8] 1 2 3 4 7
+    CHECK_EQ(vita.spirc.addToQueue(number(9)), 2);   // 0 [8 9] 1 2 3 4 7
+    vita.spirc.editQueue(number(4), 6, 1);        // 0 4 [8 9] 1 2 3 7: right before them
+    vita.spirc.editQueue(number(4), 1, 2);        // 0 [8 4 9] 1 2 3 7: among them
+    CHECK_EQ(vita.spirc.addToQueue(number(6)), 4);
+    vita.spirc.editQueue(number(8), 1, -1);
+    CHECK_EQ(vita.spirc.addToQueue(number(5)), 4);
+    vita.link->pass();
+    CHECK(queueSent() == std::vector<int>({0, 4, 9, 6, 5, 1, 2, 3, 7}));
+}
+
 void anotherListForgetsOldRefusals() {
     Vita vita(3);
     const int before = vita.player->refusalsForgotten;
@@ -703,7 +778,8 @@ int main() {
                                aSongAddedAtTheVeryEndComesAfterTheNext, aSongAddedToAQueueThatIsOverStarts,
                                aSongAddedWithoutAQueueIsNotTaken, aLinePickedPlaysFromThere,
                                aSongAddedBehindAnUnplayableOneIsPrepared, aShuffleForgetsWhereSongsWereAdded,
-                               aSongAddedBehindItselfPlaysTwice, theSinkIsToldThatTheQueueIsOver};
+                               aSongAddedBehindItselfPlaysTwice, aSongMovesAmongThoseToCome,
+                               aSongLeavesTheQueueOrComesInto, aSongAddedAfterAMoveJoinsTheOthers, theSinkIsToldThatTheQueueIsOver};
     for (auto test : tests) test();
     return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

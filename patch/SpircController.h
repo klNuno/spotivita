@@ -114,6 +114,7 @@ private:
     // Where the songs added to this queue by hand stand, see addToQueue().
     uint32_t addedFrom = 0, addedEnd = 0;
     int upcoming() const;
+    std::vector<uint8_t> upcomingGid() const;
     void passUnplayable();
     void preloadUpcoming();
     void dropPrepared();
@@ -150,6 +151,8 @@ public:
      */
     std::function<void()> externalQueue = []() {};
     std::function<void()> queueEnded = []() {};
+    // The last song was heard to its end and nothing follows it.
+    std::function<void()> queueFinished = []() {};
 
     /**
      * @brief Runs on the cspot thread when playback hits a problem the user
@@ -257,6 +260,19 @@ public:
      * queue or the URI is not a track
      */
     int addToQueue(const std::string &uri);
+
+    /**
+     * @brief Moves a song that is to come, or takes it out, or puts one in
+     *
+     * Both places are among the tracks of this queue, and `to` counts without
+     * the song itself. The song that plays goes on.
+     *
+     * @param from where `uri` is, -1 when this queue does not hold it yet
+     * @param to where it goes, no sooner than the next song. -1: out of here
+     * @return where the song went, or was when it is out. -1 when it is not at
+     * `from`, or not to come any more
+     */
+    int editQueue(const std::string &uri, int from, int to);
 
     /**
      * @brief Where the song it plays or loads is, among the tracks last sent

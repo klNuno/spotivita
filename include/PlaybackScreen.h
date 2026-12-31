@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,22 +18,15 @@
 #include "ConnectWatch.h"
 #include "RemotePresses.h"
 #include "Catalog.h"
+#include "Equalizer.h"
 #include "Headphones.h"
+#include "Likes.h"
 #include "Thumbs.h"
 #include "SongCovers.h"
+#include "TrackLists.h"
 #include "Widgets.h"
 
 enum class LoadState { NONE, LOADING, LOADED, FAILED };
-
-struct TrackRow {
-    std::string name;     // "" until metadata arrives
-    std::string artist;
-    std::string album;
-    std::string uri;      // spotify:track:<id>
-    uint32_t position = 0;  // index inside the playlist (custom order)
-    int durationMs = 0;
-    int64_t addedMs = 0;  // when it joined the playlist, 0 if unknown
-};
 
 // Track orders of the sort menu, in menu order.
 enum TrackSort { SORT_CUSTOM, SORT_TITLE, SORT_ARTIST, SORT_ALBUM, SORT_ADDED, SORT_DURATION,
@@ -114,6 +108,7 @@ struct TrackLinks {
     std::vector<Link> artists;
     LoadState state = LoadState::NONE;
     int durationMs = 0;
+    int queueRow = -1;    // its place in the queue when it is to come
 };
 
 // Everything here runs on the GUI thread. Network work is posted to
@@ -135,15 +130,62 @@ class PlaybackScreen: public Screen {
     void tickPlayback();
 
  private:
-    enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, SAVED };
+    enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, SAVED, EQUALIZER };
+    // Settings and the pages it opens.
+    static bool inSettings(Tab t) { return t == Tab::SETTINGS || t == Tab::LOG || t == Tab::EQUALIZER; }
 #ifdef SPOTIVITA_DEVKIT
     void seedCatalog();
     bool seedShowcase(size_t now);
 #endif
     void drawExtras(const PlayerModel::Snapshot &snap, float width);
     void showExtra(Tab next);
-    bool isSaved(const std::string &uri) const;
-    void toggleSaved(const TrackRow &row);
+    // Liked Songs, for the hearts (LikedSongs.cpp).
+    void loadLikes();
+    void readLikes();
+    // The list asked for at `began`, brought up to date with the hearts pressed
+    // since. True if it was not.
+    bool likesArrived(std::vector<TrackRow> *rows, std::vector<std::string> uris, uint64_t began);
+    void keepLiked();
+    void like(const TrackRow &song);
+    void pressLikes(const std::vector<TrackRow> &songs, bool on);
+    void sendLikes(const std::vector<TrackRow> &songs, bool on);
+    void likesAnswered(const std::vector<TrackRow> &songs, bool on, bool ok);
+    Likes likes;
+    struct LikedPages {
+        std::string next;
+        std::vector<ListItem> items;
+        uint64_t began = 0;
+    };
+    std::shared_ptr<LikedPages> likedPages;   // on their way, one page after another
+    bool likesRead = false;        // from Spotify, in this run
+    bool likedLacked = false;      // the file of Liked Songs lacks a heart
+    uint64_t likesRetryAtUs = 0;
+#ifdef SPOTIVITA_DEVKIT
+    std::atomic<bool> likesAccepted{false};   // as if Spotify had answered yes
+#endif
+    // The songs an earlier version kept on this Vita.
+    void drawSaved(const PlayerModel::Snapshot &snap, float width);
+    void dropSaved(const std::vector<TrackRow> &songs);
+    // Home: what was played last, here or elsewhere (Home.cpp). A name for those
+    // the library lacks.
+    struct HomeItem {
+        std::string uri;
+        uint32_t at = 0;
+        std::string name, imageUrl, subtitle;
+        bool nameless = false;     // Spotify does not know it
+    };
+    static constexpr char HOME_FILE[] = "ux0:data/cspot/home.tsv";
+    static CatalogItem itemOf(const HomeItem &item);
+    void loadHome();
+    void refreshHome();
+    void nameHome();
+    void playedLast(const std::vector<Played> &lists);
+    void rememberPlayed(const std::string &context);
+    void keepHome();
+    std::vector<HomeItem> recent;
+    bool homeBusy = false;
+    uint64_t homeAtUs = 0;         // of the next look at what was played
+    uint64_t homeNamesAtUs = 0;    // of the next try at the names
     void drawTimedLyrics(const PlayerModel::Snapshot &snap, float width);
     void loadLyrics(const std::string &uri);
     std::vector<TrackRow> saved;
@@ -190,6 +232,12 @@ class PlaybackScreen: public Screen {
     bool drawBackHeader(const std::string &title, float avail);
     void drawSettings(float avail);
     void drawSleepTimer(float avail);
+    void drawEqualizer(float avail);
+    void drawBand(int band, int8_t *level, float width);
+    void setBands(const Equalizer::Levels &levels);
+    void keepBands();
+    int heldBand = -1;             // the one that follows a finger
+    uint64_t keepBandsAtUs = 0;    // when the bands go to the card
     void drawPlaylistActions(Playlist &pl, const PlayerModel::Snapshot& snap, float avail);
     void drawFastScroll(const Playlist &pl, float y0, float step);
     void drawListHeader(Playlist *list, const PlayerModel::Snapshot &snap, float avail);
@@ -235,6 +283,26 @@ class PlaybackScreen: public Screen {
     void askQueue(const std::string &uri, const SongInfo &info);
     // The player put it at `index` of the tracks last sent, see addToQueueCallback.
     void queueTook(const std::string &uri, const SongInfo &info, int index);
+    void drawQueue(const PlayerModel::Snapshot &snap, float width);
+    bool drawQueued(int place, int i, const PlayerModel::Snapshot &snap, float width);
+    // Whether the song at this place of the queue is still to come.
+    bool toCome(int row) const;
+    void carrySong(int row);
+    void moveCarried(ImVec2 top, float step);
+    // Moves a song to come to another place, or takes it out when to is -1.
+    void editQueue(int from, int to);
+    void queueEdited(int from, int to);
+    // A song on its way to another place. The queue changes where it lands.
+    struct Carry {
+        int from = -1, to = -1;    // places in the queue, -1: none
+        std::string uri;
+        unsigned sent = 0;         // queueSent when it left
+        bool finger = false;       // it follows one, held by its handle
+        bool held = false;         // still, this frame
+        float grab = 0;            // where on the row
+        bool asked = false;        // it landed: the player has to agree
+        bool focus = false;        // the D-pad goes with it
+    } carry;
     void goNowAlbum();
     void goNowArtist();
 
@@ -435,10 +503,12 @@ class PlaybackScreen: public Screen {
     HeadphoneWatch headphones;
     int audioDevices = 0;
     uint64_t headphonesAtUs = 0;   // of the last look
-    // Sleep timer: pause at sleepAtUs (process time), or when the track
-    // named sleepTrack ends.
+    // Sleep timer: pause at sleepAtUs (process time), when the track named
+    // sleepTrack ends, or with the last song of the list, whatever repeat says.
+    enum class Sleep { OFF, TIME, SONG, LIST };
+    bool sleepWhen(Sleep what, int minutes = 0);
+    Sleep sleep = Sleep::OFF;
     uint64_t sleepAtUs = 0;
-    bool sleepEndOfTrack = false;
     std::string sleepTrack;
 
     // Search: four categories, each fetched and paged on its own.

@@ -61,7 +61,7 @@ void PlaybackScreen::drawAero(const PlayerModel::Snapshot &snap) {
     };
     if (tabTo("Now playing", 148, expanded)) expanded = !expanded;
     auto page = [&](const char *name, float width, Tab next) {
-        const bool on = !expanded && (tab == next || (tab == Tab::LOG && next == Tab::SETTINGS) ||
+        const bool on = !expanded && (tab == next || (next == Tab::SETTINGS && inSettings(tab)) ||
                                       (tab == Tab::SAVED && next == Tab::LIBRARY));
         if (!tabTo(name, width, on)) return;
         // From the large player, a tab only shows its page.
@@ -177,7 +177,7 @@ void PlaybackScreen::drawDock(const PlayerModel::Snapshot &snap) {
     if (!remoteMode) {
         const ImVec2 heart(294, DOCK_Y);
         if (target("##save", heart, 52, 60, LIT)) pressHeart(snap);
-        label(gui->small_icon_font, 24, heart, isSaved(snap.uri) ? LIT : SOFT, ICON_FA_HEART);
+        label(gui->small_icon_font, 24, heart, likes.has(snap.uri) ? LIT : SOFT, ICON_FA_HEART);
     }
 
     const std::string total = " / " + fmtTime(snap.durationMs), now = fmtTime(ms);

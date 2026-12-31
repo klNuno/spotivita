@@ -35,6 +35,9 @@ check dealer_pulse_test & jobs+=($!)
 check dealer_hosts_test src/DealerHosts.cpp "$out/cJSON.o" & jobs+=($!)
 check screen_off_test & jobs+=($!)
 check play_queue_test & jobs+=($!)
+check equalizer_test & jobs+=($!)
+check likes_test & jobs+=($!)
+check recent_test src/Catalog.cpp src/Proto.cpp -Ipatch "$out/cJSON.o" & jobs+=($!)
 check headphones_test & jobs+=($!)
 check release_test src/Release.cpp & jobs+=($!)
 check utf16_test & jobs+=($!)
@@ -42,7 +45,7 @@ check mdns_test -Ipatch & jobs+=($!)
 check http_retry_test & jobs+=($!)
 check log_test src/Log.cpp & jobs+=($!)
 check http_server_test support/HttpServer.cpp -Isupport -isystem tests/playback/stubs -pthread & jobs+=($!)
-check config_test patch/ConfigJSON.cpp support/JSONObject.cpp "$out/cJSON.o" -Ipatch -isystem tests/playback/track \
+check config_test patch/ConfigJSON.cpp support/JSONObject.cpp "$out/cJSON.o" -Ipatch -Iinclude -isystem tests/playback/track \
     -isystem tests/playback/stubs -isystem cspot/cspot/include -isystem support & jobs+=($!)
 check cli_file_test src/CliFile.cpp -Icspot/cspot/include -Wl,--wrap=rename -pthread & jobs+=($!)
 # Our replacements first, the rest of the decoder from the submodule. The limits are close to the

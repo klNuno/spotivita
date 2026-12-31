@@ -315,6 +315,16 @@ void enter(ImDrawList *dl, int first, float t, float rise) {
     }
 }
 
+int padStep(ImGuiDir less, ImGuiDir more) {
+    const auto *ctx = ImGui::GetCurrentContext();
+    if (!ImGui::IsItemFocused() || !ctx->NavMoveRequest) return 0;
+    if (ctx->NavMoveDir != less && ctx->NavMoveDir != more) return 0;
+    const int step = ctx->NavMoveDir == less ? -1 : 1;
+    ImGui::NavMoveRequestCancel();
+    Frames::within(0);
+    return step;
+}
+
 std::string fmtTime(int ms) {
     if (ms < 0) ms = 0;
     int s = ms / 1000;

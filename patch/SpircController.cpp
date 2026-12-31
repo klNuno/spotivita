@@ -79,7 +79,9 @@ void SpircController::endQueue() {
     loadPositionMs = 0;
     finishAudio();
     manager->runLater(outputLatencyMs ? outputLatencyMs() : 0, [this]() {
-        if (queueOver) sendEvent(CSpotEventType::PLAY_PAUSE, true);
+        if (!queueOver) return;
+        sendEvent(CSpotEventType::PLAY_PAUSE, true);
+        queueFinished();
     }, this);
     notify();
 }
@@ -645,6 +647,30 @@ void SpircController::playTracks(const std::vector<std::string> &uris,
     notify();
 }
 
+static TrackRef queuedTrack(const std::string &uri, const std::vector<uint8_t> &gid) {
+    TrackRef song = {};
+    song.gid = static_cast<pb_bytes_array_t *>(malloc(PB_BYTES_ARRAY_T_ALLOCSIZE(gid.size())));
+    song.gid->size = gid.size();
+    memcpy(song.gid->bytes, gid.data(), gid.size());
+    song.uri = strdup(uri.c_str());
+    song.has_queued = song.queued = true;
+    return song;
+}
+
+static void putTrack(State &queue, uint32_t at, const TrackRef &song) {
+    queue.track = static_cast<TrackRef *>(realloc(queue.track, (queue.track_count + 1) * sizeof(TrackRef)));
+    memmove(queue.track + at + 1, queue.track + at, (queue.track_count - at) * sizeof(TrackRef));
+    queue.track[at] = song;
+    queue.track_count++;
+}
+
+static TrackRef takeTrack(State &queue, uint32_t at) {
+    const TrackRef song = queue.track[at];
+    queue.track_count--;
+    memmove(queue.track + at, queue.track + at + 1, (queue.track_count - at) * sizeof(TrackRef));
+    return song;
+}
+
 int SpircController::addToQueue(const std::string &uri) {
     State &queue = state->innerFrame.state;
     const std::vector<uint8_t> gid = trackGid(uri);
@@ -654,16 +680,7 @@ int SpircController::addToQueue(const std::string &uri) {
     if (next < addedFrom || next > addedEnd) addedFrom = addedEnd = next;
     const uint32_t at = addedEnd++;
 
-    queue.track = static_cast<TrackRef *>(realloc(queue.track, (queue.track_count + 1) * sizeof(TrackRef)));
-    memmove(queue.track + at + 1, queue.track + at, (queue.track_count - at) * sizeof(TrackRef));
-    queue.track_count++;
-    TrackRef &song = queue.track[at];
-    song = {};
-    song.gid = static_cast<pb_bytes_array_t *>(malloc(PB_BYTES_ARRAY_T_ALLOCSIZE(gid.size())));
-    song.gid->size = gid.size();
-    memcpy(song.gid->bytes, gid.data(), gid.size());
-    song.uri = strdup(uri.c_str());
-    song.has_queued = song.queued = true;
+    putTrack(queue, at, queuedTrack(uri, gid));
 
     // Behind songs that cannot play, it may be what comes next all the same.
     if (at == next || static_cast<int>(at) == upcoming()) dropPrepared();
@@ -673,6 +690,41 @@ int SpircController::addToQueue(const std::string &uri) {
     }
     notify();
     return static_cast<int>(at);
+}
+
+std::vector<uint8_t> SpircController::upcomingGid() const {
+    const int next = upcoming();
+    return next < 0 ? std::vector<uint8_t>() : TrackReference(&state->innerFrame.state.track[next]).gid;
+}
+
+int SpircController::editQueue(const std::string &uri, int from, int to) {
+    State &queue = state->innerFrame.state;
+    const std::vector<uint8_t> gid = trackGid(uri);
+    const int first = static_cast<int>(queue.playing_track_index) + 1, count = queue.track_count;
+    if (gid.empty() || count == 0 || queueOver || (from < 0 && to < 0)) return -1;
+    if (from >= 0 && (from < first || from >= count || TrackReference(&queue.track[from]).gid != gid)) return -1;
+    const std::vector<uint8_t> next = upcomingGid();
+
+    // The songs added by hand stay together: one that leaves them or lands
+    // among them moves their ends.
+    const uint32_t was = from < 0 ? UINT32_MAX : from;
+    TrackRef song = from < 0 ? queuedTrack(uri, gid) : takeTrack(queue, from);
+    if (to >= 0) {
+        to = std::clamp<int>(to, first, queue.track_count);
+        putTrack(queue, to, song);
+    } else {
+        pb_release(TrackRef_fields, &song);
+    }
+    const uint32_t at = to < 0 ? UINT32_MAX : to;
+    const bool among = at >= addedFrom && at < addedEnd;
+    if (was < addedFrom) addedFrom--, addedEnd--;
+    else if (was < addedEnd) addedEnd--;
+    if (at < addedFrom || (at == addedFrom && !among)) addedFrom++, addedEnd++;
+    else if (among) addedEnd++;
+
+    if (upcomingGid() != next) dropPrepared();
+    notify();
+    return to < 0 ? from : to;
 }
 
 void SpircController::seek(uint32_t positionMs) {

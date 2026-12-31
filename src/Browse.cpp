@@ -925,12 +925,21 @@ void PlaybackScreen::drawTrackMenu() {
                     fitText(f, text, inner - 52.0f).c_str());
         return pick;
     };
-    if (entry("##saved", ICON_FA_HEART, isSaved(menu.uri) ? "Remove from this Vita" : "Save on this Vita")) {
-        toggleSaved({menu.name, menu.artist, menu.album.name, menu.uri});
+    if (entry("##like", ICON_FA_HEART, likes.has(menu.uri) ? "Remove from Liked Songs" : "Add to Liked Songs")) {
+        like({menu.name, menu.artist, menu.album.name, menu.uri, 0, menu.durationMs});
         ImGui::CloseCurrentPopup();
     }
     // The queue of another device is its own.
-    if (!remoteMode && entry("##queue", ICON_FA_LIST, "Add to queue")) {
+    if (menu.queueRow >= 0 && toCome(menu.queueRow) && queueUris[menu.queueRow] == menu.uri) {
+        if (entry("##move", ICON_FA_ARROWS_ALT_V, "Move")) {
+            carrySong(menu.queueRow);
+            ImGui::CloseCurrentPopup();
+        }
+        if (entry("##out", ICON_FA_TIMES, "Remove from queue")) {
+            editQueue(menu.queueRow, -1);
+            ImGui::CloseCurrentPopup();
+        }
+    } else if (!remoteMode && entry("##queue", ICON_FA_LIST, "Add to queue")) {
         addToQueue(menu);
         ImGui::CloseCurrentPopup();
     }

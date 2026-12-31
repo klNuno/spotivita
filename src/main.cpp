@@ -66,6 +66,7 @@ std::shared_ptr<MercuryManager> mercuryManager;
 std::shared_ptr<SpircController> spircController;
 // Credentials of the login in progress or done (cspot thread once started).
 std::shared_ptr<LoginBlob> blob;
+std::shared_ptr<VitaAudioSink> player_sink;
 
 // One login at a time: Zeroconf and the pairing code can both hand over
 // credentials, and the Zeroconf server keeps answering after a login.
@@ -453,7 +454,11 @@ void wire_gui_controls(GUI *gui) {
     gui->addToQueueCallback = [](const std::string &uri, const std::function<void(int)> &added) {
         queue_cspot([uri, added] { added(spircController->addToQueue(uri)); });
     };
+    gui->editQueueCallback = [](const std::string &uri, int from, int to, const std::function<void(int)> &done) {
+        queue_cspot([uri, from, to, done] { done(spircController->editQueue(uri, from, to)); });
+    };
     spircController->queueEnded = [gui]() { gui->queueEnded = true; };
+    spircController->queueFinished = [gui]() { gui->queueFinished = true; };
     gui->seekCallback = [](int ms) { queue_cspot([ms] { spircController->seek(static_cast<uint32_t>(ms)); }); };
     gui->playFromCallback = [](int ms) {
         queue_cspot([ms] { spircController->playFrom(static_cast<uint32_t>(ms)); });
@@ -508,6 +513,7 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
     }
 
     auto audioSink = std::make_shared<VitaAudioSink>();
+    player_sink = audioSink;
 
     mercuryManager = std::make_shared<MercuryManager>(std::move(session));
     mercuryManager->networkUp = network_up;
@@ -525,6 +531,8 @@ void run_player(GUI *gui, std::unique_ptr<Session> session) {
     // (cspot_started=true with unassigned std::functions = bad_function_call
     // crash if the user taps a transport button.)
     gui->cspot_started = true;
+    // From the queue: the interface may have moved a band just before.
+    queue_cspot([] { player_sink->equalize(configMan->equalizer); });
 
     // Starts listening to what the account's other devices play; it waits for
     // the token on its own.
@@ -649,6 +657,20 @@ void load_config(GUI *gui) {
             queue_cspot([] { configMan->save(); });
         } else {
             configMan->save();
+        }
+    };
+    gui->equalizer = configMan->equalizer;
+    gui->equalizerCallback = [gui](const Equalizer::Levels &levels, bool keep) {
+        gui->equalizer = levels;
+        auto apply = [levels, keep] {
+            if (player_sink != nullptr) player_sink->equalize(levels);
+            configMan->equalizer = levels;
+            if (keep) configMan->save();
+        };
+        if (gui->cspot_started) {
+            queue_cspot(apply);
+        } else {
+            apply();
         }
     };
 }
