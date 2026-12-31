@@ -457,10 +457,17 @@ class PlaybackScreen: public Screen {
     // Triangle opens the menu of the focused track row (set while drawing).
     std::function<void()> focusedMenu;
 
-    // The last release on GitHub, looked for when Settings opens.
+    // The last release on GitHub, looked for once by itself, when Settings
+    // opens, and when asked there.
     LoadState newestState = LoadState::NONE;
     std::string newest;
+    bool newerOut = false;         // `newest` is above this version
+    bool newerTold = false;
+    bool releaseAsked = false;     // by itself
     void findNewest();
+    void learnNewest(const std::string &version);
+    void watchReleases();
+    void drawReleaseButton(ImVec2 topRight);
 
     // Log view: copied from the logger only when it changed.
     std::string logCopy;

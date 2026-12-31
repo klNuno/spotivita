@@ -129,6 +129,8 @@ def check_browse():
     command("tap 96 88")
     expect("tab", "search")
     shot("search")
+    command("press down")   # the search field, then a filter, then the song
+    shot("search-pad")
     command("press down")
     command("press down")
     expect("row_focused", True)
@@ -275,6 +277,51 @@ def check_added():
     print("PASS songs added to the queue, shuffled or not")
 
 
+def check_release():
+    command("ui tab library")
+    wait_for(lambda: not state()["toast"])
+    command("ui release 0.0.1")
+    expect("release_state", "loaded")
+    expect("release_newer", False)
+    assert not state()["toast"]
+    command("ui release 99.1.0")
+    wait_for(lambda: state()["toast"] == "Version 99.1.0 is out. See Settings.")
+    for theme in ["oled", "light", "aero"]:
+        command("ui theme " + theme)
+        expect("theme", theme)
+        shot("release-told-" + theme)
+        command("ui tab settings")
+        time.sleep(0.4)
+        shot("release-settings-" + theme)
+        command("ui tab library")
+    command("ui theme oled")
+    wait_for(lambda: not state()["toast"])
+    command("ui release 99.2.0")   # told once
+    expect("release", "99.2.0")
+    time.sleep(0.3)
+    assert not state()["toast"]
+    command("ui release 0.0.1")
+    command("ui tab settings")
+    time.sleep(0.4)
+    shot("release-settings-latest")
+    command("ui tab library")
+    command("tap 908 487")   # by finger: the D-pad then enters the page, on the theme
+    expect("tab", "settings")
+    command("press up")
+    shot("release-pad-theme")
+    command("press up")
+    shot("release-pad")
+    command("press cross")   # the button keeps the D-pad while its words change
+    expect("release_state", "failed")   # nobody answers here
+    command("ui release 0.0.1")
+    expect("release_state", "loaded")
+    command("press cross")
+    expect("release_state", "failed")
+    expect("release", "0.0.1")
+    command("ui tab library")
+    print("PASS newer release: told once, a dot by Settings, a button that asks again")
+
+
 def check_lyrics():
     """A line plays from the finger or the pad; a drag only moves them."""
     def at(ms):
@@ -347,6 +394,7 @@ def check():
         expect("shuffle", False)
         assert state()["view"]["queue"] == {"size": 3, "at": 0, "next": 3}
         check_added()
+        check_release()
         command("ui fixture refused")
         expect("issue", "Spotify refused the audio key (code 2). Press play to try again.")
         expect("loading", False)

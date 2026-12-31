@@ -59,6 +59,10 @@ After a successful login the Vita saves reusable credentials. Keep
 `ux0:data/cspot/authBlob.json` private. Unlink the account in Settings
 before sharing the console. Each installation keeps its own device ID.
 
+To update, install the new VPK over the old one: the account and the settings
+stay. A minute after it starts, Spotivita asks GitHub once whether a newer
+version is out, and tells you. Settings has a button to ask again.
+
 ## Pictures
 
 | Player | Synced lyrics |
