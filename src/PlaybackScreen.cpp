@@ -104,6 +104,8 @@ const char *const kSortShort[SORT_COUNT] = {
 };
 // How often the headphones are looked at, and their bits in the answer.
 const uint64_t HEADPHONES_US = 100000;
+// A newer release is looked for this long after the start, as on the PSP.
+const uint64_t RELEASE_AFTER_US = 60000000ULL;
 const int AUDIO_JACK = 0x4, AUDIO_BLUETOOTH = 0x10;
 // Into a song, after its own requests: the next one's cover.
 const int NEXT_COVER_MS = 12000;
@@ -684,6 +686,7 @@ void PlaybackScreen::tick() {
         libraryRefreshed = true;
         loadLibrary();
     }
+    watchReleases();
     tickPlayback();
 }
 
@@ -2125,17 +2128,15 @@ void PlaybackScreen::drawLog(float avail) {
 }
 
 void PlaybackScreen::drawSettings(float avail) {
+    const ImVec2 top = ImGui::GetCursorPos();
     ImGui::PushFont(gui->font_bold);
     ImGui::TextUnformatted("Settings");
     ImGui::PopFont();
-    if (ImGui::IsWindowAppearing()) findNewest();
-    const std::string mine = Release::named(SPOTIVITA_VERSION);
-    const bool newer = newestState == LoadState::LOADED && Release::newer(newest, mine);
+    if (ImGui::IsWindowAppearing() && newestState != LoadState::LOADED) findNewest();
     ImGui::PushFont(gui->log_font);
-    ImGui::PushStyleColor(ImGuiCol_Text, newer ? COL_GREENV : COL_GREY);
-    ImGui::TextUnformatted((newer ? "Version " + newest + " is out, at " + Release::PAGE :
-                            "Spotivita " + mine + (newestState == LoadState::LOADED ? ", the latest version" :
-                            newestState == LoadState::FAILED ? ". Could not look for a newer one." : "")).c_str());
+    ImGui::PushStyleColor(ImGuiCol_Text, newerOut ? COL_GREENV : COL_GREY);
+    ImGui::TextUnformatted((newerOut ? "Version " + newest + " is out, at " + Release::PAGE :
+                            "Spotivita " + Release::named(SPOTIVITA_VERSION)).c_str());
     ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
@@ -2218,17 +2219,56 @@ void PlaybackScreen::drawSettings(float avail) {
     greyText("START play/pause, L previous, R next, SELECT next tab, circle back. "
              "Square expands the player. Square + SELECT turns off the display. The right stick scrolls.");
     ImGui::PopFont();
+    // Last, so that the D-pad enters the page on the theme.
+    const ImVec2 end = ImGui::GetCursorPos();
+    drawReleaseButton({top.x + avail, top.y});
+    ImGui::SetCursorPos(end);
+}
+
+// Says what is known, in the words of spotiPSP, and asks again.
+void PlaybackScreen::drawReleaseButton(ImVec2 topRight) {
+    const char *label = newestState == LoadState::NONE ? "Check" : newestState == LoadState::LOADING ? "Checking" :
+                        newestState == LoadState::FAILED ? "No answer" : newerOut ? "New" : "Up to date";
+    constexpr float WIDTH = 124, HEIGHT = 36;
+    ImGui::SetCursorPos({topRight.x - WIDTH, topRight.y});
+    ImGui::PushFont(gui->log_font);
+    if (pillButton((std::string(label) + "###release").c_str(), {WIDTH, HEIGHT}, newerOut ? COL_GREENV : COL_CARD,
+                   newerOut ? COL_ON : COL_TEXT)) findNewest();
+    // For the D-pad it fills the row: up from any theme gets there.
+    const ImVec2 end = ImGui::GetItemRectMax();
+    ImGui::ItemAdd({ImGui::GetWindowPos().x, end.y - HEIGHT, end.x, end.y}, ImGui::GetItemID());
+    ImGui::PopFont();
+}
+
+void PlaybackScreen::learnNewest(const std::string &version) {
+    newestState = version.empty() ? LoadState::FAILED : LoadState::LOADED;
+    if (version.empty()) return;   // what was found before is still out
+    newest = version;
+    newerOut = Release::newer(newest, Release::named(SPOTIVITA_VERSION));
+}
+
+// Asks once, when the start is long over and nothing else needs the network,
+// and tells it to someone who looks.
+void PlaybackScreen::watchReleases() {
+    if (!releaseAsked && gui->cspot_started && sceKernelGetProcessTimeWide() > RELEASE_AFTER_US &&
+        !gui->net.busy() && !gui->images.busy() && network_up()) {
+        releaseAsked = true;
+        if (newestState != LoadState::LOADED) findNewest();
+    }
+    if (!newerOut || newerTold || gui->screenOff) return;
+    newerTold = true;
+    if (tab != Tab::SETTINGS) gui->toast("Version " + newest + " is out. See Settings.");
 }
 
 void PlaybackScreen::findNewest() {
-    if (loopback_mode() || newestState == LoadState::LOADING || newestState == LoadState::LOADED) return;
+    if (newestState == LoadState::LOADING) return;
     newestState = LoadState::LOADING;
     // Not on the thread of the buttons: this address may take 20 s to fail.
     gui->images.post([this] {
-        const std::string page = redirect_of(Release::LATEST);
+        const std::string page = loopback_mode() ? "" : redirect_of(Release::LATEST);
         gui->net.deliver([this, page] {
-            newest = Release::versionOf(page);
-            newestState = newest.empty() ? LoadState::FAILED : LoadState::LOADED;
+            learnNewest(Release::versionOf(page));
+            CSPOT_LOG(info, "Latest release: %s", newestState == LoadState::FAILED ? "no answer" : newest.c_str());
         });
     });
 }
@@ -2536,8 +2576,8 @@ void PlaybackScreen::draw() {
     // Anchor the D-pad inside the page even when a finger opened it. Only
     // show the cursor after a pad input, never during a tap.
     auto *page = ImGui::GetCurrentWindow();
+    auto *ctx = ImGui::GetCurrentContext();
     if (previousPage != page->ID && !menuWasOpen) {
-        auto *ctx = ImGui::GetCurrentContext();
         bool pad = (pressed & SCE_CTRL_SELECT) || !ctx->NavDisableHighlight;
         ImGui::FocusWindow(page);
         ImGui::NavInitWindow(page, true);
@@ -2546,6 +2586,12 @@ void PlaybackScreen::draw() {
         if (previousPage) pageIn.start();
     }
     previousPage = page->ID;
+    // First press after a finger opened the page: on its first item, where
+    // ImGui would go to the sidebar.
+    if (ctx->NavInitRequestFromMove && ctx->NavWindow == page) {
+        ImGui::NavMoveRequestCancel();
+        ctx->NavInitRequest = ctx->NavAnyRequest = true;
+    }
     Input::scroll_area();
     // Lyrics follow the displayed device. The queue stays local to the Vita.
     drawBrowse(tab == Tab::LYRICS ? shown : snap);
@@ -2579,6 +2625,8 @@ std::string PlaybackScreen::debugState() {
         ",\"lyric_middle\":" + std::to_string(lyricMiddle) +
         ",\"theme\":" + json_quote(Theme::key(Theme::look())) +
         ",\"release\":" + json_quote(newest) +
+        ",\"release_newer\":" + (newerOut ? "true" : "false") +
+        ",\"release_state\":" + json_quote(stateName(newestState)) +
         ",\"quality\":" + std::to_string(gui->quality_kbps.load()) +
         ",\"loading\":" + (snap.loading ? "true" : "false") +
         ",\"waitedMs\":" + std::to_string(snap.waitedMs) +
@@ -2872,8 +2920,7 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         return true;
     }
     if (cmd == "release") {   // as if GitHub had answered
-        newest = arg;
-        newestState = arg.empty() ? LoadState::FAILED : LoadState::LOADED;
+        learnNewest(arg);
         return true;
     }
     if (cmd == "tab") {

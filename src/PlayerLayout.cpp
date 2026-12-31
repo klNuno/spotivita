@@ -234,6 +234,7 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
     action(753, "Lyrics", ICON_FA_MICROPHONE, Tab::LYRICS);
     action(831, "Queue", ICON_FA_LIST, Tab::QUEUE);
     action(909, "Settings", ICON_FA_COG, Tab::SETTINGS);
+    if (newerOut) ImGui::GetWindowDrawList()->AddCircleFilled({924, 477}, 5, COL_GREENV, 16);
 }
 
 void PlaybackScreen::drawSong(const PlayerModel::Snapshot &snap) {

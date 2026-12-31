@@ -73,6 +73,7 @@ void PlaybackScreen::drawAero(const PlayerModel::Snapshot &snap) {
     page("Queue", 106, Tab::QUEUE);
     page("Lyrics", 104, Tab::LYRICS);
     page("Settings", 122, Tab::SETTINGS);
+    if (newerOut) ImGui::GetWindowDrawList()->AddCircleFilled({x - 9, 17}, 4, COL_LEAF, 16);
     drawTimer({900, 27}, LIT, COL_WHITE);
 
     drawDock(snap);
