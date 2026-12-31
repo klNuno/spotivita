@@ -46,7 +46,7 @@ body:
     attributes:
       label: Spotivita version
       description: At the top of Settings, or the commit you built.
-      placeholder: 0.2.0
+      placeholder: 0.2.1
     validations:
       required: true
   - type: input
