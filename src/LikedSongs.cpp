@@ -88,10 +88,15 @@ void PlaybackScreen::keepLiked() {
     gui->net.post([rows = playlists[0].tracks] { saveTrackCache(LIKED_SONGS_URI, rows); });
 }
 
+void PlaybackScreen::sayLikesWait() {
+    gui->toast(webApi == WebApi::REFUSED ? "Spotify refused to show your library." :
+               !network_up() ? "Your Liked Songs come with the Wi-Fi." : "Your Liked Songs are still on their way.");
+}
+
 void PlaybackScreen::like(const TrackRow &song) {
     if (!startsWith(song.uri, SPOTIFY_TRACK_HEADER)) return;
     if (!likes.known()) {
-        gui->toast("Your Liked Songs are still on their way.");
+        sayLikesWait();
         return;
     }
     const bool on = !likes.has(song.uri);
@@ -136,12 +141,13 @@ void PlaybackScreen::sendLikes(const std::vector<TrackRow> &songs, bool on) {
 
 void PlaybackScreen::likesAnswered(const std::vector<TrackRow> &songs, bool on, bool ok) {
     const uint64_t now = sceKernelGetProcessTimeWide();
-    std::vector<TrackRow> again;
+    std::vector<TrackRow> again, done;
     size_t failed = 0;
     for (const auto &song : songs) {
         const auto outcome = likes.answer(song.uri, ok, now);
         if (outcome == Likes::Outcome::AGAIN) again.push_back(song);
         if (outcome == Likes::Outcome::FAILED) failed++;
+        if (outcome == Likes::Outcome::DONE) done.push_back(song);
     }
     if (!again.empty()) sendLikes(again, !on);
     if (failed > 0) {
@@ -149,22 +155,16 @@ void PlaybackScreen::likesAnswered(const std::vector<TrackRow> &songs, bool on, 
                    (on ? "added." : "removed."));
     }
     if (!ok) return;
-    // From the last to the first, which goes on top.
-    auto apply = [songs, on](std::vector<TrackRow> *rows) {
-        bool changed = false;
-        for (auto song = songs.rbegin(); song != songs.rend(); ++song) changed |= Likes::change(rows, *song, on);
-        return changed;
-    };
     Playlist &list = playlists[0];
     if (list.fresh || !list.tracks.empty()) {
-        apply(&list.tracks);
+        Likes::change(&list.tracks, songs, on);
         if (openIndex == 0) viewDirty = true;
     }
-    gui->net.post([apply] {
+    gui->net.post([songs, on] {
         std::vector<TrackRow> rows = loadTrackCache(LIKED_SONGS_URI);
-        if (apply(&rows)) saveTrackCache(LIKED_SONGS_URI, rows);
+        if (Likes::change(&rows, songs, on)) saveTrackCache(LIKED_SONGS_URI, rows);
     });
-    if (on) dropSaved(songs);
+    if (on) dropSaved(done);
 }
 
 void PlaybackScreen::dropSaved(const std::vector<TrackRow> &songs) {
@@ -205,12 +205,17 @@ void PlaybackScreen::drawSaved(const PlayerModel::Snapshot &snap, float width) {
             ImGui::PopID();
         }
     }
-    if (all && !likes.known()) {
-        gui->toast("Your Liked Songs are still on their way.");
+    // Only what the account says it has leaves this list: the memory card
+    // tells of an earlier run, and a request may still fail.
+    if (all && !likesRead) {
+        sayLikesWait();
     } else if (all) {
         std::vector<TrackRow> there, others;
-        for (const auto &row : saved) (likes.has(row.uri) ? there : others).push_back(row);
-        gui->toast(others.empty() ? "They are in Liked Songs already." : "Adding them to Liked Songs.");
+        for (const auto &row : saved) {
+            if (!likes.has(row.uri)) others.push_back(row);
+            else if (likes.settled(row.uri)) there.push_back(row);
+        }
+        gui->toast(there.size() == saved.size() ? "They are in Liked Songs already." : "Adding them to Liked Songs.");
         pressLikes(others, true);
         dropSaved(there);
     } else if (out >= 0) {

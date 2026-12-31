@@ -457,6 +457,7 @@ void wire_gui_controls(GUI *gui) {
     gui->editQueueCallback = [](const std::string &uri, int from, int to, const std::function<void(int)> &done) {
         queue_cspot([uri, from, to, done] { done(spircController->editQueue(uri, from, to)); });
     };
+    gui->endOfListCallback = []() { queue_cspot([] { spircController->endOfList(); }); };
     spircController->queueEnded = [gui]() { gui->queueEnded = true; };
     spircController->queueFinished = [gui]() { gui->queueFinished = true; };
     gui->seekCallback = [](int ms) { queue_cspot([ms] { spircController->seek(static_cast<uint32_t>(ms)); }); };
@@ -662,15 +663,17 @@ void load_config(GUI *gui) {
     gui->equalizer = configMan->equalizer;
     gui->equalizerCallback = [gui](const Equalizer::Levels &levels, bool keep) {
         gui->equalizer = levels;
-        auto apply = [levels, keep] {
-            if (player_sink != nullptr) player_sink->equalize(levels);
+        // Heard at once, on every step of a finger: none of them may fill the queue.
+        if (gui->cspot_started) player_sink->equalize(levels);
+        if (!keep) return;
+        auto save = [levels] {
             configMan->equalizer = levels;
-            if (keep) configMan->save();
+            configMan->save();
         };
         if (gui->cspot_started) {
-            queue_cspot(apply);
+            queue_cspot(save);
         } else {
-            apply();
+            save();
         }
     };
 }

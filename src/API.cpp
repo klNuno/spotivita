@@ -303,7 +303,12 @@ ApiResult API::set_liked(const std::vector<ListItem> &songs, bool liked) {
         pbPutString(&body, 3, item);
     }
     const std::string type = "application/vnd.collection-v2.spotify.proto";
-    return command("POST", SPCLIENT_BASE "/collection/v2/write", body, {"Accept: " + type, "Content-Type: " + type});
+    ApiResult r;
+    // Twice says the same as once, and the first lookup of a host often fails.
+    for (int attempt = 0; attempt < 2 && r.status == 0; attempt++) {
+        r = command("POST", SPCLIENT_BASE "/collection/v2/write", body, {"Accept: " + type, "Content-Type: " + type});
+    }
+    return r;
 }
 
 ApiResult API::get_recently_played() {

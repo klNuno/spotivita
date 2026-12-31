@@ -18,6 +18,12 @@ class Likes {
     bool known() const { return known_; }
     bool has(const std::string &uri) const { return std::binary_search(uris_.begin(), uris_.end(), uri); }
 
+    // The account has it, and no request about it is on its way.
+    bool settled(const std::string &uri) const {
+        return has(uri) && std::none_of(presses_.begin(), presses_.end(),
+                                        [&uri](const Press &p) { return p.busy && p.song.uri == uri; });
+    }
+
     static std::vector<std::string> sorted(const std::vector<TrackRow> &songs) {
         std::vector<std::string> out;
         out.reserve(songs.size());
@@ -71,26 +77,45 @@ class Likes {
     // A list asked for at `began` may lack what was accepted since, or just
     // before. True if it did.
     bool correct(std::vector<TrackRow> *songs, uint64_t began) {
-        bool lacked = false;
+        std::vector<TrackRow> in, out;
         for (auto p = presses_.begin(); p != presses_.end();) {
             if (p->at != 0 && p->at + SETTLES_US >= began) {
-                lacked |= change(songs, p->song, p->there);
+                (p->there ? in : out).push_back(p->song);
             } else if (!p->busy) {
                 p = presses_.erase(p);
                 continue;
             }
             ++p;
         }
-        return lacked;
+        std::stable_sort(in.begin(), in.end(),
+                         [](const TrackRow &a, const TrackRow &b) { return a.addedMs > b.addedMs; });
+        const bool added = change(songs, in, true), removed = change(songs, out, false);
+        return added || removed;
     }
 
-    // The last one added comes first. True if the list was another one.
-    static bool change(std::vector<TrackRow> *songs, const TrackRow &song, bool on) {
-        const auto same = [&song](const TrackRow &s) { return s.uri == song.uri; };
-        const auto at = std::find_if(songs->begin(), songs->end(), same);
-        if (on == (at != songs->end())) return false;
-        if (on) songs->insert(songs->begin(), song);
-        else songs->erase(std::remove_if(at, songs->end(), same), songs->end());
+    // Puts `some` on top of the list, in their order, or takes them out. True
+    // if the list was another one. One pass: it may hold thousands of songs.
+    static bool change(std::vector<TrackRow> *songs, const std::vector<TrackRow> &some, bool on) {
+        const size_t before = songs->size();
+        const std::vector<std::string> theirs = sorted(some);
+        const auto among = [](const std::vector<std::string> &uris, const TrackRow &s) {
+            return std::binary_search(uris.begin(), uris.end(), s.uri);
+        };
+        if (on) {
+            std::vector<TrackRow> here, lacking;
+            for (const auto &s : *songs) {
+                if (among(theirs, s)) here.push_back(s);
+            }
+            const std::vector<std::string> known = sorted(here);
+            for (const auto &s : some) {
+                if (!among(known, s)) lacking.push_back(s);
+            }
+            songs->insert(songs->begin(), lacking.begin(), lacking.end());
+        } else {
+            songs->erase(std::remove_if(songs->begin(), songs->end(),
+                                        [&](const TrackRow &s) { return among(theirs, s); }), songs->end());
+        }
+        if (songs->size() == before) return false;
         uint32_t position = 0;
         for (auto &s : *songs) s.position = position++;
         return true;

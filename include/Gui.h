@@ -77,6 +77,8 @@ class GUI {
     // it cannot. See SpircController::editQueue.
     std::function<void(const std::string&, int, int, const std::function<void(int)>&)> editQueueCallback =
         [](const std::string&, int, int, const std::function<void(int)>&) {};
+    // The answer to queueEnded when the list has no more songs.
+    std::function<void()> endOfListCallback = []() {};
     std::atomic<bool> externalQueue{false};
     std::atomic<bool> queueEnded{false};
     std::atomic<bool> queueFinished{false};

@@ -92,6 +92,8 @@ private:
     bool reloadOnPlay = false;
     // The last track ended and nothing follows it.
     bool queueOver = false;
+    // queueEnded was called: the app sends more songs, or says there are none.
+    bool asksForMore = false;
     bool issueShown = false;
     bool signedOut = false;
     struct PendingStart {
@@ -147,7 +149,8 @@ public:
     /**
      * @brief Runs on the cspot thread when a local queue window
      * runs out (end of its last track, or next on it): the app then sends the
-     * next part of its list. Repeat-all does not wrap such a queue.
+     * next part of its list, or calls endOfList when it has none left.
+     * Repeat-all does not wrap such a queue.
      */
     std::function<void()> externalQueue = []() {};
     std::function<void()> queueEnded = []() {};
@@ -273,6 +276,14 @@ public:
      * `from`, or not to come any more
      */
     int editQueue(const std::string &uri, int from, int to);
+
+    /**
+     * @brief The answer to queueEnded when the app has no more songs: the
+     * queue is over
+     *
+     * Without a question it does nothing.
+     */
+    void endOfList();
 
     /**
      * @brief Where the song it plays or loads is, among the tracks last sent

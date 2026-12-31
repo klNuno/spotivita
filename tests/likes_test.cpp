@@ -63,8 +63,33 @@ int main() {
 
     // A song listed twice leaves whole, and an answer to nothing says nothing.
     std::vector<TrackRow> twice = {a, b, a};
-    assert(Likes::change(&twice, a, false) && twice.size() == 1 && twice[0].position == 0);
-    assert(!Likes::change(&twice, a, false) && !Likes::change(&twice, b, true));
+    assert(Likes::change(&twice, {a}, false) && twice.size() == 1 && twice[0].position == 0);
+    assert(!Likes::change(&twice, {a}, false) && !Likes::change(&twice, {b}, true));
+    // Many at once keep their order, above the others.
+    assert(Likes::change(&twice, {c, b, a}, true) && twice.size() == 3);
+    assert(twice[0].uri == "c" && twice[1].uri == "a" && twice[2].uri == "b" && twice[2].position == 2);
+    assert(Likes::change(&twice, {b, c}, false) && twice.size() == 1 && twice[0].uri == "a");
+
+    // What leaves the list of this Vita is on the account, and stays there.
+    Likes sure;
+    sure.set({"a", "b"});
+    assert(sure.settled("a") && !sure.settled("c"));
+    sure.press(c, true);
+    assert(sure.has("c") && !sure.settled("c"));
+    assert(sure.answer("c", false, 1) == Outcome::FAILED && !sure.settled("c"));
+    sure.press(c, true);
+    assert(sure.answer("c", true, 2) == Outcome::DONE && sure.settled("c"));
+    sure.press(c, false);
+    sure.press(c, true);
+    assert(!sure.settled("c"));
+    // Added together, then a list that knows none of them: the same order.
+    Likes many;
+    many.set({});
+    for (const auto &s : {a, c, b}) many.press(s, true);
+    for (const auto &s : {b, a, c}) many.answer(s.uri, true, 10);
+    std::vector<TrackRow> none;
+    assert(many.correct(&none, 20) && none.size() == 3);
+    assert(none[0].uri == "a" && none[1].uri == "c" && none[2].uri == "b");
     assert(likes.answer("nobody", true, 1) == Outcome::DONE);
     puts("likes_test ok");
 }

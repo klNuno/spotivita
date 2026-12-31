@@ -693,6 +693,41 @@ void aSongLeavesTheQueueOrComesInto() {
     CHECK_EQ(Vita().spirc.editQueue(number(7), -1, 1), -1);
 }
 
+// The app holds the rest of a long list, and the user took it out.
+void aListWhoseRestWasTakenOutEnds() {
+    for (const bool skipped : {false, true}) {
+        Vita vita(1);
+        int asked = 0, finished = 0;
+        vita.spirc.queueEnded = [&] { asked++; };
+        vita.spirc.queueFinished = [&] { finished++; };
+        vita.spirc.playTracks({number(0), number(1)}, "", 1, spotivita::QueueWindow::More, false);
+        vita.player->finishLoad();
+        vita.spirc.endOfList();   // nobody asked
+        vita.link->pass();
+        CHECK(vita.plays(1));
+        if (skipped) vita.spirc.nextSong();
+        else vita.player->finishTrack();
+        CHECK_EQ(asked, 1);
+        vita.spirc.endOfList();
+        vita.link->pass();
+        CHECK(vita.player->idle && vita.screenPaused && !vita.screenLoads);
+        CHECK_EQ(finished, 1);
+        vita.spirc.playToggle();
+        vita.player->finishLoad();
+        CHECK(vita.plays(0));
+        // Another list came first.
+        vita.spirc.playTracks({number(0), number(1)}, "", 1, spotivita::QueueWindow::More, false);
+        vita.player->finishLoad();
+        vita.player->finishTrack();
+        vita.spirc.playTracks({number(2)}, "", 0, spotivita::QueueWindow::Last, false);
+        vita.spirc.endOfList();
+        vita.player->finishLoad();
+        vita.link->pass();
+        CHECK_EQ(finished, 1);
+        CHECK(!vita.screenPaused);
+    }
+}
+
 // Songs added by hand keep their order, whatever moves around them.
 void aSongAddedAfterAMoveJoinsTheOthers() {
     Vita vita(5);
@@ -779,7 +814,8 @@ int main() {
                                aSongAddedWithoutAQueueIsNotTaken, aLinePickedPlaysFromThere,
                                aSongAddedBehindAnUnplayableOneIsPrepared, aShuffleForgetsWhereSongsWereAdded,
                                aSongAddedBehindItselfPlaysTwice, aSongMovesAmongThoseToCome,
-                               aSongLeavesTheQueueOrComesInto, aSongAddedAfterAMoveJoinsTheOthers, theSinkIsToldThatTheQueueIsOver};
+                               aSongLeavesTheQueueOrComesInto, aSongAddedAfterAMoveJoinsTheOthers,
+                               aListWhoseRestWasTakenOutEnds, theSinkIsToldThatTheQueueIsOver};
     for (auto test : tests) test();
     return check_report("spirc", sizeof(tests) / sizeof(tests[0]));
 }

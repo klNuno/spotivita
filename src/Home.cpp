@@ -86,7 +86,7 @@ void PlaybackScreen::playedLast(const std::vector<Played> &lists) {
     std::string before, after;
     for (auto &item : recent) {
         here.push_back({item.uri, item.at});
-        before += item.uri + "\n";
+        before += item.uri + " " + std::to_string(item.at) + "\n";
         known[item.uri] = std::move(item);
     }
     recent.clear();
@@ -94,7 +94,7 @@ void PlaybackScreen::playedLast(const std::vector<Played> &lists) {
         HomeItem item = std::move(known[played.uri]);
         item.uri = played.uri;
         item.at = played.at;
-        after += item.uri + "\n";
+        after += item.uri + " " + std::to_string(item.at) + "\n";
         recent.push_back(std::move(item));
     }
     if (before == after) return;
@@ -156,7 +156,11 @@ void PlaybackScreen::nameHome() {
             homeBusy = false;
             for (const auto &named : wanted) {
                 for (auto &item : recent) {
-                    if (item.uri == named.uri && item.name.empty()) item = named;
+                    if (item.uri != named.uri || !item.name.empty()) continue;
+                    item.name = named.name;
+                    item.imageUrl = named.imageUrl;
+                    item.subtitle = named.subtitle;
+                    item.nameless = named.nameless;
                 }
             }
             keepHome();

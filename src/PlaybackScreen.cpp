@@ -1358,6 +1358,8 @@ void PlaybackScreen::continueQueue() {
         sendWindow(queueNext);
     } else if (repeatMode == 1 && sleep != Sleep::LIST && !queueUris.empty()) {
         sendWindow(0);
+    } else {
+        gui->endOfListCallback();
     }
 }
 
@@ -2722,6 +2724,8 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         gui->editQueueCallback = [](const std::string &, int from, int to, const std::function<void(int)> &done) {
             done(to < 0 ? from : to);
         };
+        gui->endOfListCallback = [this] { gui->queueFinished = true; };
+        likesRead = true;
         if (playlists.size() == 1) seedCatalog();
         // "fixture covers": pictures the harness left in both disk caches.
         if (arg == "covers") {
@@ -2769,7 +2773,29 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         gui->queueFinished = true;
         return true;
     }
-    if (cmd == "likes") {   // likes accepted | refused
+    // "queue N": a list of N songs, longer than what the player holds.
+    if (cmd == "queue" && loopback_mode() && !gui->api.has_token()) {
+        queueUris.clear();
+        for (int i = 0; i < atoi(arg.c_str()); i++) {
+            char id[23];
+            snprintf(id, sizeof(id), "%022d", i + 1);
+            queueUris.push_back(std::string(SPOTIFY_TRACK_HEADER) + id);
+        }
+        sendWindow(0);
+        return true;
+    }
+    if (cmd == "edit") {   // edit FROM TO, as the queue page asks
+        const size_t space = arg.find(' ');
+        if (space == std::string::npos) return false;
+        editQueue(atoi(arg.c_str()), atoi(arg.c_str() + space));
+        return true;
+    }
+    if (cmd == "ended") {   // as if the player had no more songs
+        gui->queueEnded = true;
+        return true;
+    }
+    if (cmd == "likes") {   // likes accepted | refused | unread
+        if (arg == "unread") likesRead = false;
         likesAccepted = arg == "accepted";
         return true;
     }

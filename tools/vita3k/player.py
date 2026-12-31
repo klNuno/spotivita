@@ -327,7 +327,21 @@ def check_queue():
     names("Clear Water", "Orbit")
     time.sleep(0.4)
     command("ui fixture")
-    print("PASS a queue put in order and shortened, by handle, by menu and by D-pad")
+    # A list of which the player holds the first hundred songs.
+    def sizes(size, held):
+        expect("queue", {"size": size, "at": 0, "next": held})
+
+    command("ui queue 103")
+    sizes(103, 100)
+    for line, size, held in [("102 -1", 102, 100), ("101 50", 102, 101), ("50 101", 102, 100),
+                             ("101 -1", 101, 100), ("100 -1", 100, 100)]:
+        command("ui edit " + line)
+        sizes(size, held)
+    command("ui sleep queue")
+    command("ui ended")   # nothing is left to send
+    expect("sleep", "off")
+    command("ui fixture")
+    print("PASS a queue put in order and shortened, by handle, by menu and by D-pad, past what the player holds too")
 
 
 def check_equalizer():
@@ -444,6 +458,16 @@ def check_saved():
     time.sleep(0.3)
     command("tap 660 322")   # the cross of the last one
     expect("saved", 2)
+    expect("liked_songs", 1)
+    command("ui likes unread")   # the account did not say yet what it has
+    command("tap 445 113")
+    wait_for(lambda: state()["toast"].startswith("Your Liked Songs"))
+    expect("saved", 2)
+    command("ui fixture")
+    command("ui likes refused")
+    command("tap 445 113")
+    wait_for(lambda: state()["toast"] == "No answer: this song was not added.")
+    expect("saved", 1)
     expect("liked_songs", 1)
     command("ui likes accepted")
     command("tap 445 113")

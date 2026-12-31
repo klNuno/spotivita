@@ -63,6 +63,7 @@ bool SpircController::advanceQueue(bool paused) {
     if (state->nextTrack()) {
         loadSkipped(paused);
     } else if (spotivita::continueInApp(window, repeatQueue)) {
+        asksForMore = true;
         queueEnded();   // the app sends the next part of a long list
     } else if (repeatQueue) {
         loadSkipped(paused);
@@ -84,6 +85,14 @@ void SpircController::endQueue() {
         queueFinished();
     }, this);
     notify();
+}
+
+// The user took out what was left of the list.
+void SpircController::endOfList() {
+    if (!asksForMore) return;
+    asksForMore = false;
+    if (loading.exchange(false)) sendEvent(CSpotEventType::PLAYBACK_START, 0);
+    endQueue();
 }
 
 // The index that plays after the current one, -1 for none. Past the unplayable
@@ -261,6 +270,7 @@ void SpircController::onTrackFailed(const spotivita::TrackFailure &failure) {
                 s.playing_track_index + 1 >= s.track_count;
     if (isPaused() || last || !advanceQueue()) {
         stopOnFailure(spotivita::stoppedIssue(issue));
+        if (last) queueFinished();
         return;
     }
     notify();
@@ -821,7 +831,7 @@ void SpircController::showLoading(uint32_t position_ms, bool isPaused, bool agai
     if (!again) sendEvent(CSpotEventType::LOAD, (int) position_ms);
     releaseSkip();
     cancelTransition();
-    reloadOnPlay = queueOver = false;
+    reloadOnPlay = queueOver = asksForMore = false;
     state->setPlaybackState(PlaybackState::Loading);
     pausedWhileLoading = isPaused;
     loading = starting = true;

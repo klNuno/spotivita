@@ -53,12 +53,15 @@ void PlaybackScreen::editQueue(int from, int to) {
     if (carry.from < 0) carry.from = carry.to = from;
     carry.finger = false;
     carry.asked = true;
-    gui->editQueueCallback(queueUris[from], held, wanted, [this, from, to, wanted, sent = queueSent](int index) {
-        gui->net.deliver([this, from, to, wanted, sent, index] {
+    const std::string uri = queueUris[from];
+    gui->editQueueCallback(uri, held, wanted, [this, uri, from, to, wanted, sent = queueSent](int index) {
+        gui->net.deliver([this, uri, from, to, wanted, sent, index] {
             carry = {};
             if (sent != queueSent) return;   // another list took its place
-            if (index < 0) gui->toast("This song plays already.");
-            else queueEdited(from, wanted < 0 ? to : static_cast<int>(queueFrom) + index);
+            // A song added meanwhile moved the others.
+            const size_t now = closest(queueUris, uri, from);
+            if (index < 0 || now == queueUris.size()) gui->toast("The queue moved on. Try again.");
+            else queueEdited(static_cast<int>(now), wanted < 0 ? to : static_cast<int>(queueFrom) + index);
         });
     });
 }

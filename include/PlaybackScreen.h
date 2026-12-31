@@ -147,6 +147,7 @@ class PlaybackScreen: public Screen {
     bool likesArrived(std::vector<TrackRow> *rows, std::vector<std::string> uris, uint64_t began);
     void keepLiked();
     void like(const TrackRow &song);
+    void sayLikesWait();
     void pressLikes(const std::vector<TrackRow> &songs, bool on);
     void sendLikes(const std::vector<TrackRow> &songs, bool on);
     void likesAnswered(const std::vector<TrackRow> &songs, bool on, bool ok);
