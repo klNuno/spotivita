@@ -1862,9 +1862,9 @@ void PlaybackScreen::drawFastScroll(const Playlist &pl, float y0, float step) {
     if (ImGui::IsItemActivated()) {
         bool onThumb = io.MousePos.y >= thumbY && io.MousePos.y <= thumbY + thumbH;
         thumbGrab = onThumb ? io.MousePos.y - thumbY : thumbH * 0.5f;
+        Input::keep_touch();   // the finger drives the thumb, not the list
     }
     if (held) {
-        Input::cancel_scroll();   // the finger drives the thumb, not the list
         frac = (io.MousePos.y - thumbGrab - top) / travel;
         frac = frac < 0.0f ? 0.0f : (frac > 1.0f ? 1.0f : frac);
         ImGui::SetScrollY(frac * maxY);
@@ -2441,6 +2441,8 @@ static const char *const kTabs[TABS] = {"library", "search", "log", "settings", 
 
 std::string PlaybackScreen::debugState() {
     PlayerModel::Snapshot snap = gui->player.snapshot();
+    std::string bands;
+    for (const int level : gui->equalizer) bands += (bands.empty() ? "" : ",") + std::to_string(level);
     std::string out = "{\"tab\":" + json_quote(kTabs[static_cast<int>(tab)]) +
         ",\"web_api\":" + json_quote(webApi == WebApi::REFUSED ? "refused" : webApi == WebApi::FAILED ? "failed" :
                                      webApi == WebApi::ASKING ? "asking" : "waiting") +
@@ -2459,6 +2461,7 @@ std::string PlaybackScreen::debugState() {
         ",\"release_newer\":" + (newerOut ? "true" : "false") +
         ",\"release_state\":" + json_quote(stateName(newestState)) +
         ",\"equalizer\":" + json_quote(Equalizer::nameOf(gui->equalizer)) +
+        ",\"bands\":[" + bands + "]" +
         ",\"quality\":" + std::to_string(gui->quality_kbps.load()) +
         ",\"loading\":" + (snap.loading ? "true" : "false") +
         ",\"waitedMs\":" + std::to_string(snap.waitedMs) +
@@ -2709,6 +2712,10 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         gui->player.setPosition(48000);
         gui->player.setPaused(true);
         queueUris = {uri, "spotify:track:0000000000000000000002", "spotify:track:0000000000000000000003"};
+        queueNext = queueUris.size();
+        queueFrom = queueAt = 0;
+        queueSent++;
+        originalOrder.clear();
         queueNames = {{uri, {"Clear Water", "夜空 • 蓝海 • 서울", 185000, ""}},
                       {queueUris[1], {"Daybreak", "朝の光", 232000, ""}},
                       {queueUris[2], {"Orbit", "달빛", 161000, ""}}};
@@ -2738,6 +2745,11 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
             if (!waiting) songCovers.learn(song, "");
         }
         if (!likes.known()) likes.set({});
+        if (!playlists[0].fresh) {
+            playlists[0].tracks = loadTrackCache(LIKED_SONGS_URI);
+            playlists[0].tracksState = LoadState::LOADED;
+            playlists[0].fresh = true;
+        }
         lyricsUri = uri;
         lyrics = Lyrics::parse(R"({"lyrics":{"syncType":"LINE_SYNCED","lines":[
             {"startTimeMs":"0","words":"Blue on the windowsill"},
@@ -2750,6 +2762,11 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
     // "added N": as if the player had put this song at N of the tracks it holds.
     if (cmd == "added" && loopback_mode() && !gui->api.has_token()) {
         queueTook("spotify:track:0000000000000000000004", {"Ferry", "Tidal Pool", 201000, ""}, atoi(arg.c_str()));
+        return true;
+    }
+    // "finished": as if the player had played its last song.
+    if (cmd == "finished" && loopback_mode() && !gui->api.has_token()) {
+        gui->queueFinished = true;
         return true;
     }
     if (cmd == "likes") {   // likes accepted | refused

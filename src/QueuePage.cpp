@@ -93,7 +93,6 @@ void PlaybackScreen::moveCarried(ImVec2 top, float step) {
     if (carry.finger) {
         const ImGuiIO &io = ImGui::GetIO();
         if (!io.MouseDown[0]) return;
-        Input::cancel_scroll();
         const float y = io.MousePos.y;
         carry.to = static_cast<int>((y - carry.grab + LIST_ROW_H / 2 - top.y) / step);
         const float past = y < upper + EDGE ? y - upper - EDGE : y > lower - EDGE ? y - lower + EDGE : 0;
@@ -169,6 +168,7 @@ bool PlaybackScreen::drawQueued(int place, int i, const PlayerModel::Snapshot &s
     ImGui::PopID();
     if (ImGui::IsItemActivated() && !carry.asked) {
         carrySong(i);
+        Input::keep_touch();
         carry.finger = true;
         carry.focus = false;
         carry.grab = ImGui::GetIO().MousePos.y - p.y;

@@ -14,7 +14,7 @@
 
 namespace {
 const char *const kBandNames[Equalizer::kBands] = {"60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz"};
-constexpr float BAND_H = 44, NAME_W = 84, VALUE_W = 76;
+constexpr float NAME_W = 84, VALUE_W = 76;
 // A finger moves a band for as long as it likes: the card waits for the end.
 constexpr uint64_t KEEP_AFTER_US = 1000 * 1000;
 }  // namespace
@@ -54,7 +54,7 @@ void PlaybackScreen::drawEqualizer(float avail) {
     const bool raised = std::any_of(levels.begin(), levels.end(), [](int level) { return level > 0; });
     if (raised && !gui->level_loudness) {
         ImGui::PushFont(gui->log_font);
-        greyText("A loud song leaves little room above it. \"Same loudness\" in Settings gives the raised bands more.");
+        greyText("\"Same loudness\", in Settings, leaves more room for raised bands.");
         ImGui::PopFont();
     }
     setBands(levels);
@@ -63,10 +63,11 @@ void PlaybackScreen::drawEqualizer(float avail) {
 // One band: a tap or a finger that slides along it, left and right on the pad.
 void PlaybackScreen::drawBand(int band, int8_t *level, float width) {
     constexpr float MOST = Equalizer::kMost;
+    const float high = Theme::aero() ? 35 : 44;   // the five on the page, whichever is out
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float x0 = p.x + NAME_W, x1 = p.x + width - VALUE_W, y = p.y + BAND_H / 2;
+    const float x0 = p.x + NAME_W, x1 = p.x + width - VALUE_W, y = p.y + high / 2;
     ImGui::PushID(band);
-    const bool pressed = ImGui::InvisibleButton("##band", {width, BAND_H});
+    const bool pressed = ImGui::InvisibleButton("##band", {width, high});
     ImGui::PopID();
     const bool focused = ImGui::IsItemFocused(), active = ImGui::IsItemActive();
     const ImGuiIO &io = ImGui::GetIO();
@@ -74,7 +75,7 @@ void PlaybackScreen::drawBand(int band, int8_t *level, float width) {
     // A finger that goes up or down scrolls the page and leaves the bands alone.
     if (active && io.MouseDown[0] && heldBand < 0 && std::abs(moved.x) > 8 && std::abs(moved.x) > std::abs(moved.y)) {
         heldBand = band;
-        Input::cancel_scroll();
+        Input::keep_touch();
     }
     const bool held = heldBand == band;
     const bool tapped = pressed && ImGui::IsMouseReleased(0) && io.MousePos.x >= x0 - 20;
@@ -88,8 +89,8 @@ void PlaybackScreen::drawBand(int band, int8_t *level, float width) {
 
     auto *dl = ImGui::GetWindowDrawList();
     if (focused) {
-        if (Theme::aero()) Theme::rowLight(p, {p.x + width, p.y + BAND_H}, false);
-        else dl->AddRectFilled(p, {p.x + width, p.y + BAND_H}, COL_ROW_HI, 6);
+        if (Theme::aero()) Theme::rowLight(p, {p.x + width, p.y + high}, false);
+        else dl->AddRectFilled(p, {p.x + width, p.y + high}, COL_ROW_HI, 6);
     }
     ImFont *font = gui->log_font;
     const float textY = y - font->FontSize / 2, middle = (x0 + x1) / 2;
