@@ -446,35 +446,17 @@ def check_likes():
     print("PASS a song in and out of Liked Songs, and one the account refused")
 
 
-def check_saved():
-    """The list of an earlier version, song by song or whole."""
-    expect("saved", 3)
+def check_old_hearts(before):
+    """The list of versions up to 0.2.0 stays on the card: no page, nothing sent."""
     expect("liked_songs", 1)
-    command("ui tab saved")
+    assert "saved" not in state()
     for theme in ["oled", "light", "aero"]:
         command("ui theme " + theme)
-        shot("saved-" + theme)
+        time.sleep(0.3)
+        shot("old-hearts-" + theme)
     command("ui theme oled")
-    time.sleep(0.3)
-    command("tap 660 322")   # the cross of the last one
-    expect("saved", 2)
-    expect("liked_songs", 1)
-    command("ui likes unread")   # the account did not say yet what it has
-    command("tap 445 113")
-    wait_for(lambda: state()["toast"].startswith("Your Liked Songs"))
-    expect("saved", 2)
-    command("ui fixture")
-    command("ui likes refused")
-    command("tap 445 113")
-    wait_for(lambda: state()["toast"] == "No answer: this song was not added.")
-    expect("saved", 1)
-    expect("liked_songs", 1)
-    command("ui likes accepted")
-    command("tap 445 113")
-    expect("saved", 0)
-    expect("liked_songs", 2)   # one of the two was there already
-    expect("tab", "library")
-    print("PASS the songs saved on the Vita go to Liked Songs, or away")
+    assert (DATA / "saved.tsv").read_text() == before
+    print("PASS the hearts of an earlier version leave no page behind")
 
 
 def check_release():
@@ -574,7 +556,6 @@ def check():
         command("press l")  # draws again at once; nothing plays to go back in
         wait_for(lambda: not state()["screen_off"])
         command("ui fixture")
-        expect("saved", 0)
         expect("artist_text", "夜空 • 蓝海 • 서울")
         shot("home")
         check_covers()
@@ -629,9 +610,10 @@ def check():
         wait_for(lambda: not state()["toast"])
         shot("aero-lyrics")
         check_remote("aero")
-    (DATA / "saved.tsv").write_text("spotivita-tracks 2\n" + "".join(
+    old_hearts = "spotivita-tracks 2\n" + "".join(
         f"spotify:track:{n:022d}\t{name}\t夜空\tTidal Pool\t200000\t0\t{i}\n"
-        for i, (n, name) in enumerate([(1, "Clear Water"), (9, "Harbour"), (8, "Lantern")])))
+        for i, (n, name) in enumerate([(1, "Clear Water"), (9, "Harbour"), (8, "Lantern")]))
+    (DATA / "saved.tsv").write_text(old_hearts)
     with boot(VPK, "restart", expect_exit=True):
         wait_for(lambda: state()["screen"] == "login")
         assert device == (DATA / "device_id").read_text().strip()
@@ -641,7 +623,7 @@ def check():
         expect("recent", recent)
         command("ui fixture")
         expect("liked", True)
-        check_saved()
+        check_old_hearts(old_hearts)
         command("ui theme aero")
         command("ui likes accepted")
         command("tap 294 495")

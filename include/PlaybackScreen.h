@@ -132,7 +132,7 @@ class PlaybackScreen: public Screen {
     void finishLikes();
 
  private:
-    enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, SAVED, EQUALIZER };
+    enum class Tab { LIBRARY, SEARCH, LOG, SETTINGS, QUEUE, LYRICS, EQUALIZER };
     // Settings and the pages it opens.
     static bool inSettings(Tab t) { return t == Tab::SETTINGS || t == Tab::LOG || t == Tab::EQUALIZER; }
 #ifdef SPOTIVITA_DEVKIT
@@ -148,11 +148,9 @@ class PlaybackScreen: public Screen {
     // since. True if it was not.
     bool likesArrived(std::vector<TrackRow> *rows, std::vector<std::string> uris, uint64_t began);
     void keepLiked();
-    void like(const TrackRow &song);
-    void sayLikesWait();
-    void pressLikes(const std::vector<TrackRow> &songs, bool on);
-    void sendLikes(const std::vector<TrackRow> &songs, bool on);
-    void likesAnswered(const std::vector<TrackRow> &songs, bool on, bool ok);
+    void like(TrackRow song);
+    void sendLike(const TrackRow &song, bool on);
+    void likeAnswered(const TrackRow &song, bool on, bool ok);
     Likes likes;
     struct LikedPages {
         std::string next;
@@ -167,9 +165,6 @@ class PlaybackScreen: public Screen {
 #ifdef SPOTIVITA_DEVKIT
     std::atomic<bool> likesAccepted{false};   // as if Spotify had answered yes
 #endif
-    // The songs an earlier version kept on this Vita.
-    void drawSaved(const PlayerModel::Snapshot &snap, float width);
-    void dropSaved(const std::vector<TrackRow> &songs);
     // Home: what was played last, here or elsewhere (Home.cpp). A name for those
     // the library lacks.
     struct HomeItem {
@@ -192,7 +187,6 @@ class PlaybackScreen: public Screen {
     uint64_t homeNamesAtUs = 0;    // of the next try at the names
     void drawTimedLyrics(const PlayerModel::Snapshot &snap, float width);
     void loadLyrics(const std::string &uri);
-    std::vector<TrackRow> saved;
     struct SongInfo {
         std::string name, artist;
         int durationMs = 0;

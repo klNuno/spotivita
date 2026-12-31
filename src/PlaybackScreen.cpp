@@ -427,7 +427,6 @@ PlaybackScreen::PlaybackScreen(GUI *gui)
     : Screen(gui), songCovers(&gui->api, &gui->net), lastTint(BLANK_TINT), thumbs(&gui->images) {
     // Cached library: it shows at once, and tick() refreshes it once the token
     // exists (a playlist made on the phone since the last run shows up then).
-    saved = loadTrackCache(SAVED_FILE);
     loadLikes();
     loadHome();
     sortPrefs = loadSortPrefs();
@@ -1608,7 +1607,7 @@ void PlaybackScreen::skipNext() {
 }
 
 bool PlaybackScreen::goBack() {
-    if (tab == Tab::QUEUE || tab == Tab::LYRICS || tab == Tab::SAVED) {
+    if (tab == Tab::QUEUE || tab == Tab::LYRICS) {
         tab = returnTab;
         syncOpen();
         return true;
@@ -1738,10 +1737,6 @@ void PlaybackScreen::drawLibrary(const PlayerModel::Snapshot&, float avail) {
         greyText("This folder is empty.");
     }
     if (inFolder) return;
-    if (!saved.empty() && row("##saved", "Saved on this Vita", std::to_string(saved.size()) + " saved",
-                              iconArt(ICON_FA_HEART, COL_CARD, COL_GREENV))) {
-        showExtra(Tab::SAVED);
-    }
     if (libraryState == LoadState::LOADING) {
         Spinner("Loading your playlists...");
     } else if (!gui->api.has_token() && libraryState != LoadState::LOADED) {
@@ -2227,7 +2222,7 @@ void PlaybackScreen::loadLyrics(const std::string &uri) {
 }
 
 void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) {
-    const char *const title = tab == Tab::LYRICS ? "Lyrics" : tab == Tab::QUEUE ? "Queue" : "Saved on this Vita";
+    const char *const title = tab == Tab::LYRICS ? "Lyrics" : "Queue";
     bool karaoke = tab == Tab::LYRICS && lyricsUri == snap.uri && lyrics.timed &&
                    lyricsState == LoadState::LOADED && Theme::aero();
     if (!karaoke && drawBackHeader(title, width)) {
@@ -2262,11 +2257,7 @@ void PlaybackScreen::drawExtras(const PlayerModel::Snapshot &snap, float width) 
         }
         return;
     }
-    if (tab == Tab::QUEUE) {
-        drawQueue(snap, width);
-        return;
-    }
-    drawSaved(snap, width);
+    drawQueue(snap, width);
 }
 
 void PlaybackScreen::drawBrowse(const PlayerModel::Snapshot& snap) {
@@ -2288,7 +2279,6 @@ void PlaybackScreen::drawBrowse(const PlayerModel::Snapshot& snap) {
         return;
     }
     switch (tab) {
-        case Tab::SAVED:
         case Tab::QUEUE:
         case Tab::LYRICS:
             drawExtras(snap, avail);
@@ -2437,9 +2427,8 @@ static std::string coverTintName(ImU32 tint) {
 }
 
 // In the order of PlaybackScreen::Tab.
-constexpr int TABS = 8;
-static const char *const kTabs[TABS] = {"library", "search", "log", "settings", "queue", "lyrics", "saved",
-                                        "equalizer"};
+constexpr int TABS = 7;
+static const char *const kTabs[TABS] = {"library", "search", "log", "settings", "queue", "lyrics", "equalizer"};
 
 std::string PlaybackScreen::debugState() {
     PlayerModel::Snapshot snap = gui->player.snapshot();
@@ -2449,7 +2438,6 @@ std::string PlaybackScreen::debugState() {
         ",\"web_api\":" + json_quote(webApi == WebApi::REFUSED ? "refused" : webApi == WebApi::FAILED ? "failed" :
                                      webApi == WebApi::ASKING ? "asking" : "waiting") +
         ",\"expanded\":" + (expanded ? "true" : "false") +
-        ",\"saved\":" + std::to_string(saved.size()) +
         ",\"liked\":" + (likes.has(snap.uri) ? "true" : "false") +
         ",\"liked_songs\":" + std::to_string(playlists[0].tracks.size()) +
         ",\"artist_text\":" + json_quote(displayable(gui->font, snap.artist)) +
@@ -2794,8 +2782,7 @@ bool PlaybackScreen::debugCommand(const std::string &cmd, const std::string &arg
         gui->queueEnded = true;
         return true;
     }
-    if (cmd == "likes") {   // likes accepted | refused | unread
-        if (arg == "unread") likesRead = false;
+    if (cmd == "likes") {   // likes accepted | refused
         likesAccepted = arg == "accepted";
         return true;
     }

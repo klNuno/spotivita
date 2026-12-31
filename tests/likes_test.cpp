@@ -70,18 +70,6 @@ int main() {
     assert(twice[0].uri == "c" && twice[1].uri == "a" && twice[2].uri == "b" && twice[2].position == 2);
     assert(Likes::change(&twice, {b, c}, false) && twice.size() == 1 && twice[0].uri == "a");
 
-    // What leaves the list of this Vita is on the account, and stays there.
-    Likes sure;
-    sure.set({"a", "b"});
-    assert(sure.settled("a") && !sure.settled("c"));
-    sure.press(c, true);
-    assert(sure.has("c") && !sure.settled("c"));
-    assert(sure.answer("c", false, 1) == Outcome::FAILED && !sure.settled("c"));
-    sure.press(c, true);
-    assert(sure.answer("c", true, 2) == Outcome::DONE && sure.settled("c"));
-    sure.press(c, false);
-    sure.press(c, true);
-    assert(!sure.settled("c"));
     // Added together, then a list that knows none of them: the same order.
     Likes many;
     many.set({});

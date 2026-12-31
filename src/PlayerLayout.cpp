@@ -99,7 +99,7 @@ void bookshelf(ImVec2 c, ImU32 color) {
 }  // namespace
 
 void PlaybackScreen::navigate(Tab next) {
-    if (next == Tab::QUEUE || next == Tab::LYRICS || next == Tab::SAVED) {
+    if (next == Tab::QUEUE || next == Tab::LYRICS) {
         if (tab == next) goBack();
         else showExtra(next);
         return;
@@ -190,10 +190,6 @@ void PlaybackScreen::drawDesktop(const PlayerModel::Snapshot &snap) {
         openPlaylist(0);
     }
     int slot = 1;
-    if (!saved.empty() &&
-        shortcut(slot++, "Saved on Vita", iconArt(ICON_FA_HEART, IM_COL32(0, 68, 51, 255), COL_LEAF))) {
-        navigate(Tab::SAVED);
-    }
     for (const auto &entry : order) {
         if (slot == 5) break;
         const int i = entry.index;

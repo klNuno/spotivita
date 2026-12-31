@@ -283,25 +283,23 @@ ApiResult API::get_liked_page(const std::string &pageToken, int limit) {
 
 // collection2v2 WriteRequest { username=1, set=2, items=3 { uri=1, added_at=2,
 // is_removed=3 } }.
-ApiResult API::set_liked(const std::vector<ListItem> &songs, bool liked) {
+ApiResult API::set_liked(const ListItem &song, bool liked) {
     const std::string u = user();
     if (u.empty()) {
         return ApiResult();
     }
+    std::string item;
+    pbPutString(&item, 1, song.uri);
+    pbPutVarint(&item, (2 << 3) | 0);
+    pbPutVarint(&item, static_cast<uint64_t>(song.addedMs / 1000));
+    if (!liked) {
+        pbPutVarint(&item, (3 << 3) | 0);
+        pbPutVarint(&item, 1);
+    }
     std::string body;
     pbPutString(&body, 1, u);
     pbPutString(&body, 2, "collection");
-    for (const auto &song : songs) {
-        std::string item;
-        pbPutString(&item, 1, song.uri);
-        pbPutVarint(&item, (2 << 3) | 0);
-        pbPutVarint(&item, static_cast<uint64_t>(song.addedMs / 1000));
-        if (!liked) {
-            pbPutVarint(&item, (3 << 3) | 0);
-            pbPutVarint(&item, 1);
-        }
-        pbPutString(&body, 3, item);
-    }
+    pbPutString(&body, 3, item);
     const std::string type = "application/vnd.collection-v2.spotify.proto";
     ApiResult r;
     // Twice says the same as once, and the first lookup of a host often fails.

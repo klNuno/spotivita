@@ -76,7 +76,7 @@ class API {
     ApiResult get_liked_page(const std::string &pageToken, int limit);
     // Adds songs to Liked Songs, each at its time, or takes them out. From any
     // thread, on a connection of its own.
-    ApiResult set_liked(const std::vector<ListItem> &songs, bool liked);
+    ApiResult set_liked(const ListItem &song, bool liked);
     // The playlists, albums and artists played last on any device, JSON.
     ApiResult get_recently_played();
 

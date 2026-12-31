@@ -61,8 +61,7 @@ void PlaybackScreen::drawAero(const PlayerModel::Snapshot &snap) {
     };
     if (tabTo("Now playing", 148, expanded)) expanded = !expanded;
     auto page = [&](const char *name, float width, Tab next) {
-        const bool on = !expanded && (tab == next || (next == Tab::SETTINGS && inSettings(tab)) ||
-                                      (tab == Tab::SAVED && next == Tab::LIBRARY));
+        const bool on = !expanded && (tab == next || (next == Tab::SETTINGS && inSettings(tab)));
         if (!tabTo(name, width, on)) return;
         // From the large player, a tab only shows its page.
         if (!expanded || tab != next) navigate(next);

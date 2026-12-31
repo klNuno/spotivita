@@ -127,7 +127,6 @@ ListHeader parseListHeader(const std::string &body) {
 // Track cache: a first line "spotivita-tracks 2", then one row per line,
 // tab-separated: uri, title, artist, album, duration ms, added ms, position.
 static std::string trackCachePath(const std::string &uri) {
-    if (uri == SAVED_FILE) return SAVED_FILE;
     const std::string id = uri == LIKED_SONGS_URI ? "liked" : uri.substr(uri.rfind(':') + 1);
     return std::string(TRACK_CACHE_DIR) + "/" + id + ".tsv";
 }
@@ -140,19 +139,15 @@ std::string plainField(const std::string &s) {
     return out;
 }
 
-std::string trackTable(const std::vector<TrackRow> &rows) {
+void saveTrackCache(const std::string &uri, const std::vector<TrackRow> &rows) {
+    sceIoMkdir(TRACK_CACHE_DIR, 0777);
     std::string out = "spotivita-tracks 2\n";
     for (const auto &r : rows) {
         out += r.uri + "\t" + plainField(r.name) + "\t" + plainField(r.artist) + "\t" +
                plainField(r.album) + "\t" + std::to_string(r.durationMs) + "\t" +
                std::to_string(r.addedMs) + "\t" + std::to_string(r.position) + "\n";
     }
-    return out;
-}
-
-void saveTrackCache(const std::string &uri, const std::vector<TrackRow> &rows) {
-    sceIoMkdir(TRACK_CACHE_DIR, 0777);
-    CliFile().writeFile(trackCachePath(uri), trackTable(rows));
+    CliFile().writeFile(trackCachePath(uri), out);
 }
 
 std::vector<TrackRow> loadTrackCache(const std::string &uri) {

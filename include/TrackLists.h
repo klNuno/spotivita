@@ -6,7 +6,8 @@
 #include <vector>
 #include "Proto.h"
 
-// The songs kept on this Vita before the heart was the one of the account.
+// The hearts of versions up to 0.2.0, kept on the Vita alone. Nothing reads
+// them any more; unlinking the account erases them.
 constexpr char SAVED_FILE[] = "ux0:data/cspot/saved.tsv";
 // One file per opened playlist: its rows with titles, so a reopen (even of a
 // 4000-track list) shows at once and only new tracks need metadata.
@@ -46,6 +47,5 @@ bool sameRows(const std::vector<TrackRow> &a, const std::vector<TrackRow> &b);
 
 // Text for one field of a file whose fields end in a tab.
 std::string plainField(const std::string &s);
-std::string trackTable(const std::vector<TrackRow> &rows);
 void saveTrackCache(const std::string &uri, const std::vector<TrackRow> &rows);
 std::vector<TrackRow> loadTrackCache(const std::string &uri);
